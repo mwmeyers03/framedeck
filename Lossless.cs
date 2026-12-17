@@ -47,6 +47,36 @@ class Lossless {
     static string Title(Game g){return "FrameDeck "+g.AppId+" - "+g.Name;}
     XElement Own(Game g){return profiles.Elements("Profile").Skip(1).FirstOrDefault(x=>Value(x,"Title")==Title(g)&&Match(x,g));}
     public string OwnedPath(Game g){var p=Own(g);return p==null?null:Value(p,"Path");}
+    // Surface external launcher profiles even if their game drive is excluded.
+    // No executable checks or directory reads are made from a profile-only path.
+    public void AddListings(System.Collections.Generic.List<Game> entries){
+        foreach(var p in profiles.Elements("Profile").Skip(1)){
+            var name=System.Text.RegularExpressions.Regex.Match(Value(p,"Title"),@"^FrameDeck (Epic|GOG|Ubisoft|Twitch) - (.+)$");
+            string file=Value(p,"Path");
+            if(!name.Success||!Auto(p)||!System.Text.RegularExpressions.Regex.IsMatch(file,@"^[A-Za-z]:\\[^:*?""<>|;]+\.exe$",System.Text.RegularExpressions.RegexOptions.IgnoreCase)||
+                file.Contains("..")||file.Length>256||entries.Any(g=>!string.IsNullOrEmpty(g.Root)&&file.StartsWith(g.Root.TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase)))continue;
+            int fps;
+            if(!int.TryParse(Value(p,"LSFG3Target"),out fps)||Value(p,"LSFG3Mode1")!="ADAPTIVE"||Value(p,"FrameGeneration")!="LSFG3")continue;
+            string root=Path.GetDirectoryName(file);
+            entries.Add(new Game{Name=name.Groups[2].Value,Root=root,Library=root,Deferred=true,External="LSFG Adaptive "+fps,
+                Features=name.Groups[1].Value+" profile",Reason="Listed from Lossless Scaling. Manage this external launcher profile in Lossless Scaling."});
+        }
+    }
+    public string ProfileLabel(Game g){
+        foreach(var p in profiles.Elements("Profile").Skip(1)){
+            string path=Value(p,"Path");
+            if(!Auto(p)||Value(p,"FrameGeneration")!="LSFG3")continue;
+            if(g.Deferred){
+                if(string.IsNullOrEmpty(g.AppId)||string.IsNullOrEmpty(g.Library)||
+                   !Value(p,"Title").StartsWith("FrameDeck "+g.AppId+" - ",StringComparison.Ordinal)||
+                   !path.StartsWith(g.Library.TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase))continue;
+            }else if(g.Root==null||!Match(p,g))continue;
+            int fps;
+            if(Value(p,"LSFG3Mode1")=="ADAPTIVE"&&int.TryParse(Value(p,"LSFG3Target"),out fps))return "LSFG Adaptive "+fps;
+            return "LSFG 3";
+        }
+        return "";
+    }
     public bool Enabled(Game g){return Auto(defaults)||profiles.Elements("Profile").Any(p=>Match(p,g)&&Auto(p));}
     public static bool Active(Game g){return File.Exists(FileName)&&new Lossless(FileName).Enabled(g);}
     public static void CheckConflict(Game g){
@@ -155,6 +185,7 @@ class Fallback:Form {
             remove.Enabled=ls.OwnedPath(game)!=null;
             if(game.HasEncore){guide.Text="Remove Encore in the library before enabling LSFG. This saves Encore in a backup. Do not run two frame generators together.";action.Text="Close the game and use Remove mod first.";return;}
             save.Enabled=game.Info.Eligible&&!game.Incomplete&&!game.Blocked&&(!Package.Managed(game)||game.CanChange);
+            if(!save.Enabled&&remove.Enabled){action.Text="External profile detected. Change its target in Lossless Scaling, or use Remove profile here.";return;}
             action.Text=!save.Enabled?"Auto Scale unavailable. Check offline eligibility and mod status. Avoid protected games.":
                 Package.Managed(game)&&game.Current>1?"Saving will switch the managed mod to Off with Undo. Turn off in-game FG too.":"No extra upscaling. The display rate is a target. Actual FPS can be lower.";
         }catch(Exception ex){action.Text=ex.Message;}
@@ -171,7 +202,7 @@ class Fallback:Form {
                 }
             }
             if(!deleting)Lossless.CheckExe(game,exe);
-            if(MessageBox.Show(this,deleting?"Remove this FrameDeck Auto Scale profile? This can let Auto 2x install on the next scan.":
+            if(MessageBox.Show(this,deleting?"Remove this FrameDeck Auto Scale profile? This can allow mod installation on the next scan.":
               "Enable LSFG 3 Adaptive at "+target.Value+" FPS for this executable? This turns off managed FG for this game. Turn off all other generation in game.\n\n"+exe,
               "FrameDeck",MessageBoxButtons.OKCancel,MessageBoxIcon.Question)!=DialogResult.OK)return;
             int old=Package.Managed(game)?game.Current:0;
@@ -183,7 +214,7 @@ class Fallback:Form {
                 if(changed)Package.Change(game,1,old,true);
                 throw;
             }
-            game.Inspect();Reload();action.Text="Saved with backup. Open Lossless Scaling to load the new settings.";
+            game.Inspect();game.ReadProfile(new Lossless(Lossless.FileName));Reload();action.Text="Saved with backup. Open Lossless Scaling to load the new settings.";
         }catch(Exception ex){action.Text=ex.Message;}
     }
 }

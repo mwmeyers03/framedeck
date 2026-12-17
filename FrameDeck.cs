@@ -17,7 +17,10 @@ class Game {
     public bool Deferred,Ready,Blocked,Incomplete,FoundFG,FoundSR;
     public int Current,Previous;
     public bool CanChange,HasEncore,CanRestore;
-    public string Activity="";
+    public string Activity="",External="";
+    public void ReadProfile(Lossless ls){
+        External=ls==null?"":ls.ProfileLabel(this);
+    }
     public int Rank { get { return Ready?0:HasEncore||Package.Managed(this)?1:FoundFG?2:FoundSR?3:Deferred?5:4; } }
     public override string ToString(){return Name+"    ·    "+(Package.Managed(this)?"Installed":Ready?"Mod candidate":Info.Mode)+(Deferred?"    ·    "+Library.Substring(0,2):"");}
     // Rendering EXE paths are curated separately from the inventory.
@@ -77,7 +80,7 @@ class Game {
                 return;
             }
             Validate(false);Ready=true;
-            Reason=AppId=="3768760"?"Offline campaign only after initial online setup. Avoid online features. Start with 2x.":"Single-player with offline metadata and native FG files. Start at 2x. Compatibility remains experimental.";
+            Reason=AppId=="3768760"?"Offline campaign only after initial online setup. Avoid online features. Start with 2x.":"Single-player with offline metadata and native FG files. Check the Dynamic compatibility result below.";
         }catch(Exception ex){Reason=ex.Message;}
     }
     public void RequireOffline(){
@@ -85,23 +88,23 @@ class Game {
         if(Deferred||Incomplete||Blocked||!Info.Eligible||AppId!=Info.Id)
             throw new IOException("Only verified local offline single-player profiles are supported.");
     }
-    public void Guard(bool remove,bool tuning=false){
+    public void Guard(bool remove,bool tuning=false,bool coexist=false){
         if(!remove)Probe();
-        Validate(remove,tuning);
+        Validate(remove,tuning,coexist);
     }
-    void Validate(bool remove,bool tuning=false){
+    void Validate(bool remove,bool tuning=false,bool coexist=false){
         if(!remove){
             if(Deferred)throw new IOException("Load this library before installation.");
             if(Blocked||Info.Protected)throw new IOException("Anti-cheat detected. Mod installation blocked.");
             if(Info.NeedsNetwork||Info.Multiplayer)throw new IOException("Online or multiplayer features listed. No mod installation, even if a solo mode exists.");
             if(Incomplete)throw new IOException("Incomplete folder scan or linked directory. Mod installation blocked.");
-            if(!FoundFG)throw new IOException(FoundSR?"Super Resolution only. Use the NVIDIA App guide.":"No native DLSS Frame Generation library found. This mod cannot add it.");
+            if(!FoundFG)throw new IOException(FoundSR?"Super Resolution only. Use the NVIDIA App guide.":"No native DLSS Frame Generation library found. Use LSFG Adaptive.");
             if(!Info.Eligible)throw new IOException("No clear single-player and offline evidence in Steam. Use official options.");
             string id;
             if(Exe==null||!Reviewed.TryGetValue(Path.GetFileName(Exe),out id)||id!=AppId||Info.Id!=id)throw new IOException("Frame Generation detected, but the game ID and render path need review. Mod installation blocked.");
         }
 
-        Basic(remove,tuning);
+        Basic(remove,tuning,coexist);
     }
     static readonly string[] layouts = {
         @"Cyberpunk 2077|bin\x64\Cyberpunk2077.exe|bin\x64",
@@ -126,7 +129,7 @@ class Game {
         }
     }
     public string At(string f){return Path.Combine(Dir,f);}
-    void Basic(bool remove,bool tuning){
+    void Basic(bool remove,bool tuning,bool coexist){
         if(!File.Exists(Exe)) throw new IOException("Cannot find the rendering EXE. Rescan your library.");
         if(Dir.StartsWith(@"\\")||new DriveInfo(Path.GetPathRoot(Dir)).DriveType!=DriveType.Fixed)throw new IOException("Choose a local fixed disk.");
         CheckPath(Dir);
@@ -138,9 +141,10 @@ class Game {
         foreach(string folder in new[]{Root,Dir,Plugin})
             foreach(string f in new[]{"EasyAntiCheat","EasyAntiCheat_EOS","BattlEye","start_protected_game.exe","BEService.exe","EasyAntiCheat_EOS_Setup.exe","GameGuard","EAAntiCheat.GameServiceLauncher.exe"})
                 if(Exists(Path.Combine(folder,f)))throw new IOException("Anti-cheat marker found. Use the official NVIDIA option only.");
+        if(coexist&&!Encore.KnownLayout(this))throw new IOException("Existing loaders do not match a reviewed layout.");
         foreach(string f in new[]{"version.dll","winmm.dll","dbghelp.dll","dinput8.dll","dxgi.dll","d3d12.dll","dsound.dll","dwmapi.dll","winhttp.dll","OptiScaler.ini","dlssg_sm86","dlssg_sm86.ini","ue4ss"})
-            if(!(tuning&&(f=="version.dll"||f=="dlssg_sm86"||f=="dlssg_sm86.ini"))&&Exists(At(f)))throw new IOException("Existing "+f+" detected. Leave this setup intact and use the official route.");
-        if(Directory.GetFiles(Dir,"*.asi").Length>0)throw new IOException("Existing ASI mod detected. Use the official route.");
+            if(!(coexist&&(f=="dwmapi.dll"||f=="ue4ss"||AppId=="1903340"&&f=="dsound.dll"))&&!(tuning&&(f=="version.dll"||f=="dlssg_sm86"||f=="dlssg_sm86.ini"))&&Exists(At(f)))throw new IOException("Existing "+f+" detected. Leave this setup intact and use the official route.");
+        if(!coexist&&Directory.GetFiles(Dir,"*.asi").Length>0)throw new IOException("Existing ASI mod detected. Use the official route.");
     }
     public static bool Exists(string s){return File.Exists(s)||Directory.Exists(s);}
     public static void CheckPath(string dir){

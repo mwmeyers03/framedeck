@@ -220,14 +220,17 @@ static class Catalog {
         var infos=new Dictionary<string,SteamInfo>();
         if(allowCache)try{infos=SteamInfo.Load(steam,new HashSet<string>(byId.Keys));}catch(Exception){warnings.Add("Steam metadata unavailable");}
         var list=byRoot.Values.Concat(byId.Values).Distinct().ToList();
+        Lossless ls=null;
+        try{if(File.Exists(Lossless.FileName))ls=new Lossless(Lossless.FileName);}catch{warnings.Add("Could not read LSFG profiles.");}
         foreach(Game g in list){
             SteamInfo i;
             if(g.AppId!=null&&infos.TryGetValue(g.AppId,out i)){
                 g.Info=i;
                 if(g.Deferred&&i.Name.Length>0)g.Name=i.Name;
             }
-            g.Inspect();
+            g.Inspect();g.ReadProfile(ls);
         }
+        if(ls!=null&&allowCache&&drives.Contains(Path.GetPathRoot(steam),StringComparer.OrdinalIgnoreCase))ls.AddListings(list);
         return list.OrderBy(g=>g.Rank).ThenBy(g=>g.Name).ToList();
     }
 }

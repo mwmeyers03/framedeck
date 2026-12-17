@@ -16,6 +16,21 @@ static class Encore {
     const string Archive="299B898CFD699C1040F2CA90AE194D5827A6479D6EE1E9F1EE5B6A002ACE67C8";
     const string Payload="A057C195AAD08059DCD5CF94938BD67945045B01861728FCA8D9963329A9B2BE";
     const string Marker="FrameDeck-Encore.txt",Config="rtx-encore.jsonc",Loader="version.dll",Logs="rtx-encore-logs";
+    const string Asi="rtx-encore.asi",AsiHash="D20715D29E74391B7B42C55317B8AD82363CB0DAFEFC97922265B4AC96E021E9";
+    // Side-by-side installation requires a separate explicit choice. Never replace a loader.
+    public static bool KnownLayout(Game g){
+        if(g==null||g.Deferred||g.Dir==null||!g.Info.Eligible||g.Blocked||g.Incomplete||
+            (g.AppId!="1903340"&&g.AppId!="2909400")||!Candidate(g))return false;
+        try{
+            Require(g.At("dwmapi.dll"));Game.CheckPath(g.At("ue4ss"));
+            if(FileVersionInfo.GetVersionInfo(g.At("dwmapi.dll")).FileDescription!="UE4SS Injection Proxy")return false;
+            if(Game.Exists(g.At("version.dll"))||Game.Exists(g.At(Asi))||Game.Exists(g.At(Marker)))return false;
+            var plugins=Directory.GetFiles(g.Dir,"*.asi");
+            if(g.AppId=="2909400")return plugins.Length==0&&!Game.Exists(g.At("dsound.dll"));
+            Require(g.At("dsound.dll"));Require(g.At("ClairObscurFix.asi"));
+            return plugins.Length==1&&FileVersionInfo.GetVersionInfo(g.At("dsound.dll")).FileDescription=="Ultimate ASI Loader";
+        }catch{return false;}
+    }
     const string Settings=@"{
   ""frameGeneration"": {
     ""mode"": ""dynamic"",
@@ -56,10 +71,29 @@ static class Encore {
             return sl.FileMajorPart==2&&sl.FileMinorPart>=7&&fg.FileMajorPart==310;
         }catch{return false;}
     }
-    static string[] Names={Marker,Config,Loader};
+    public static string DynamicReason(Game g){
+        if(g==null)return "";
+        if(g.Deferred)return "Drive excluded. Compatibility unchecked.";
+        if(g.Blocked||g.Info.Protected)return "Protected title. No in-game mod.";
+        if(g.HasEncore)return "Encore installed.";
+        if(!g.FoundFG)return "No native DLSS-G pair. Use LSFG Adaptive.";
+        if(g.Plugin==null)return "No reviewed offline render path. Use external scaling only where permitted.";
+        try{
+            var sl=FileVersionInfo.GetVersionInfo(Path.Combine(g.Plugin,"sl.dlss_g.dll"));
+            var fg=FileVersionInfo.GetVersionInfo(Path.Combine(g.Plugin,"nvngx_dlssg.dll"));
+            return "Streamline "+sl.FileMajorPart+"."+sl.FileMinorPart+"."+sl.FileBuildPart+"  /  DLSS-G "+fg.FileMajorPart+"."+fg.FileMinorPart+"."+fg.FileBuildPart+"  •  "+
+                (!Candidate(g)?"Outside the Dynamic range. Use LSFG Adaptive.":KnownLayout(g)?"Existing loaders. Side-by-side is experimental.":"Dynamic candidate. Verify in game.");
+        }catch{return "Cannot verify plugin versions.";}
+    }
+    static string[] Files(bool asi){return new[]{Marker,Config,asi?Asi:Loader};}
+    static bool IsAsi(Game g){
+        Require(g.At(Marker));
+        if(new FileInfo(g.At(Marker)).Length>256)throw new IOException("Unrecognized Encore marker.");
+        return File.ReadLines(g.At(Marker)).FirstOrDefault()==AsiHash;
+    }
     // Each move is same-volume and refuses replacement. Undeploy the loader first and deploy it last.
-    static void Transfer(string from,string to,bool disable){
-        var files=Names.AsEnumerable();
+    static void Transfer(string from,string to,bool disable,bool asi){
+        var files=Files(asi).AsEnumerable();
         if(disable){
             files=files.Reverse();
             if(Directory.Exists(Path.Combine(from,Logs)))files=files.Concat(new[]{Logs});
@@ -79,17 +113,21 @@ static class Encore {
         if(n==Logs)Directory.Move(a,b);else File.Move(a,b);
     }
     public static string Verify(Game g){
-        foreach(string n in Names)Require(g.At(n));
+        bool asi=IsAsi(g);
+        foreach(string n in Files(asi))Require(g.At(n));
         if(new FileInfo(g.At(Marker)).Length>256)throw new IOException("Unrecognized Encore marker.");
         string[] lines=File.ReadAllLines(g.At(Marker));
-        if(lines.Length!=2||lines[0]!=Payload||!(lines[1]=="none"||Regex.IsMatch(lines[1],@"^FrameDeck-off-\d{8}-\d{6}-[0-9a-f]{5}$")))
+        if(lines.Length!=2||lines[0]!=(asi?AsiHash:Payload)||!(lines[1]=="none"||Regex.IsMatch(lines[1],@"^FrameDeck-off-\d{8}-\d{6}-[0-9a-f]{5}$")))
             throw new IOException("Invalid Encore backup marker.");
-        using(var s=File.OpenRead(g.At(Loader)))if(Hash(s)!=Payload)throw new IOException("Encore loader changed. Review files manually.");
+        using(var s=File.OpenRead(g.At(asi?Asi:Loader)))if(Hash(s)!=(asi?AsiHash:Payload))throw new IOException("Encore loader changed. Review files manually.");
         return lines[1]=="none"?null:g.At(lines[1]);
     }
-    public static string Install(Game g,string zip){
+    public static string Install(Game g,string zip,bool coexist=false){
+        bool asi=coexist&&g.AppId=="1903340";
+        string hash=asi?AsiHash:Payload;
         bool prior=Package.Managed(g);
-        g.Guard(false,prior);
+        if(prior&&coexist)throw new IOException("Cannot combine managed loaders.");
+        g.Guard(false,prior,coexist);
         Lossless.CheckConflict(g);
         if(!Candidate(g))throw new IOException("Needs a newer native Streamline and DLSS-G pair. Use LSFG Adaptive.");
         foreach(string n in new[]{Marker,Config,Logs,"rtx-encore.dll","RTX-Unlocker.json","RTX-Unlocker.jsonc","DLSSG-Transfusion.json"})
@@ -98,34 +136,34 @@ static class Encore {
         string stage=g.At(".framedeck-"+Guid.NewGuid().ToString("N")),backup=null;
         Directory.CreateDirectory(stage);
         try{
-            string dll=Path.Combine(stage,Loader);
+            string dll=Path.Combine(stage,asi?Asi:Loader);
             using(var stream=File.OpenRead(zip)){
                 if(Hash(stream)!=Archive)throw new IOException("Archive hash mismatch. Select "+ZipName);
                 stream.Position=0;
                 using(var z=new ZipArchive(stream,ZipArchiveMode.Read)){
-                    using(var input=z.GetEntry("rtx-encore.dll").Open())
+                    using(var input=z.GetEntry(asi?"alternative-proxies/rtx-encore.asi":"rtx-encore.dll").Open())
                     using(var output=new FileStream(dll,FileMode.CreateNew))input.CopyTo(output);
                 }
             }
-            using(var s=File.OpenRead(dll))if(Hash(s)!=Payload)throw new IOException("Incorrect Encore payload.");
+            using(var s=File.OpenRead(dll))if(Hash(s)!=hash)throw new IOException("Incorrect Encore payload.");
             File.WriteAllText(Path.Combine(stage,Config),Settings);
             if(prior){
                 if(Package.Verify(g)!=g.Current)throw new IOException("SM86 changed. Rescan.");
                 backup=Package.Remove(g);
             }
-            File.WriteAllLines(Path.Combine(stage,Marker),new[]{Payload,backup==null?"none":Path.GetFileName(backup)});
-            g.Guard(false);
+            File.WriteAllLines(Path.Combine(stage,Marker),new[]{hash,backup==null?"none":Path.GetFileName(backup)});
+            g.Guard(false,false,coexist);
             Lossless.CheckConflict(g);
-            Transfer(stage,g.Dir,false);
+            Transfer(stage,g.Dir,false,asi);
             try{
                 if(Verify(g)!=backup||File.ReadAllText(g.At(Config))!=Settings)throw new IOException("Encore verification failed.");
-            }catch{Transfer(g.Dir,stage,true);throw;}
+            }catch{Transfer(g.Dir,stage,true,asi);throw;}
             return backup;
         }catch{
             if(backup!=null)Package.Restore(g,backup);
             throw;
         }finally{
-            foreach(string n in Names){
+            foreach(string n in Files(asi)){
                 string file=Path.Combine(stage,n);
                 if(File.Exists(file))File.Delete(file);
             }
@@ -143,12 +181,13 @@ static class Encore {
         if(Directory.Exists(g.At(Logs)))Game.CheckPath(g.At(Logs));
         string backup=g.At("FrameDeck-off-Encore-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(backup);
-        Transfer(g.Dir,backup,true);
+        bool asi=IsAsi(g);
+        Transfer(g.Dir,backup,true,asi);
         if(restore){
             try{Package.Restore(g,prior);}
             catch{
                 if(Directory.Exists(Path.Combine(backup,Logs)))Move(backup,g.Dir,Logs);
-                Transfer(backup,g.Dir,false);throw;
+                Transfer(backup,g.Dir,false,asi);throw;
             }
         }
         return backup;

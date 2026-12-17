@@ -6,7 +6,15 @@ An English Windows helper for RTX 30 series gamers. Runs locally without a servi
 
 Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit Windows with .NET Framework 4.x. Open **FrameDeck.exe** as a standard user. The build uses Windows' Framework C# compiler. No third-party binary or mod is included.
 
-## Version 4 · Dynamic first
+## Version 4.1 · Library status
+
+Use the **Encore installed** and **LSFG profiles** filters to see which route is configured. Full-path Auto Scale filters are read from Lossless Scaling. The app can show matching cached Steam titles and named FrameDeck profiles for Epic, GOG, Twitch and Ubisoft without touching an excluded game drive. Cached entries confirm a profile exists. They do not confirm a current installation or runtime performance.
+
+A fixed multiplier option in the SM86 menu is a configuration choice. It cannot certify that the game supports that multiplier or dynamic changes. FrameDeck checks for a reviewed executable, offline evidence, suitable versions of the native DLSS-G and Streamline files, and potential conflicts before offering Encore Dynamic.
+
+For **Expedition 33** using Ultimate ASI Loader, ClairObscurFix and UE4SS, and **FFVII Rebirth** with UE4SS, **Add Encore alongside** is available on recognized layouts after a separate confirmation. Automatic installation never takes that path. The former uses the release's ASI plugin. The latter uses a separate version.dll. Both leave the existing mods in place. These combinations are experimental. Close the game and choose **Remove mod** to back out if they conflict. See [the developer's installation guide](https://github.com/SilyNoMeta/rtx-encore/blob/v2.7.0/docs/INSTALLATION.md).
+
+## Dynamic first
 
 FrameDeck prefers **RTX Encore Dynamic** for eligible offline games with a recent native DLSS-G and Streamline combination. If the runtime accepts it, Encore changes the multiplier during play to follow the display showing the game. This third-party route is experimental. NVIDIA's [official Dynamic MFG override](https://www.nvidia.com/en-us/geforce/news/nvidia-app-dlss-4-5-dynamic-multi-frame-generation-available-now/) is an RTX 50 feature. A target is no guarantee of delivered FPS.
 

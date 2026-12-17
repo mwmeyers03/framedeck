@@ -56,10 +56,12 @@ class Deck : Form {
     }
     void SwitchEncore(){
         var g=Selected;
-        if(busy||g==null||!(g.Ready||g.CanChange)||!Encore.Candidate(g))return;
+        bool coexist=Encore.KnownLayout(g);
+        if(busy||g==null||!(g.Ready||g.CanChange||coexist)||!Encore.Candidate(g))return;
         try{if(!SelectEncore())return;}catch(Exception ex){MessageBox.Show(this,ex.Message);return;}
+        if(coexist&&!Confirm(g,"This game already uses UE4SS or an ASI loader. Add Encore alongside it without replacing the existing mods? They can conflict. Remove Encore if the game stops working."))return;
         if(!Confirm(g,"Use RTX Encore 2.7.0 Dynamic following the game monitor? Any managed SM86 installation will be backed up for rollback. This third-party DLL runs inside the game and can crash or add lag. Only use where permitted in offline games without anti-cheat. Timing logs stay local.\n\n"+encoreZip))return;
-        Execute(g,delegate{Encore.Install(g,encoreZip);AutoInstall.Hold(Home,g,false);return "Dynamic requested. Play offline with DLSS Frame Generation on. Press Insert to check availability and the overlay.";});
+        Execute(g,delegate{Encore.Install(g,encoreZip,coexist);AutoInstall.Hold(Home,g,false);return "Dynamic requested. Play offline with DLSS Frame Generation on. Press Insert to check availability and the overlay.";});
     }
     void RemoveEncore(bool restore){
         var g=Selected;
@@ -88,7 +90,7 @@ class Deck : Form {
 
 
     public Deck(){
-        Text="FrameDeck   /   Library   •   v4";
+        Text="FrameDeck   /   Library   •   v4.1";
         Font=new Font("Segoe UI",10); BackColor=Ink;ForeColor=Color.White;
         FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;AutoScroll=true;
         StartPosition=FormStartPosition.CenterScreen;ClientSize=new Size(1010,680);
@@ -107,7 +109,7 @@ class Deck : Form {
         benchmark=ActionButton("Benchmark",810,99,172,RunBenchmark,true);
         search=Add(new TextBox{AccessibleName="Search library",Font=new Font("Segoe UI",12)},28,150,230,32);
         filter=Drop(270,150,183);filter.AccessibleName="Filter library";
-        filter.Items.AddRange(new object[]{"All games","Installed","Can install","DLSS detected","Blocked","Cached only"});
+        filter.Items.AddRange(new object[]{"All games","Installed","Can install","DLSS detected","Blocked","Cached only","LSFG profiles","Encore installed"});
         filter.SelectedIndex=0;
         list=Add(new ListBox{AccessibleName="Games",BackColor=PanelColor,BorderStyle=BorderStyle.None,DrawMode=DrawMode.OwnerDrawFixed,ItemHeight=55,IntegralHeight=false},28,193,425,385);
         list.DrawItem+=DrawGame;
@@ -218,6 +220,7 @@ class Deck : Form {
     }
     static string Drive(Game g){return Path.GetPathRoot(g.Library??g.Root).TrimEnd('\\');}
     static string Badge(Game g){
+        if(g.External!="")return g.External+(g.Deferred?" (cached)":"");
         if(g.Deferred)return "Cached";
         if(g.HasEncore)return "RTX Encore";
         if(Package.Managed(g))return g.Current==0?"Check files":g.Current<0?"Trial active":"Installed "+TrialResult.Name(g.Current);
@@ -231,21 +234,22 @@ class Deck : Form {
         foreach(var g in games){
             bool installed=Package.Managed(g)||g.HasEncore;
             int f=filter.SelectedIndex;
-            if(f==1&&!installed||f==2&&!g.Ready||f==3&&!g.FoundSR&&!g.FoundFG||f==4&&(!g.FoundFG||g.Ready||installed)||f==5&&!g.Deferred)continue;
+            if(f==1&&!installed||f==2&&(!g.Ready||g.External!="")||f==3&&!g.FoundSR&&!g.FoundFG||f==4&&(!g.FoundFG||g.Ready||installed)||f==5&&!g.Deferred||f==6&&g.External==""||f==7&&!g.HasEncore)continue;
             if((g.Name+" "+Drive(g)+" "+g.Info.Mode+" "+Badge(g)+" "+g.Features+" "+g.AppId).IndexOf(search.Text.Trim(),StringComparison.OrdinalIgnoreCase)>=0)list.Items.Add(g);
         }
         int index=0;
         if(prev!=null)for(int i=0;i<list.Items.Count;i++){var g=(Game)list.Items[i];if(g.Name==prev.Name&&g.AppId==prev.AppId&&g.Library==prev.Library)index=i;}
         if(list.Items.Count>0)list.SelectedIndex=index;
         list.EndUpdate();
-        if(!busy)count.Text=list.Items.Count+" of "+games.Count+" entries     /     "+games.Count(g=>Package.Managed(g)||g.HasEncore)+" installed     /     "+games.Count(g=>g.Ready)+" can install     /     "+games.Count(g=>g.Deferred)+" cached     /     Drives  "+String.Join("  ",drives);
+        if(!busy)count.Text=list.Items.Count+" of "+games.Count+" entries     /     "+games.Count(g=>Package.Managed(g)||g.HasEncore)+" installed     /     "+games.Count(g=>g.Ready&&g.External=="")+" can install     /     "+games.Count(g=>g.External!="")+" LSFG     /     "+games.Count(g=>g.Deferred)+" cached     /     Drives  "+String.Join("  ",drives);
         RefreshDetails();
     }
 
 
     void RefreshDetails(bool reset=true){
         var g=Selected;bool installed=Package.Managed(g),canEdit=installed&&g.CanChange;
-        bool dynamicEligible=g!=null&&g.Ready&&Encore.Candidate(g);
+        bool coexist=Encore.KnownLayout(g);
+        bool dynamicEligible=g!=null&&(g.Ready||coexist)&&Encore.Candidate(g);
         rendering=true;
         if(reset){
             factor.Items.Clear();
@@ -280,10 +284,23 @@ class Deck : Form {
         choose.Text=installed?"Use Encore":"SM86 ZIP";
         factor.Visible=choose.Visible=g==null||!g.HasEncore;
         primary.Left=596;primary.Width=216;
-        if(g!=null&&g.Ready&&!dynamicEligible)activity.Text="This version lacks a known Encore Dynamic route. Try LSFG Adaptive first. The SM86 installer below is an optional fixed-mode alternative.";
+        if(g!=null&&!installed&&!g.Deferred)activity.Text=Encore.DynamicReason(g);
         if(dynamicEligible&&factor.SelectedIndex==3){
             primary.Text="Install Encore";primary.Enabled=!busy;
-            activity.Text="Encore Dynamic follows the game monitor. Compatibility depends on the installed DLSS-G and Streamline builds.";
+            activity.Text=Encore.DynamicReason(g);
+            if(coexist){
+                primary.Text="Add Encore alongside";factor.Enabled=false;
+                reason.Text="Existing mods detected. You can add Encore separately. Check compatibility in game and use Remove mod for rollback.";
+            }
+        }
+        if(g!=null&&g.External!=""&&!g.HasEncore){
+            setting.Text=g.External+"   /   Auto Scale profile";
+            if(!installed){
+                primary.Left=490;primary.Width=322;primary.Text="LSFG settings";primary.Enabled=lsfg.Enabled;
+                factor.Visible=choose.Visible=false;
+                if(!g.Deferred)reason.Text="External profile configured. Keep Lossless Scaling open, use borderless or windowed mode, and turn off other frame generation.";
+                else activity.Text="Cached profile. The executable was not rechecked.";
+            }
         }
         if(g!=null&&g.HasEncore){
             setting.Text="RTX Encore   /   Enable DLSS Frame Generation in game";
@@ -344,6 +361,7 @@ class Deck : Form {
         var g=Selected;if(busy||g==null)return;
         if(g.HasEncore){using(var report=new EncoreReport(g))report.ShowDialog(this);return;}
         if(Package.Managed(g)){Change(false);return;}
+        if(g.External!=""){OpenLossless(sender,e);return;}
         if(factor.SelectedIndex==3){SwitchEncore();return;}
         int next=factor.SelectedIndex+2;
         if(!g.Ready||!Confirm(g,"Install "+next+"x for offline single-player use?\n\n"+zip+"\n\nThe mod runs third-party code. It can cause crashes or input lag. Use only where allowed, with no anti-cheat. A hash match checks identity only. Adds version.dll, dlssg_sm86.ini and dlssg_sm86."))return;
