@@ -17,7 +17,9 @@ class Game {
     public bool Deferred,Ready,Blocked,Incomplete,FoundFG,FoundSR;
     public int Current,Previous;
     public bool CanChange,HasEncore,CanRestore;
-    public string Activity="",External="",Decision="";
+    public string Activity="",External="",Decision="",NeuralStatus="";
+    Compare comparison;
+    public Compare Comparison {get{return comparison??(comparison=new Compare(this));}}
     public List<string> Shipping=new List<string>();
     public bool OtherGenerator;
     public void ReadProfile(Lossless ls){

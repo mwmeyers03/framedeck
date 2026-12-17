@@ -20,6 +20,29 @@ class BenchTests {
         Check(reader.Result!=null&&reader.Result.Size=="2560x1440"&&reader.Result.Util==95,"log parsing");
     }
     public static void Main(string[] args){
+        string settings="{\n  \"overlay\": {\n    \"showOverlay\": true, // keep this comment\n    \"overlayGraph\": true\n  }\n}";
+        string tuned=Neural.Tune(settings,true);
+        Check(tuned.Contains("\"showOverlay\": false")&&tuned.Contains("\"menuFirstLaunchShown\": true")&&
+            tuned.Contains("// keep this comment")&&Neural.Setting(tuned,"dlssSrPreset","missing")=="k"&&Neural.Tune(tuned,true)==tuned,"quiet launch");
+        string custom=tuned.Replace("\"k\"","\"m\"");
+        Check(Neural.Tune(custom,true)==custom,"user model");
+        Check(!Neural.Eligible(new Game{Deferred=true,HasEncore=true})&&!Neural.Eligible(new Game{Blocked=true,HasEncore=true}),"NR guards");
+        var live=new Live{frameGeneration=new Live.Feature{state="active"},superResolution=new Live.Feature{state="active"},neuralRendering=new Live.Feature{state="unavailable"}};
+        Check(Compare.Mode(live)==null,"unavailable NR");
+        live.neuralRendering.state="active";Check(Compare.Mode(live)==true,"live NR");
+        live.neuralRendering.state="off";Check(Compare.Mode(live)==false,"off NR");
+        string data=string.Join("\n",Enumerable.Range(1,3000).Select(x=>x+","+(x*10)+",10,3,Ada,dlssg-getstate,NA,NA,NA,NA,NA"));
+        var measured=Compare.Sample(new StringReader(data),240,"1440p");
+        Check(measured.Render==100&&measured.Output==300,"dynamic CSV");
+        Check(Compare.Sample(new StringReader(data.Replace("\n2000,","\n2002,")),240,"1440p")==null,"gap");
+        var history=new List<double>();Compare.Sample(new StringReader(data),0,"",history);
+        Check(history.Count==1&&history[0]==100,"playback summary");
+        var candidate=Sample(3,240,10.5);candidate.Size="1440p";candidate.GPU="Encore";
+        Check(Compare.Worth(measured,candidate),"small NR cost");
+        candidate.Low=30;Check(!Compare.Worth(measured,candidate),"pacing penalty");
+        candidate.Low=95;candidate.Hz=120;Check(!Compare.Worth(measured,candidate),"changed target");
+        candidate.Hz=240;candidate.Render=78;Check(!Compare.Worth(measured,candidate),"high NR cost");
+        Console.WriteLine("PASS • NR state, quiet setup, custom SR choices, timing, missing frames and comparison thresholds");
         Check(Game.DiskFault(new IOException("crc",unchecked((int)0x80070017)))&&
             Game.DiskFault(new IOException("io",unchecked((int)0x8007045d)))&&!Game.DiskFault(new FileNotFoundException()),"disk fault stop");
         Check(Encore.Supported("2272250","2.14.16","310.9.16")&&Encore.Supported("3768760","2.12.128","310.7.128"),"reviewed pairs");

@@ -10,6 +10,8 @@ using System.Windows.Forms;
     [DataContract] public sealed class Feature {
         [DataMember] public string state {get;set;}
         [DataMember] public string mode {get;set;}
+        [DataMember] public string preset {get;set;}
+        [DataMember] public string reason {get;set;}
         [DataMember] public int? multiplier {get;set;}
         [DataMember] public int[] render {get;set;}
         [DataMember] public int[] output {get;set;}
@@ -17,8 +19,11 @@ using System.Windows.Forms;
     [DataContract] public sealed class Owner {
         [DataMember] public string executable {get;set;}
         [DataMember] public int id {get;set;}
+        [DataMember] public string startedAt {get;set;}
     }
     [DataMember] public string state {get;set;}
+    [DataMember] public string api {get;set;}
+    DateTime stamp;
     [DataMember] public Owner process {get;set;}
     [DataMember] public Feature superResolution {get;set;}
     [DataMember] public Feature frameGeneration {get;set;}
@@ -32,12 +37,13 @@ using System.Windows.Forms;
         using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)){
             if(stream.Length>131072)throw new IOException("Unexpected status file.");
             var session=(Live)new DataContractJsonSerializer(typeof(Live)).ReadObject(stream);
-            if(session.process==null||!string.Equals(session.process.executable,Path.GetFileName(game.Exe),StringComparison.OrdinalIgnoreCase))return null;
+            if(session==null||session.process==null||!string.Equals(session.process.executable,Path.GetFileName(game.Exe),StringComparison.OrdinalIgnoreCase))return null;
+            session.stamp=File.GetLastWriteTimeUtc(path);
             return session;
         }
     }
     public bool Running(Game g){
-        if(process==null||state!="running")return false;
+        if(process==null||state!="running"||Math.Abs((DateTime.UtcNow-stamp).TotalSeconds)>9)return false;
         try{using(var p=Process.GetProcessById(process.id))return string.Equals(p.MainModule.FileName,g.Exe,StringComparison.OrdinalIgnoreCase);}
         catch{return false;}
     }
@@ -62,10 +68,11 @@ using System.Windows.Forms;
         return "The display target is a goal. Check the game's overlay for actual output.";
     }
     public string Neural(Game g){
-        string status=neuralRendering==null?"unknown":neuralRendering.state;
+        string status=!Running(g)||neuralRendering==null?"check next launch":neuralRendering.state;
         if(status=="active")return "Neural Rendering   /   active";
         bool present=File.Exists(g.At("nvngx_dlssnr.dll"));
-        return "Neural Rendering   /   "+(present?status=="unavailable"?"file present, restart to recheck":"file present, "+status:"optional file absent")+"   •   Independent of FG";
+        if(present&&status=="unavailable")status=neuralRendering.reason=="nr-dll-missing"?"restart to load":"unavailable, "+neuralRendering.reason;
+        return "Neural Rendering   /   "+(present?"file present, "+status:"optional file absent")+"   •   Independent of FG";
     }
 }
 
@@ -76,33 +83,57 @@ class EncoreReport:Form {
             Font=new Font("Segoe UI",size,bold?FontStyle.Bold:FontStyle.Regular)};
         Controls.Add(label);return label;
     }
+    Button Action(string text,int left,int width,Color tint,Color ink,EventHandler click){
+        var b=new Button{Text=text,Left=left,Top=615,Width=width,Height=41,FlatStyle=FlatStyle.Flat,ForeColor=ink,BackColor=tint,Cursor=Cursors.Hand};
+        b.FlatAppearance.BorderSize=0;b.Click+=click;Controls.Add(b);return b;
+    }
     public EncoreReport(Game game){
-        Text="FrameDeck   /   Encore session";ClientSize=new Size(756,562);
+        Text="FrameDeck   /   Session & image quality";ClientSize=new Size(756,675);
         StartPosition=FormStartPosition.CenterParent;BackColor=Color.FromArgb(16,21,29);ForeColor=Color.White;
-        Font=new Font("Segoe UI",11);FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;AutoScroll=true;
+        Font=new Font("Segoe UI",11);FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;AutoScroll=true;
         var mint=Color.FromArgb(140,246,192);var dim=Color.FromArgb(191,207,225);var gold=Color.FromArgb(255,209,134);
-        var tag=TextRow(20,26,10,mint,true);
-        TextRow(48,46,19,Color.White,true).Text=game.Name;
-        var resolution=TextRow(104,34,14,Color.White,true);
-        var fg=TextRow(146,30,12,mint,true);
-        var hint=TextRow(185,52,11,dim);
-        var nr=TextRow(242,49,10,dim);
-        var result=TextRow(298,141,11,gold);
-        TextRow(440,44,10,dim).Text="Output FPS is estimated from logged intervals and multipliers. Display scanout and input latency are unmeasured.";
-        var button=new Button{Text="Refresh",Left=25,Top=498,Width=165,Height=40,FlatStyle=FlatStyle.Flat,ForeColor=BackColor,BackColor=mint};
-        Controls.Add(button);
+        var panel=Color.FromArgb(30,42,55);
+        var tag=TextRow(18,25,10,mint,true);
+        TextRow(45,42,18,Color.White,true).Text=game.Name;
+        var resolution=TextRow(93,33,13,Color.White,true);
+        var fg=TextRow(128,26,11,mint,true);
+        var hint=TextRow(159,42,10,dim);
+        var result=TextRow(205,90,10,dim);
+        var nr=TextRow(303,25,11,mint,true);
+        TextRow(332,43,10,dim).Text="NR uses GPU time to change detail and shading. Keep it off for speed. To compare, stay in one scene with DLSS and FG on. At the chime, toggle NR once. Wait for the second chime.";
+        var progress=TextRow(383,43,10,gold,true);
+        var outcome=TextRow(431,103,10,Color.White);
+        var keys=TextRow(544,28,10,mint,true);
+        TextRow(575,34,9,dim).Text="Estimates use frame logs. Image quality, actual display FPS and input latency are unmeasured.";
+        var comparison=game.Comparison;
+        Action("Minimize to tray",25,207,mint,BackColor,delegate{DialogResult=DialogResult.Ignore;});
+        Action("Retest NR",244,135,panel,Color.White,delegate{comparison.Reset();progress.Text=comparison.Progress;outcome.Text="";});
+        Action("Back to library",547,183,panel,Color.White,delegate{DialogResult=DialogResult.Cancel;});
+        KeyPreview=true;
+        KeyDown+=delegate(object o,KeyEventArgs e){if(e.KeyCode==Keys.Escape)DialogResult=DialogResult.Cancel;};
+        Resize+=delegate{if(WindowState==FormWindowState.Minimized)DialogResult=DialogResult.Ignore;};
+        DateTime read=DateTime.MinValue;
         EventHandler refresh=delegate{
             try{
                 var s=Live.Read(game);
-                tag.Text=s==null?"NO SESSION     /     "+Encore.Mode(game):(s.Running(game)?"LIVE":"LAST SESSION")+"     /     "+Encore.Mode(game);
+                bool live=s!=null&&s.Running(game);
+                string requested=Neural.Setting(Neural.Settings(game),"dlssSrPreset","game").ToUpperInvariant();
+                string actual=live&&s.superResolution!=null?s.superResolution.preset:null;
+                tag.Text=(s==null?"NO SESSION":live?"LIVE":"LAST SAMPLE")+"     /     SR requested "+requested+"     /     "+(string.IsNullOrEmpty(actual)?"Model unconfirmed":"Reported "+actual.ToUpperInvariant());
                 resolution.Text=s==null?"Waiting for a game session":s.Resolution();
-                fg.Text=s==null?"Enable DLSS Frame Generation in the game.":s.Generation();
-                hint.Text=s==null?"Use DX12 offline. Press Insert and confirm Dynamic under Frame rate.":s.Guidance(game);
+                fg.Text=live?s.Generation():Encore.Mode(game)+"   /   Waiting for live gameplay";
+                hint.Text=live?s.Guidance(game):"Use DX12 offline with DLSS Frame Generation on. The overlay can stay hidden.";
                 nr.Text=(s??new Live()).Neural(game);
-                result.Text=Encore.Analyze(game);
+                progress.Text=Neural.Enrolled?comparison.Progress:"Enable Neural setup in the library to compare.";
+                outcome.Text=comparison.Result==""?"No matched performance samples yet. Leave FrameDeck open or minimized to the tray.":comparison.Result;
+                keys.Text=Neural.Shortcuts(game,false);
+                if(read==DateTime.MinValue||live&&DateTime.UtcNow-read>TimeSpan.FromSeconds(9)){
+                    result.Text=live?Encore.Analyze(game):Compare.History(game);read=DateTime.UtcNow;
+                }
             }catch(Exception ex){tag.Text="WAITING FOR A COMPLETE SAMPLE";result.Text=ex.Message;}
         };
-        button.Click+=refresh;timer.Tick+=refresh;FormClosed+=delegate{timer.Dispose();};
+        Action("Refresh",391,144,panel,Color.White,delegate{read=DateTime.MinValue;refresh(null,EventArgs.Empty);});
+        timer.Tick+=refresh;FormClosed+=delegate{timer.Dispose();};
         refresh(null,EventArgs.Empty);timer.Start();
     }
 }

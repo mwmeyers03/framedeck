@@ -39,7 +39,7 @@ static class Encore {
     ""flipMeteringBypass"": ""auto""
   },
   ""overlay"": {
-    ""showOverlay"": true,
+    ""showOverlay"": false,
     ""overlayShowSourceFps"": true,
     ""overlayShowFps"": true,
     ""overlayShowFramePacing"": true
@@ -103,8 +103,12 @@ static class Encore {
         var files=Files(asi).AsEnumerable();
         if(disable){
             files=files.Reverse();
+            var owner=new Game{Dir=from};
+            files=files.Concat(Neural.Extras(owner).ToArray());
             if(Directory.Exists(Path.Combine(from,Logs)))files=files.Concat(new[]{Logs});
         }
+        if(!disable&&File.Exists(Path.Combine(from,"FrameDeck-NR.txt")))
+            files=Neural.Extras(new Game{Dir=from}).ToArray().Concat(files);
         var moved=new Stack<string>();
         try{
             foreach(var n in files){
