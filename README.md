@@ -8,6 +8,10 @@ Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit
 
 ## Version 3
 
+**Auto 2x** is optional. On first launch, choose the drives to scan, check **Auto-install 2x for eligible single-player games** and accept the archive trust prompt once. You can also use the Auto 2x button later. The next scan runs immediately. Subsequent launches and rescans automatically install 2x on newly eligible titles, including games on newly connected selected drives. Search and display filters do not narrow this scope. The app never runs in the background after you close it.
+
+The same file, game ID, mode, running process, protection and conflict checks apply to automatic and manual installs. Existing installations and manually removed games are skipped. To opt a removed game back in, install it manually. Turning automatic mode off leaves existing files alone. The app stores the approved archive path and skipped Steam IDs locally alongside drive preferences. Enable only if you trust the pinned archive and have permission to mod those games.
+
 * **Drives** lists local fixed and removable drive letters. All are selected on first launch. Uncheck a failing drive before scanning. Remembering your selection saves only excluded letters under `%LOCALAPPDATA%\FrameDeck\exclude.txt`. Newly attached drives are included on the next launch unless their letter is excluded. Reopen Drives to pick up a disk attached while FrameDeck is running.
 * The scan checks Steam's registered libraries, custom Steam folders at the root of each drive, and common Games, Epic, GOG, Xbox and Ubisoft folders. It does not crawl arbitrary personal directories. **Add library** adds another game parent folder for this session. Network shares, optical drives and directories linked through junctions are unsupported. Missing libraries and some games behind launcher permissions can remain undiscovered.
 * **Ctrl+F** searches titles, Steam IDs, modes, features and drive letters. **Esc** clears filters. **F5** rescans. Use the filter for installed games, candidates, detected DLSS, blocked FG titles or cached entries.

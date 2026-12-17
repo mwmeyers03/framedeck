@@ -221,6 +221,9 @@ static class Package {
     }
 
 
+    public static void CheckArchive(string zip){
+        if(Hash(zip)!=Fingerprint)throw new IOException("Choose the original 0.4.2 x64 release. Archive hash mismatch.");
+    }
     public static void Install(Game g,string zip,int factor){
         g.Guard(false);
         if(factor<2||factor>4)throw new ArgumentException("Select 2x, 3x or 4x.");

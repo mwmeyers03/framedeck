@@ -43,12 +43,39 @@ class Deck : Form {
     bool busy,rendering;
     readonly string prefs=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"FrameDeck","exclude.txt");
     Game Selected {get{return list.SelectedItem as Game;}}
+    string Home {get{return Path.GetDirectoryName(prefs);}}
+    Button automatic;
+    void UpdateAuto(){
+        automatic.Text=AutoInstall.Read(Home)==null?"Auto 2x  ·  Off":"Auto 2x  ·  On";
+        automatic.ForeColor=AutoInstall.Read(Home)==null?Color.White:Mint;
+    }
+    bool SetAuto(bool enable){
+        if(!enable){AutoInstall.Save(Home,null);UpdateAuto();return true;}
+        if(!File.Exists(zip))Pick(null,EventArgs.Empty);
+        if(!File.Exists(zip))return false;
+        string note="Automatically install the unofficial 2x mod on each eligible game when you launch FrameDeck or scan selected drives?\n\n"+zip+"\n\nOnly proceed if you trust this archive and have permission to mod the games. Third-party code can crash or add lag. Use offline, never with anti-cheat. Existing setups are skipped. New eligible games will be included without another prompt.";
+        if(MessageBox.Show(this,note,"Enable automatic installation",MessageBoxButtons.OKCancel,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.OK)return false;
+        AutoInstall.Save(Home,zip);UpdateAuto();return true;
+    }
+    void ToggleAuto(object sender,EventArgs e){
+        if(busy)return;
+        try{
+            bool enable=AutoInstall.Read(Home)==null;
+            if(!SetAuto(enable))return;
+            if(enable)Scan();else notice.Text="Automatic installation off. Existing game files are unchanged.";
+        }catch(Exception ex){MessageBox.Show(this,ex.Message,"Automatic installation");}
+    }
+
+
     public Deck(){
         Text="FrameDeck   /   Library   •   v3";
         Font=new Font("Segoe UI",10); BackColor=Ink;ForeColor=Color.White;
         FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;AutoScroll=true;
         StartPosition=FormStartPosition.CenterScreen;ClientSize=new Size(1010,680);
         Line("FrameDeck",24,13,385,53,26,Color.White,true);
+        automatic=ActionButton("Auto 2x",375,22,167,ToggleAuto);
+        zip=AutoInstall.Read(Home)??zip;UpdateAuto();
+        FormClosing+=delegate(object sender,FormClosingEventArgs e){if(busy&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;notice.Text="Wait for the scan to finish before closing.";}};
         volumes=ActionButton("Drives",554,22,118,delegate{ChooseDrives();});
         add=ActionButton("Add library",684,22,148,Browse);
         scan=ActionButton("Rescan",844,22,140,delegate{Scan();});
@@ -101,17 +128,23 @@ class Deck : Form {
     void ChooseDrives(){
         if(busy)return;
         var volumesFound=Catalog.Volumes();
-        using(var d=new Form{Text="Local drives  /  FrameDeck",ClientSize=new Size(500,406),StartPosition=FormStartPosition.CenterParent,BackColor=Ink,ForeColor=Color.White,Font=Font,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false}){
+        using(var d=new Form{Text="Local drives  /  FrameDeck",ClientSize=new Size(500,454),StartPosition=FormStartPosition.CenterParent,BackColor=Ink,ForeColor=Color.White,Font=Font,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false}){
             var explain=new Label{Text="Choose drives to scan for games",Font=new Font("Segoe UI",15,FontStyle.Bold),Left=22,Top=19,Width=460,Height=36};
             var hint=new Label{Text="Uncheck any failing drive. Excluded libraries can still appear as cached entries from the Steam index. Network shares are skipped.",Left=24,Top=65,Width=455,Height=67,ForeColor=Gold};
             var boxes=new CheckedListBox{Left=24,Top=134,Width=452,Height=141,CheckOnClick=true,BackColor=PanelColor,ForeColor=Color.White,Font=new Font("Segoe UI",12)};
             foreach(string drive in volumesFound)boxes.Items.Add(drive,drives.Contains(drive)||drives.Count==0&&!File.Exists(prefs));
             var keep=new CheckBox{Text="Remember excluded drive letters on this PC",Checked=true,Left=24,Top=282,Width=456,Height=34};
-            var ok=new Button{Text="Scan selected",Left=264,Top=338,Width=210,Height=42,BackColor=Mint,ForeColor=Ink,FlatStyle=FlatStyle.Flat};
+            bool wasAuto=AutoInstall.Read(Home)!=null;
+            var doAuto=new CheckBox{Text="Auto-install 2x for eligible single-player games",Checked=wasAuto,ForeColor=Mint,Left=24,Top=323,Width=455,Height=32};
+            var ok=new Button{Text="Scan selected",Left=264,Top=386,Width=210,Height=42,BackColor=Mint,ForeColor=Ink,FlatStyle=FlatStyle.Flat};
             ok.Click+=delegate{if(boxes.CheckedItems.Count>0)d.DialogResult=DialogResult.OK;else MessageBox.Show(d,"Choose at least one local drive.");};
-            var cancel=new Button{Text="Cancel",Left=24,Top=338,Width=129,Height=42,FlatStyle=FlatStyle.Flat,DialogResult=DialogResult.Cancel};
-            d.CancelButton=cancel;d.Controls.AddRange(new Control[]{explain,hint,boxes,keep,ok,cancel});
+            var cancel=new Button{Text="Cancel",Left=24,Top=386,Width=129,Height=42,FlatStyle=FlatStyle.Flat,DialogResult=DialogResult.Cancel};
+            d.CancelButton=cancel;d.Controls.AddRange(new Control[]{explain,hint,boxes,keep,doAuto,ok,cancel});
             if(d.ShowDialog(this)!=DialogResult.OK)return;
+            if(doAuto.Checked!=wasAuto){
+                try{if(!SetAuto(doAuto.Checked))notice.Text="Auto disabled. Scan only.";}
+                catch(Exception ex){MessageBox.Show(this,ex.Message,"Auto setting unchanged");if(wasAuto)return;}
+            }
             drives=boxes.CheckedItems.Cast<string>().ToList();
             try{
                 if(keep.Checked){Directory.CreateDirectory(Path.GetDirectoryName(prefs));File.WriteAllLines(prefs,volumesFound.Except(drives));}
@@ -124,13 +157,15 @@ class Deck : Form {
         if(busy)return;
         if(drives.Count==0){ChooseDrives();return;}
         var warnings=new List<string>();
-        busy=true;scan.Enabled=add.Enabled=volumes.Enabled=false;
+        busy=true;automatic.Enabled=scan.Enabled=add.Enabled=volumes.Enabled=false;
         count.Text="Checking libraries on "+String.Join(", ",drives)+" …";RefreshDetails();
         var worker=new System.ComponentModel.BackgroundWorker();
-        worker.DoWork+=delegate(object sender,System.ComponentModel.DoWorkEventArgs e){e.Result=Catalog.Scan(DefaultRoot(),drives,extra,warnings);};
+        worker.DoWork+=delegate(object sender,System.ComponentModel.DoWorkEventArgs e){var found=Catalog.Scan(DefaultRoot(),drives,extra,warnings);
+            AutoInstall.Run(Home,found,warnings);
+            e.Result=found;};
         worker.RunWorkerCompleted+=delegate(object sender,System.ComponentModel.RunWorkerCompletedEventArgs e){
             if(IsDisposed)return;
-            busy=false;scan.Enabled=add.Enabled=volumes.Enabled=true;
+            busy=false;automatic.Enabled=scan.Enabled=add.Enabled=volumes.Enabled=true;
             games=e.Error==null?(List<Game>)e.Result:new List<Game>();
             notice.Text=e.Error!=null?e.Error.Message:warnings.Count>0?String.Join(" · ",warnings.Take(2)):"Offline single-player only. Never use with anti-cheat. Mode estimates cannot guarantee compatibility.";
             Filter();
@@ -214,7 +249,12 @@ class Deck : Form {
     }
     void Pick(object sender,EventArgs e){
         using(var d=new OpenFileDialog{Filter="Mod archive (*.zip)|*.zip",Title="Select "+Package.ZipName})
-            if(d.ShowDialog()==DialogResult.OK){zip=d.FileName;RefreshDetails(false);}
+            if(d.ShowDialog()==DialogResult.OK){
+                try{
+                    if(AutoInstall.Read(Home)!=null)AutoInstall.Save(Home,d.FileName);
+                    zip=d.FileName;RefreshDetails(false);
+                }catch(Exception ex){MessageBox.Show(this,ex.Message,"ZIP unchanged");}
+            }
     }
     void OpenNvidia(object sender,EventArgs e){
         string file=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),@"NVIDIA Corporation\NVIDIA App\CEF\NVIDIA App.exe");
@@ -234,7 +274,7 @@ class Deck : Form {
         if(Package.Managed(g)){Change(false);return;}
         int next=factor.SelectedIndex+2;
         if(!g.Ready||!Confirm(g,"Install "+next+"x for offline single-player use?\n\n"+zip+"\n\nThe mod runs third-party code. It can cause crashes or input lag. Use only where allowed, with no anti-cheat. A hash match checks identity only. Adds version.dll, dlssg_sm86.ini and dlssg_sm86."))return;
-        Execute(g,delegate{Package.Install(g,zip,next);return "Installed. Start normally in DX12, enable Frame Generation in game, then rescan after playing.";});
+        Execute(g,delegate{Package.Install(g,zip,next);AutoInstall.Hold(Home,g,false);return "Installed. Start normally in DX12, enable Frame Generation in game, then rescan after playing.";});
     }
     void Change(bool revert){
         var g=Selected;if(busy||g==null||!g.CanChange)return;
@@ -245,9 +285,58 @@ class Deck : Form {
     void Remove(object sender,EventArgs e){
         var g=Selected;
         if(busy||!Package.Managed(g)||!Confirm(g,"Remove the mod? Its files, configuration and logs will move to a dated backup beside the game."))return;
-        Execute(g,delegate{return "Removed. Backup saved in\n"+Package.Remove(g);});
+        Execute(g,delegate{AutoInstall.Hold(Home,g,true);return "Automatic installation paused for this title. Backup saved in\n"+Package.Remove(g);});
     }
     [STAThread] public static void Main(){
         Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);Application.Run(new Deck());
+    }
+}
+
+
+
+// Local opt-in. Never use a cached, mixed-mode, unreviewed, or already installed title.
+static class AutoInstall {
+    const string Consent="FrameDeck / SM86 0.4.2 / automatic 2x";
+    public static string Read(string home){
+        try{
+            var lines=File.ReadAllLines(Path.Combine(home,"auto.txt"));
+            if(lines.Length==2&&lines[0]==Consent&&System.Text.RegularExpressions.Regex.IsMatch(lines[1],@"^[A-Za-z]:\\"))return lines[1];
+        }catch(IOException){}catch(UnauthorizedAccessException){}
+        return null;
+    }
+    public static void Save(string home,string zip){
+        string file=Path.Combine(home,"auto.txt");
+        if(zip==null){File.Delete(file);return;}
+        if(!System.Text.RegularExpressions.Regex.IsMatch(zip,@"^[A-Za-z]:\\")||!File.Exists(zip))throw new IOException("Choose a local copy of "+Package.ZipName+" before enabling automatic installs.");
+        Package.CheckArchive(zip);
+        Directory.CreateDirectory(home);
+        File.WriteAllLines(file,new[]{Consent,zip});
+    }
+    static string HoldPath(string home,Game g){
+        if(String.IsNullOrEmpty(g.AppId)||!System.Text.RegularExpressions.Regex.IsMatch(g.AppId,@"^\d+$"))throw new IOException("Unknown Steam ID.");
+        return Path.Combine(home,"skip-"+g.AppId+".txt");
+    }
+    public static void Hold(string home,Game g,bool hold){
+        if(String.IsNullOrEmpty(g.AppId))return;
+        string path=HoldPath(home,g);
+        if(hold){Directory.CreateDirectory(home);File.WriteAllText(path,"Removed manually. Use Install to include this title again.");}
+        else if(File.Exists(path))File.Delete(path);
+    }
+    public static int Run(string home,List<Game> games,List<string> warnings){
+        string zip=Read(home);
+        if(zip==null)return 0;
+        int done=0;
+        foreach(var g in games){
+            if(!g.Ready||g.Deferred||Package.Managed(g)||!g.Info.Eligible||g.Blocked||g.Incomplete||!g.FoundFG)continue;
+            try{
+                if(File.Exists(HoldPath(home,g))){g.Reason="Auto-install paused after manual removal. Use Install to add this title again.";continue;}
+                if(!File.Exists(zip)){warnings.Add("Auto paused. Choose the trusted ZIP again.");break;}
+                Package.Install(g,zip,2);
+                done++;
+            }catch(Exception ex){warnings.Add(g.Name+" • "+ex.Message);}
+            g.Inspect();
+        }
+        if(done>0)warnings.Insert(0,"Auto-installed 2x for "+done+" game(s). See Installed.");
+        return done;
     }
 }
