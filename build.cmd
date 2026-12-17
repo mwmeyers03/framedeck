@@ -1,7 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-"%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /optimize+ /platform:x64 /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /target:winexe /out:FrameDeck.exe FrameDeck.cs Catalog.cs
+"%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /optimize+ /platform:x64 /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /target:winexe /out:FrameDeck.exe FrameDeck.cs Catalog.cs Library.cs
 if errorlevel 1 (
   echo Build failed. Check that Windows includes .NET Framework 4.x.
   pause

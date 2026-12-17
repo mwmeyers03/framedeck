@@ -114,31 +114,71 @@ class SteamInfo {
 static class Catalog {
     static readonly Regex pair=new Regex("^\\s*\"([^\"]+)\"\\s+\"((?:[^\"\\\\]|\\\\.)*)\"\\s*$");
     static string Unescape(string v){return v.Replace(@"\\",@"\").Replace("\\\"","\"");}
+    public static List<string> Volumes(){
+        var result=new List<string>();
+        foreach(var d in DriveInfo.GetDrives()){
+            try{if(d.DriveType==DriveType.Fixed||d.DriveType==DriveType.Removable)result.Add(d.Name);}catch(IOException){}
+        }
+        return result;
+    }
+    public static bool Under(string dir,string root){
+        string prefix=Path.GetFullPath(root).TrimEnd('\\')+"\\";
+        return Path.GetFullPath(dir).StartsWith(prefix,StringComparison.OrdinalIgnoreCase);
+    }
+    static void Discover(string root,HashSet<string> active,List<string> warnings){
+        try{
+            if(!Directory.Exists(root)){warnings.Add(root+" unavailable");return;}
+            Game.CheckPath(root);
+            foreach(var tail in new[]{@"Steam\steamapps\common",@"SteamLibrary\steamapps\common",@"Program Files (x86)\Steam\steamapps\common",@"Program Files\Steam\steamapps\common",@"Games\Steam\steamapps\common",@"Games\SteamLibrary\steamapps\common",@"Program Files\Epic Games","Epic Games","GOG Games",@"Program Files (x86)\GOG Galaxy\Games","Games","XboxGames","Ubisoft Game Launcher\\games"}){
+                string folder=Path.Combine(root,tail);if(Directory.Exists(folder))active.Add(folder);
+            }
+            // Pick up renamed libraries at the top of each selected drive.
+            foreach(var d in new DirectoryInfo(root).EnumerateDirectories()){
+                if((d.Attributes&(FileAttributes.ReparsePoint|FileAttributes.System))!=0)continue;
+                var folder=Path.Combine(d.FullName,"steamapps","common");
+                if(Directory.Exists(folder))active.Add(folder);
+            }
+        }catch(Exception){warnings.Add(root+" partially accessible");}
+    }
     public static List<Game> Read(string steamCommon,string chosen){
+        return Scan(steamCommon,new List<string>{Path.GetPathRoot(steamCommon)},chosen==null?new List<string>():new List<string>{chosen},new List<string>(),false);
+    }
+    public static List<Game> Scan(string steamCommon,List<string> drives,List<string> extra,List<string> warnings,bool discover=true){
         var steam=Path.GetFullPath(Path.Combine(steamCommon,@"..\.."));
+        bool allowCache=drives.Any(d=>Under(steam,d));
         string vdf=Path.Combine(steam,"steamapps","libraryfolders.vdf");
         var byId=new Dictionary<string,Game>();
         var byRoot=new Dictionary<string,Game>(StringComparer.OrdinalIgnoreCase);
+        var active=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         string library=null;
-        if(File.Exists(vdf))foreach(string line in File.ReadLines(vdf)){
-            var m=pair.Match(line);if(!m.Success)continue;
-            string key=m.Groups[1].Value,value=Unescape(m.Groups[2].Value);
-            if(key=="path")library=Regex.IsMatch(value,@"^[a-zA-Z]:\\")?Path.Combine(value,"steamapps","common"):null;
-            else if(library!=null&&Regex.IsMatch(key,@"^\d+$")&&key!="228980")
-                byId[key]=new Game{AppId=key,Library=library,Name="Steam #"+key,Deferred=true};
+        if(allowCache){
+            active.Add(steamCommon);
+            try{
+                if(File.Exists(vdf))foreach(string line in File.ReadLines(vdf)){
+                    var m=pair.Match(line);if(!m.Success)continue;
+                    string key=m.Groups[1].Value,value=Unescape(m.Groups[2].Value);
+                    if(key=="path"){
+                        library=Regex.IsMatch(value,@"^[a-zA-Z]:\\")?Path.GetFullPath(Path.Combine(value,"steamapps","common")):null;
+                        if(library!=null&&drives.Any(d=>Under(library,d)))active.Add(library);
+                    }else if(library!=null&&Regex.IsMatch(key,@"^\d+$")&&key!="228980")
+                        byId[key]=new Game{AppId=key,Library=library,Name="Steam #"+key,Deferred=true};
+                }
+            }catch(Exception){warnings.Add("Steam index incomplete");}
         }
-        if(chosen!=null){
-            chosen=Path.GetFullPath(chosen);
-            if(chosen.StartsWith(@"\\")||Directory.GetParent(chosen)==null||new DriveInfo(Path.GetPathRoot(chosen)).DriveType!=DriveType.Fixed)
-                throw new IOException("Select a local game library folder, not an entire drive.");
-            Game.CheckPath(chosen);
-            if(Path.GetFileName(chosen).Equals("steamapps",StringComparison.OrdinalIgnoreCase))chosen=Path.Combine(chosen,"common");
-            else if(Directory.Exists(Path.Combine(chosen,"steamapps","common")))chosen=Path.Combine(chosen,"steamapps","common");
+        if(discover)foreach(string drive in drives)Discover(drive,active,warnings);
+        foreach(string selected in extra){
+            try{
+                string chosen=Path.GetFullPath(selected);
+                if(!drives.Any(d=>Under(chosen,d))||Directory.GetParent(chosen)==null)continue;
+                Game.CheckPath(chosen);
+                if(Path.GetFileName(chosen).Equals("steamapps",StringComparison.OrdinalIgnoreCase))chosen=Path.Combine(chosen,"common");
+                else if(Directory.Exists(Path.Combine(chosen,"steamapps","common")))chosen=Path.Combine(chosen,"steamapps","common");
+                active.Add(chosen);
+            }catch(Exception){warnings.Add("Custom library unavailable");}
         }
-        var active=new HashSet<string>(StringComparer.OrdinalIgnoreCase){steamCommon};
-        if(chosen!=null)active.Add(chosen);
-        // Other volumes remain metadata-only until the user explicitly selects that library.
         foreach(var common in active){
+            try{
+
             if(!Directory.Exists(common))continue;
             Game.CheckPath(common);
             var parent=Directory.GetParent(common);
@@ -165,18 +205,20 @@ static class Catalog {
                 if(byRoot.TryGetValue(candidate.Root,out g)){g.Exe=candidate.Exe;g.Dir=candidate.Dir;g.Plugin=candidate.Plugin;}
                 else byRoot[candidate.Root]=candidate;
             }
-            if(chosen!=null&&common==chosen){
+            if(parent!=null&&!parent.Name.Equals("steamapps",StringComparison.OrdinalIgnoreCase)){
                 foreach(string root in Directory.GetDirectories(common)){
-                    if(byRoot.ContainsKey(root))continue;
+                    if(byRoot.ContainsKey(root)||Directory.Exists(Path.Combine(root,"steamapps")))continue;
                     try{
                         Game.CheckPath(root);
-                        if(Directory.GetFiles(root,"*.exe").Length==0&&!Directory.Exists(Path.Combine(root,"Engine")))continue;
+                        if(Directory.GetFiles(root,"*.exe").Length==0&&!Directory.Exists(Path.Combine(root,"Engine"))&&!Directory.Exists(Path.Combine(root,"Content"))&&!Directory.Exists(Path.Combine(root,"bin")))continue;
                         byRoot[root]=new Game{Name=Path.GetFileName(root),Root=root,Library=common};
                     }catch(Exception){}
                 }
             }
+            }catch(Exception){warnings.Add(common+" unavailable");}
         }
-        var infos=SteamInfo.Load(steam,new HashSet<string>(byId.Keys));
+        var infos=new Dictionary<string,SteamInfo>();
+        if(allowCache)try{infos=SteamInfo.Load(steam,new HashSet<string>(byId.Keys));}catch(Exception){warnings.Add("Steam metadata unavailable");}
         var list=byRoot.Values.Concat(byId.Values).Distinct().ToList();
         foreach(Game g in list){
             SteamInfo i;
