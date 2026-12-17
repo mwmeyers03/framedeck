@@ -1,0 +1,160 @@
+using System;
+using System.Linq;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Threading;
+using System.Windows.Forms;
+
+enum Route { Skip, Keep, Encore, Upgrade, Adaptive, Recover }
+static class Router {
+    public const string Consent="FrameDeck / Auto setup v5 / Encore 2.7.0 / Streamline 2.14.16 / LSFG";
+    static bool GameType(Game g){
+        return String.Equals(g.Info.Type,"Game",StringComparison.OrdinalIgnoreCase)||String.Equals(g.Info.Type,"Demo",StringComparison.OrdinalIgnoreCase);
+    }
+    public static string RenderExe(Game g){
+        if(g.Deferred||g.Root==null)return null;
+        if(g.Exe!=null)return g.Exe;
+        if(g.Shipping.Count==1)return g.Shipping[0];
+        if(g.Shipping.Count>1)return null;
+        var list=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach(string raw in g.Info.LaunchFiles){
+            string rel=raw.Replace('/','\\').TrimStart('\\');
+            if(rel.IndexOf(':')>=0||rel.Contains("..")||rel.IndexOfAny(Path.GetInvalidPathChars())>=0)continue;
+            string file=Path.Combine(g.Root,rel);
+            string n=Path.GetFileName(file).ToLowerInvariant();
+            if(new[]{"server","launcher","editor","config","uninstall","updater","crash","diagnostic","bootstrap","soundtrack","artwork","benchmark","redist","setup","helper"}.Any(n.Contains))continue;
+            if(Catalog.Under(file,g.Root)&&File.Exists(file))list.Add(file);
+        }
+        return list.Count==1?list.First():null;
+    }
+    static Route Decide(Game g,Route kind,string why){g.Decision=why;return kind;}
+    public static Route Choose(string home,Game g,Lossless ls){
+        if(g.Deferred)return Decide(g,Route.Skip,"Cached only. No game changes.");
+        if(g.Incomplete||g.Blocked||g.Info.Protected||g.Root==null)return Decide(g,Route.Skip,"Protected or incomplete. Left untouched.");
+        if(g.HasEncore)return Decide(g,Route.Keep,"Encore installed. Check the live session for activation.");
+        if(Package.Managed(g))return Decide(g,Route.Keep,"Existing SM86 configuration retained.");
+        if(RuntimeSet.Active(g))return Decide(g,Route.Recover,"Interrupted update. Restore the saved runtime files.");
+        if(!GameType(g)||g.AppId==null||g.AppId!=g.Info.Id)return Decide(g,Route.Skip,"No verified game launch record.");
+        if(AutoInstall.Held(home,g))return Decide(g,Route.Keep,"Manual choice preserved.");
+        if(ls!=null&&ls.Custom(g))return Decide(g,Route.Keep,"Custom Lossless Scaling profile preserved.");
+        if(g.Ready&&g.Info.Eligible){
+            if(Encore.Candidate(g))return Decide(g,Route.Encore,"Use the installed DLSS-G and Streamline pair.");
+            if(RuntimeSet.Eligible(g))return Decide(g,Route.Upgrade,"Verified runtime upgrade available. Originals will be backed up.");
+        }
+        if(g.External!="")return Decide(g,Route.Keep,"LSFG Adaptive already configured.");
+        if(g.OtherGenerator||Encore.KnownLayout(g))return Decide(g,Route.Skip,"Existing mods need review. Automatic changes skipped.");
+        if(ls==null)return Decide(g,Route.Skip,"Lossless Scaling is unavailable.");
+        if(RenderExe(g)==null)return Decide(g,Route.Skip,"Rendering executable ambiguous. Choose it in LSFG Adaptive.");
+        return Decide(g,Route.Adaptive,"Set up external LSFG Adaptive.");
+    }
+
+    // Close only the user's existing LS instance, politely, when we actually need to edit XML.
+    sealed class Session:IDisposable {
+        string restart;
+        public void Pause(){
+            var apps=Process.GetProcessesByName("LosslessScaling");
+            try{
+                if(apps.Length==0)return;
+                if(apps.Length!=1)throw new IOException("Close duplicate Lossless Scaling sessions.");
+                var ls=apps[0];string path=ls.MainModule.FileName;
+                if(!path.EndsWith(@"\Lossless Scaling\LosslessScaling.exe",StringComparison.OrdinalIgnoreCase)||
+                    ls.SessionId!=Process.GetCurrentProcess().SessionId||!ls.CloseMainWindow()||!ls.WaitForExit(7000))
+                    throw new IOException("Lossless Scaling is busy. Exit it from the tray, then rescan.");
+                restart=path;
+            }finally{foreach(var p in apps)p.Dispose();}
+        }
+        public void Dispose(){
+            if(restart!=null&&!Lossless.Running("LosslessScaling"))
+                Process.Start(new ProcessStartInfo(restart){UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(restart),WindowStyle=ProcessWindowStyle.Hidden});
+        }
+    }
+    static Lossless Read(){return File.Exists(Lossless.FileName)?new Lossless(Lossless.FileName):null;}
+    static void SaveExternal(Game g,string exe,int target){
+        var ls=Read();
+        if(ls==null)throw new IOException("Open Lossless Scaling once to create settings.");
+        ls.Edit(g,exe,target,false,true);ls.Save();g.ReadProfile(Read());
+    }
+    static void ToEncore(Game g,string zip,bool upgrade){
+        g.Guard(false);
+        string sdk=upgrade?RuntimeSet.Acquire():null;
+        Encore.CheckZip(zip);
+        var ls=Read();string old=null;
+        if(ls!=null&&ls.Enabled(g)){
+            old=ls.OwnedPath(g);
+            if(old==null||ls.Custom(g))throw new IOException("Existing profile belongs to the user.");
+            ls.Edit(g,old,0,true);ls.Save();
+        }
+        try{
+            if(upgrade)RuntimeSet.Apply(g,sdk);
+            Encore.Install(g,zip);
+        }catch{
+            if(!Encore.Managed(g)){
+                if(upgrade&&RuntimeSet.Active(g))RuntimeSet.Restore(g);
+                if(old!=null)ls.RevertLastSave();
+            }
+            throw;
+        }
+        g.Inspect();g.ReadProfile(Read());
+        g.Decision=upgrade?"Encore Dynamic with upgraded NVIDIA files. Use Restore originals to undo.":"Encore Dynamic installed.";
+    }
+    public static void Restore(Game g,string home,bool fallback){
+        g.Guard(true);
+        bool updated=RuntimeSet.Active(g);
+        if(updated)RuntimeSet.CheckRestore(g);
+        if(g.HasEncore)Encore.Verify(g);
+        using(var session=new Session()){
+            if(fallback){
+                if(Read()==null||!g.Info.Eligible)throw new IOException("Lossless Scaling or offline eligibility unavailable.");
+                session.Pause();
+            }
+            AutoInstall.Hold(home,g,true);
+            if(g.HasEncore)Encore.Remove(g,false);
+            if(updated)RuntimeSet.Restore(g);
+            g.Inspect();
+            if(fallback)SaveExternal(g,g.Exe,Lossless.Nominal(Benchmark.Rate()));
+            g.Decision="Manual choice preserved.";
+        }
+    }
+    public static int Run(string home,string zip,List<Game> games,List<string> warnings){
+        var ls=Read();
+        var plans=new List<Tuple<Game,Route>>();
+        foreach(var g in games){
+            try{
+                var choice=Choose(home,g,ls);
+                if(choice==Route.Encore||choice==Route.Adaptive||choice==Route.Upgrade)plans.Add(Tuple.Create(g,choice));
+            }catch(Exception ex){g.Decision=ex.Message;warnings.Add(g.Name+" • "+ex.Message);}
+        }
+        if(plans.Count==0)return 0;
+        int count=0;
+        using(var session=new Session()){
+            bool edits=plans.Any(t=>t.Item2==Route.Adaptive||ls!=null&&ls.Enabled(t.Item1));
+            if(edits){
+                if(games.Any(g=>!g.Deferred&&g.External!=""&&ls!=null&&ls.OwnedPath(g)!=null&&Lossless.Running(Path.GetFileNameWithoutExtension(ls.OwnedPath(g))))){
+                    warnings.Add("An LSFG game is running. Rescan after exit.");return 0;
+                }
+                try{session.Pause();}
+                catch(Exception ex){warnings.Add(ex.Message);return 0;}
+            }
+            int rate=Lossless.Nominal(Benchmark.Rate());
+            foreach(var p in plans){
+                var g=p.Item1;
+                try{
+                    var current=Read();
+                    if(Choose(home,g,current)!=p.Item2)continue;
+                    if(p.Item2==Route.Adaptive){
+                        SaveExternal(g,RenderExe(g),rate);
+                        g.Decision="Auto Scale enabled.";
+                    }else ToEncore(g,zip,p.Item2==Route.Upgrade);
+                    count++;
+                }catch(Exception ex){
+                    g.Inspect();g.ReadProfile(Read());g.Decision=ex.Message;
+                    warnings.Add(g.Name+" • "+ex.Message);
+                    if(ex is IOException&&((ex.HResult&65535)==23||(ex.HResult&65535)==1117||(ex.HResult&65535)==1392))break;
+                }
+            }
+        }
+        if(count>0)warnings.Insert(0,"Auto setup configured "+count+" game(s).");
+        return count;
+    }
+}

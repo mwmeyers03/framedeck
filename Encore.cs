@@ -63,12 +63,19 @@ static class Encore {
         using(var stream=File.OpenRead(zip))if(Hash(stream)!=Archive)throw new IOException("Expected the original "+ZipName+" from the project release.");
     }
     public static bool Managed(Game g){return g!=null&&!g.Deferred&&g.Dir!=null&&File.Exists(g.At(Marker));}
+    // Qualified versions in Encore 2.7.0's compatibility table, plus the observed 007 DX12 pair.
+    static string Version3(FileVersionInfo v){return v.FileMajorPart+"."+v.FileMinorPart+"."+v.FileBuildPart;}
+    internal static bool Supported(string id,string sl,string fg){
+        if(id=="3768760"&&sl=="2.12.128"&&fg=="310.7.128")return true;
+        return new[]{"2.7.2","2.7.30","2.7.32","2.8.0","2.9.0","2.10.0","2.10.3","2.11.1","2.12.0","2.14.1","2.14.16"}.Contains(sl)&&
+            new[]{"310.1.0","310.2.0","310.2.1","310.3.0","310.4.0","310.5.0","310.5.2","310.5.3","310.6.0","310.7.0","310.7.128","310.7.129","310.8.0","310.9.0","310.9.1","310.9.16"}.Contains(fg);
+    }
     public static bool Candidate(Game g){
         if(g==null||g.Plugin==null||g.Deferred)return false;
         try{
             var sl=FileVersionInfo.GetVersionInfo(Path.Combine(g.Plugin,"sl.dlss_g.dll"));
             var fg=FileVersionInfo.GetVersionInfo(Path.Combine(g.Plugin,"nvngx_dlssg.dll"));
-            return sl.FileMajorPart==2&&sl.FileMinorPart>=7&&fg.FileMajorPart==310;
+            return Supported(g.AppId,Version3(sl),Version3(fg));
         }catch{return false;}
     }
     public static string DynamicReason(Game g){
@@ -221,6 +228,7 @@ static class Encore {
         var queue=new Queue<Tuple<double,int>>();double duration=0;
         int previous=-1;string line;
         while((line=reader.ReadLine())!=null){
+            if(reader.Peek()<0&&line.Split(',').Length<11)break;
             var f=line.Split(',');int frame,m;double dt;
             if(f.Length<6||f[0]=="FrameIndex")continue;
             if(!int.TryParse(f[0],out frame)||!double.TryParse(f[2],NumberStyles.Float,CultureInfo.InvariantCulture,out dt)||
@@ -235,23 +243,9 @@ static class Encore {
         if(duration<29500||queue.Count<300)return "Need 30 continuous seconds of supported DLSS-G timing. Refresh during gameplay.";
         var t=TrialResult.Measure(queue.Select(x=>x.Item1).ToList(),1,60,"","");
         var seen=queue.GroupBy(x=>x.Item2).Where(x=>x.Count()>=queue.Count*.03).OrderBy(x=>x.Key).Select(x=>x.Key+"x").ToArray();
-        return "Last 30 s of timing\nLogged cadence "+t.Render.ToString("F1")+" FPS     /     1% low "+t.Low.ToString("F1")+"     /     P99 "+t.Tail.ToString("F1")+" ms\n"+
+        double output=1000.0*queue.Sum(x=>x.Item2)/duration;
+        return "Latest 30 s\nSource "+t.Render.ToString("F1")+" FPS   /   Estimated output "+output.ToString("F1")+" FPS   /   1% low "+t.Low.ToString("F1")+"   /   P99 "+t.Tail.ToString("F1")+" ms\n"+
             "Observed "+String.Join(", ",seen)+"    •    "+(seen.Length>1?"Multiplier varied":"No sustained change")+"\n"+
-            (t.Low<35?"Try DLSS Balanced or lower ray tracing and retest.":"Check the overlay for source and output FPS before changing quality.");
-    }
-}
-class EncoreReport:Form {
-    public EncoreReport(Game game){
-        Text="FrameDeck   /   Encore benchmark";ClientSize=new Size(690,432);
-        StartPosition=FormStartPosition.CenterParent;BackColor=Color.FromArgb(16,21,29);ForeColor=Color.White;
-        Font=new Font("Segoe UI",11);FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;AutoScroll=true;
-        var title=new Label{Text=game.Name,Left=24,Top=20,Width=640,Height=44,AutoEllipsis=true,Font=new Font("Segoe UI",18,FontStyle.Bold)};
-        var profile=new Label{Left=25,Top=72,Width=640,Height=30,ForeColor=Color.FromArgb(140,246,192)};
-        var help=new Label{Left=25,Top=109,Width=640,Height=99,Text="Play a repeatable scene offline in DX12 with DLSS Frame Generation on. Press Insert → Frame rate to verify Dynamic. Refresh here during play after 30 seconds. The CSV shows timing and multiplier changes. It cannot establish displayed FPS or input latency."};
-        var result=new Label{Left=25,Top=218,Width=640,Height=139,ForeColor=Color.FromArgb(255,209,134)};
-        var refresh=new Button{Text="Refresh results",Left=25,Top=365,Width=198,Height=42,BackColor=profile.ForeColor,ForeColor=BackColor,FlatStyle=FlatStyle.Flat};
-        Controls.AddRange(new Control[]{title,profile,help,result,refresh});
-        EventHandler read=delegate{try{profile.Text=Encore.Mode(game);result.Text=Encore.Analyze(game);}catch(Exception ex){result.Text=ex.Message;}};
-        refresh.Click+=read;read(null,EventArgs.Empty);
+            (t.Low<35||t.Render<55?"Reduce ray tracing or try a faster DLSS mode, then retest.":"Check the overlay for source and output FPS before changing quality.");
     }
 }

@@ -7,6 +7,7 @@ using System.Text.RegularExpressions;
 
 // Read local Steam game metadata only. Unknown formats are display-only.
 class SteamInfo {
+    public List<string> LaunchFiles=new List<string>();
     public string Name="", Type="", Id="";
     public bool OfflineEvidence,NeedsNetwork,Protected;
     public HashSet<int> Tags=new HashSet<int>();
@@ -21,6 +22,7 @@ class SteamInfo {
         return "Unknown";
     }}
     void Field(string key,string value){
+        if(key.StartsWith("appinfo/config/launch/")&&key.EndsWith("/executable")&&value.EndsWith(".exe",StringComparison.OrdinalIgnoreCase))LaunchFiles.Add(value);
         switch(key){
             case "appinfo/appid": Id=value;break;
             case "appinfo/common/name": Name=value;break;

@@ -20,6 +20,14 @@ class BenchTests {
         Check(reader.Result!=null&&reader.Result.Size=="2560x1440"&&reader.Result.Util==95,"log parsing");
     }
     public static void Main(string[] args){
+        Check(Encore.Supported("2272250","2.14.16","310.9.16")&&Encore.Supported("3768760","2.12.128","310.7.128"),"reviewed pairs");
+        Check(!Encore.Supported("2272250","2.12.128","310.7.128")&&!Encore.Supported("2272250","2.14.16","310.99.0")&&
+            !Encore.Supported("2272250","1.3.3","310.9.16"),"unknown pairs");
+        var status=new Live{superResolution=new Live.Feature{render=new[]{1280,800},output=new[]{1280,800}}};
+        Check(status.Guidance(null).Contains("outputting 800p"),"low display resolution");
+        status.superResolution.output=new[]{2560,1440};
+        Check(status.Guidance(null).Contains("upscaling")&&status.Resolution().Contains("1440"),"internal resolution");
+        Console.WriteLine("PASS • runtime pair checks and render vs output");
         var rows=new List<TrialResult>{Sample(1,239,10)};
         Check(TrialResult.Pick(rows)==null,"requires comparison");
         rows.Add(Sample(2,239,11));rows.Add(Sample(3,239,12));rows.Add(Sample(4,239,14));
@@ -86,6 +94,15 @@ class BenchTests {
             else File.WriteAllText(copy,"<Settings><GameProfiles><Profile><Title>Default</Title><FrameGeneration>Off</FrameGeneration><LSFG3Target>144</LSFG3Target><LSFG3Mode1>FIXED</LSFG3Mode1><AutoScale>false</AutoScale><ScalingType>Off</ScalingType></Profile></GameProfiles></Settings>");
             var saved=File.ReadAllBytes(copy);
             var ls=new Lossless(copy);
+            var fallback=new Game{Root=bin,Exe=g.Exe,Name="Example",AppId="1234"};
+            fallback.Info.Id=fallback.AppId;fallback.Info.Type="Game";
+            Check(Router.Choose(scratch,fallback,ls)==Route.Adaptive,"external route");
+            fallback.Blocked=true;Check(Router.Choose(scratch,fallback,ls)==Route.Skip,"protected route");
+            fallback.Blocked=false;fallback.Deferred=true;Check(Router.Choose(scratch,fallback,ls)==Route.Skip,"excluded drive");
+            fallback.Deferred=false;AutoInstall.Hold(scratch,fallback,true);
+            Check(Router.Choose(scratch,fallback,ls)==Route.Keep,"respect manual choice");
+            AutoInstall.Hold(scratch,fallback,false);
+            Check(Router.Choose(scratch,fallback,ls)==Route.Adaptive,"resume auto");
             Check(!ls.Enabled(g)&&Lossless.Nominal(239)==240,"default target");
             ls.Edit(g,g.Exe,240,false);
             Check(ls.Enabled(g)&&ls.OwnedPath(g)==g.Exe&&ls.Status(g).Contains("240 FPS"),"auto scale profile");

@@ -17,7 +17,9 @@ class Game {
     public bool Deferred,Ready,Blocked,Incomplete,FoundFG,FoundSR;
     public int Current,Previous;
     public bool CanChange,HasEncore,CanRestore;
-    public string Activity="",External="";
+    public string Activity="",External="",Decision="";
+    public List<string> Shipping=new List<string>();
+    public bool OtherGenerator;
     public void ReadProfile(Lossless ls){
         External=ls==null?"":ls.ProfileLabel(this);
     }
@@ -31,6 +33,7 @@ class Game {
       {"FMF2-Win64-Shipping.exe","2272250"},{"007FirstLight.exe","3768760"}
     };
     void Probe(){
+        Shipping.Clear();OtherGenerator=false;
         FoundFG=FoundSR=Incomplete=Blocked=false;
         if(Deferred||String.IsNullOrEmpty(Root)||!Directory.Exists(Root)){Incomplete=true;return;}
         CheckPath(Root);
@@ -43,6 +46,8 @@ class Game {
                     string file=item.FullName;
                     string n=Path.GetFileName(file).ToLowerInvariant();
                     if(n.Contains("easyanticheat")||n.Contains("easy_anti_cheat")||n.Contains("battleye")||n.Contains("anticheat")||n.Contains("anti-cheat")||n=="start_protected_game.exe"||n.StartsWith("beservice")||n.Contains("gameguard")||n=="vgk.sys"||n=="faceitclient.exe"||n=="equ8"||n=="xigncode"||n=="mhyprot2.sys")Blocked=true;
+                    if(n=="optiscaler.ini"||n=="dlssg_sm86.ini"||n=="rtx-encore.jsonc"||n=="dlssg_to_fsr3.ini")OtherGenerator=true;
+                    if(n.EndsWith("-win64-shipping.exe")&&!n.Contains("server")&&(item.Attributes&(FileAttributes.Directory|FileAttributes.ReparsePoint))==0)Shipping.Add(file);
                     if(n=="nvngx_dlssg.dll")FoundFG=true;
                     if(n=="nvngx_dlss.dll")FoundSR=true;
                     if(n.StartsWith("framedeck-off-")||n.StartsWith(".framedeck-")||n=="dlssg_sm86")continue;

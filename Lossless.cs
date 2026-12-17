@@ -11,6 +11,17 @@ class Lossless {
     public static readonly string FileName=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Lossless Scaling","settings.xml");
     readonly string path;
     readonly byte[] initial;
+    string previous;byte[] written;
+    public bool Custom(Game g){
+        var owned=Own(g);
+        return Auto(defaults)||profiles.Elements("Profile").Skip(1).Any(x=>Match(x,g)&&(x!=owned||!Auto(x)||Value(x,"FrameGeneration")!="LSFG3"||Value(x,"LSFG3Mode1")!="ADAPTIVE"||Value(x,"Path").Contains(";")));
+    }
+    public void RevertLastSave(){
+        if(previous==null||Running("LosslessScaling")||!written.SequenceEqual(File.ReadAllBytes(path))||!initial.SequenceEqual(File.ReadAllBytes(previous)))
+            throw new IOException("Lossless Scaling settings changed. Original backup preserved.");
+        string temp=path+"."+Guid.NewGuid().ToString("N");
+        try{File.Copy(previous,temp);File.Replace(temp,path,null);}finally{if(File.Exists(temp))File.Delete(temp);}
+    }
     readonly XDocument doc;
     readonly XElement profiles,defaults;
     static string Value(XElement p,string key){return (string)p.Element(key)??"";}
@@ -99,14 +110,18 @@ class Lossless {
         Game.CheckPath(Path.GetDirectoryName(exe));
         if(Running(Path.GetFileNameWithoutExtension(exe)))throw new IOException("Close the game first.");
     }
-    public void Edit(Game g,string exe,int target,bool remove){
+    public void Edit(Game g,string exe,int target,bool remove,bool external=false){
         var old=Own(g);
         if(remove){
             if(old==null)throw new IOException("No FrameDeck profile found.");
             old.Remove();return;
         }
         if(target<30||target>600)throw new IOException("Check your target refresh rate.");
-        g.RequireOffline();CheckExe(g,exe);
+        if(external){
+            if(g.Blocked||g.Info.Protected||g.Incomplete||g.Deferred||g.OtherGenerator||g.AppId!=g.Info.Id||
+               !String.Equals(exe,Router.RenderExe(g),StringComparison.OrdinalIgnoreCase))throw new IOException("Game identity or eligibility changed.");
+        }else g.RequireOffline();
+        CheckExe(g,exe);
         if(Encore.Managed(g))throw new IOException("Remove Encore before using LSFG.");
         if(Package.Managed(g)&&Package.Verify(g)!=1)throw new IOException("Apply Off to the mod before enabling LSFG.");
         if(Auto(defaults)||profiles.Elements("Profile").Skip(1).Any(p=>p!=old&&(Match(p,g)||Value(p,"Title")==Title(g)||
@@ -130,12 +145,14 @@ class Lossless {
         if(Running("LosslessScaling"))throw new IOException("Exit Lossless Scaling from its tray icon first, then try again.");
         string temp=path+"."+Guid.NewGuid().ToString("N");
         try{
-            using(var output=new FileStream(temp,FileMode.CreateNew))doc.Save(output);
+            byte[] intended;
+            using(var buffer=new MemoryStream()){doc.Save(buffer);intended=buffer.ToArray();}
+            using(var output=new FileStream(temp,FileMode.CreateNew))output.Write(intended,0,intended.Length);
             var check=new Lossless(temp);
-            if(!XNode.DeepEquals(doc.Root,check.doc.Root)||!initial.SequenceEqual(File.ReadAllBytes(path))||Running("LosslessScaling"))
+            if(!intended.SequenceEqual(check.initial)||!initial.SequenceEqual(File.ReadAllBytes(path))||Running("LosslessScaling"))
                 throw new IOException("Settings changed. Reopen this panel.");
             string backup=path+".FrameDeck-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N").Substring(0,5)+".bak";
-            File.Replace(temp,path,backup);
+            written=intended;File.Replace(temp,path,backup);previous=backup;
         }finally{if(File.Exists(temp))File.Delete(temp);}
     }
 }
