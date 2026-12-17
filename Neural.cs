@@ -120,6 +120,7 @@ static class Neural {
         string state=File.ReadAllText(marker.FullName);
         if(state==Payload&&File.Exists(g.At(FileName))&&Valid(g.At(FileName)))yield return FileName;
         if(File.Exists(g.At(Backup)))yield return Backup;
+        foreach(var file in AutoNR.Extras(g))yield return file;
         yield return Stamp;
     }
     public static string Apply(Game g,string home,ref string cache){
@@ -170,6 +171,7 @@ static class Neural {
             try{
                 if(AutoInstall.Held(home,g))continue;
                 g.NeuralStatus=Apply(g,home,ref cache);
+                AutoNR.Prepare(g);
             }catch(Exception ex){
                 if(Game.DiskFault(ex))throw;
                 g.NeuralStatus=ex.Message;warnings.Add(g.Name+" • "+ex.Message);

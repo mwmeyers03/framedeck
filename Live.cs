@@ -8,6 +8,7 @@ using System.Windows.Forms;
 
 [DataContract] sealed class Live {
     [DataContract] public sealed class Feature {
+        [DataMember] public string dll {get;set;}
         [DataMember] public string state {get;set;}
         [DataMember] public string mode {get;set;}
         [DataMember] public string preset {get;set;}
@@ -23,6 +24,12 @@ using System.Windows.Forms;
     }
     [DataMember] public string state {get;set;}
     [DataMember] public string api {get;set;}
+    [DataContract] public sealed class Card {
+        [DataMember] public string driver {get;set;}
+        [DataMember] public string architecture {get;set;}
+    }
+    [DataMember] public Card gpu {get;set;}
+    public DateTime Stamp {get{return stamp;}}
     DateTime stamp;
     [DataMember] public Owner process {get;set;}
     [DataMember] public Feature superResolution {get;set;}
@@ -100,14 +107,17 @@ class EncoreReport:Form {
         var hint=TextRow(159,42,10,dim);
         var result=TextRow(205,90,10,dim);
         var nr=TextRow(303,25,11,mint,true);
-        TextRow(332,43,10,dim).Text="NR uses GPU time to change detail and shading. Keep it off for speed. To compare, stay in one scene with DLSS and FG on. At the chime, toggle NR once. Wait for the second chime.";
+        TextRow(332,43,10,dim).Text="Play normally. Auto NR tests both settings, checks the live result and saves the better fit for your refresh rate. You can override it after the test.";
         var progress=TextRow(383,43,10,gold,true);
         var outcome=TextRow(431,103,10,Color.White);
         var keys=TextRow(544,28,10,mint,true);
         TextRow(575,34,9,dim).Text="Estimates use frame logs. Image quality, actual display FPS and input latency are unmeasured.";
         var comparison=game.Comparison;
         Action("Minimize to tray",25,207,mint,BackColor,delegate{DialogResult=DialogResult.Ignore;});
-        Action("Retest NR",244,135,panel,Color.White,delegate{comparison.Reset();progress.Text=comparison.Progress;outcome.Text="";});
+        Action("Retest NR",244,135,panel,Color.White,delegate{
+            try{comparison.Reset();progress.Text=comparison.Progress;outcome.Text=comparison.Result;}
+            catch(Exception ex){progress.Text=ex.Message;}
+        });
         Action("Back to library",547,183,panel,Color.White,delegate{DialogResult=DialogResult.Cancel;});
         KeyPreview=true;
         KeyDown+=delegate(object o,KeyEventArgs e){if(e.KeyCode==Keys.Escape)DialogResult=DialogResult.Cancel;};
@@ -124,7 +134,7 @@ class EncoreReport:Form {
                 fg.Text=live?s.Generation():Encore.Mode(game)+"   /   Waiting for live gameplay";
                 hint.Text=live?s.Guidance(game):"Use DX12 offline with DLSS Frame Generation on. The overlay can stay hidden.";
                 nr.Text=(s??new Live()).Neural(game);
-                progress.Text=Neural.Enrolled?comparison.Progress:"Enable Neural setup in the library to compare.";
+                progress.Text=Neural.Enrolled&&AutoNR.Enabled?comparison.Progress:"Enable Auto NR in the library to compare.";
                 outcome.Text=comparison.Result==""?"No matched performance samples yet. Leave FrameDeck open or minimized to the tray.":comparison.Result;
                 keys.Text=Neural.Shortcuts(game,false);
                 if(read==DateTime.MinValue||live&&DateTime.UtcNow-read>TimeSpan.FromSeconds(9)){

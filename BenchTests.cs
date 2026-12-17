@@ -19,7 +19,56 @@ class BenchTests {
         for(int i=1;i*dt<35000;i++)reader.Line(Row(i,dt,mode));
         Check(reader.Result!=null&&reader.Result.Size=="2560x1440"&&reader.Result.Util==95,"log parsing");
     }
+    static void AutoTests(){
+        string config="{\n  \"nrEnabled\": false, // note\n  \"frameGeneration\": {}\n}";
+        string keys=AutoNR.Bind(config);
+        Check(AutoNR.Bound(keys)&&AutoNR.Bind(keys)==keys&&keys.Contains("F7, Ctrl+Alt+O"),"two shortcuts");
+        Check(!AutoNR.Bound(keys.Replace("Ctrl+Alt+O","F8"))&&!AutoNR.Bound(keys.Replace("F8, ","")),"conflicts");
+        Check(AutoNR.Saved(AutoNR.Change(keys,true))==true&&AutoNR.Change(AutoNR.Change(keys,true),false)==keys,"recovery edit");
+        string home=RuntimeSet.Home;
+        string path=Path.GetFullPath("auto-fixture-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(path);RuntimeSet.Home=path;
+        try{
+            foreach(bool initial in new[]{false,true})foreach(bool fits in new[]{false,true}){
+                string id=(100+(initial?1:0)+(fits?2:0)).ToString();
+                var g=new Game{AppId=id,Exe=Path.Combine(path,id+".exe")};
+                var s=new Live{api="d3d12",process=new Live.Owner{id=111,startedAt="a"},
+                    frameGeneration=new Live.Feature{state="active",mode="dynamic"},
+                    superResolution=new Live.Feature{state="active",render=new[]{1485,835},output=new[]{2560,1440}},
+                    neuralRendering=new Live.Feature{state=initial?"active":"off"}};
+                int sends=0,passes=0;
+                bool mode=initial;
+                var c=new Compare(g);
+                c.Fixture=delegate{passes++;return Sample(4,240,mode?(fits?14:24):13);};
+                c.Send=delegate(Live live,bool from){Check(mode==from,"toggle direction");sends++;return true;};
+                DateTime now=DateTime.UtcNow;
+                Action<int> tick=delegate(int seconds){s.neuralRendering.state=mode?"active":"off";c.Advance(s,now.AddSeconds(seconds),mode);};
+                for(int i=0;i<=40;i+=2)tick(i);
+                Check(passes==1&&sends==1&&AutoNR.Pending(g)==initial,"first measurement, toggle once and journal");
+                mode=!initial;
+                for(int i=42;i<=82;i+=2)tick(i);
+                if(fits==initial){mode=initial;tick(84);}
+                Check(passes==2&&sends==(fits==initial?2:1)&&AutoNR.Pending(g)==null,"two passes and verify final state");
+                Check(c.Result.StartsWith(fits?"NR ON":"NR OFF"),"winner");
+                var reload=new Compare(g){Fixture=c.Fixture,Send=c.Send};
+                s.process.id++;
+                for(int i=90;i<=144;i+=2)reload.Advance(s,now.AddSeconds(i),mode);
+                Check(passes==2&&reload.Result==c.Result,"no repeat at next launch");
+                reload.Reset();mode=initial;c=reload;
+                for(int i=150;i<=220;i+=2)tick(i);
+                Check(sends==(fits==initial?3:2)&&AutoNR.Pending(g)==initial&&c.Progress.Contains("did not confirm"),"no blind retries");
+                AutoNR.Clear(g);
+                c.Reset();s.process.id++;
+                for(int i=222;i<=260;i+=2)tick(i);
+                s.superResolution.output=new[]{1920,1080};tick(262);
+                Check(c.Progress.Contains("discarded")&&AutoNR.Pending(g)==initial,"settings mismatch");
+                AutoNR.Clear(g);
+            }
+            Console.WriteLine("PASS • shortcut bindings, NR on/off wins from both initial states, verified switches, stale transitions, interrupted trials and restart memory");
+        }finally{RuntimeSet.Home=home;Directory.Delete(path,true);}
+    }
     public static void Main(string[] args){
+        AutoTests();
         string settings="{\n  \"overlay\": {\n    \"showOverlay\": true, // keep this comment\n    \"overlayGraph\": true\n  }\n}";
         string tuned=Neural.Tune(settings,true);
         Check(tuned.Contains("\"showOverlay\": false")&&tuned.Contains("\"menuFirstLaunchShown\": true")&&

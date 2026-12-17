@@ -48,6 +48,7 @@ class Deck : Form {
     readonly Timer watch=new Timer{Interval=2000};
     readonly NotifyIcon tray=new NotifyIcon{Text="FrameDeck  •  Click to open",Icon=SystemIcons.Application};
     Game lastGame;
+    DateTime recoveryDue;
     bool announced,primaryOnly;
     static System.Threading.EventWaitHandle wake;
     static bool playNow;
@@ -64,14 +65,24 @@ class Deck : Form {
     }
     void WatchGame(object sender,EventArgs e){
         if(wake!=null&&wake.WaitOne(0))RestoreDeck();
-        var active=busy||!Neural.Enrolled?null:Compare.Focus(games);
+        if(!busy&&DateTime.UtcNow>=recoveryDue){
+            recoveryDue=DateTime.UtcNow.AddSeconds(8);
+            foreach(var g in games.Where(x=>x.HasEncore&&!x.Deferred&&!x.Blocked&&x.Info.Eligible)){
+                try{
+                    if(AutoNR.Pending(g)!=null&&AutoNR.Recover(g)){
+                        g.Comparison.Recovered();
+                        notice.Text=g.Name+" • Interrupted NR test restored.";
+                    }
+                }catch(Exception ex){notice.Text=ex.Message;if(Game.DiskFault(ex)){watch.Stop();return;}}
+            }
+        }
+        var active=busy||!Neural.Enrolled||!AutoNR.Enabled?null:Compare.Focus(games);
         if(lastGame!=null&&lastGame!=active)lastGame.Comparison.Pause();
         lastGame=active;
         if(active==null)return;
         try{
             string msg=active.Comparison.Tick();
             if(msg==null)return;
-            System.Media.SystemSounds.Asterisk.Play();
             tray.Visible=true;
             tray.ShowBalloonTip(6000,"FrameDeck   /   "+active.Name,msg,ToolTipIcon.Info);
             if(!busy&&list.Items.Contains(active))list.SelectedItem=active;
@@ -83,11 +94,11 @@ class Deck : Form {
     }
     void ToggleNeural(object sender,EventArgs e){
         if(busy)return;
-        bool enable=!Neural.Enabled(Home);
-        string msg=enable?"Enable Neural setup for managed Encore titles on selected drives?\n\n• Download the pinned NVIDIA 310.9.16 file from Encore's mirror when needed (about 254 MiB per game).\n• Request DLSS K on supported RTX 30 setups. Back up preferences and start with the menu and stats hidden.\n• Compare NR off and on while you play. You choose when to toggle it.\n\nKeep all affected games closed. Existing custom model choices are preserved.":"Pause Neural setup and live comparisons? Installed files and game settings will stay in place. Use Insert in game to change the model or stats.";
+        bool enable=!Neural.Enabled(Home)||!AutoNR.Enabled;
+        string msg=enable?"Enable automatic Neural Rendering tests for managed Encore games?\n\n• Install the pinned NR runtime where needed (254 MiB per game). Request preset K, hide the overlay and back up the settings.\n• Assign F7 to stats and F8 to NR unless custom bindings conflict.\n• While a supported game has focus, send its F8 shortcut, verify the change and keep the better setting. Check that F8 is free in the game.\n\nClose games before setup. Use only for permitted offline play.":"Pause Neural setup and automatic comparisons? Saved choices and shortcuts stay installed. Unfinished trials recover after game exit.";
         if(MessageBox.Show(this,msg,"FrameDeck   /   Neural setup",MessageBoxButtons.OKCancel,MessageBoxIcon.Information)!=DialogResult.OK)return;
         try{
-            Neural.Enroll(Home,enable);UpdateAuto();
+            Neural.Enroll(Home,enable);AutoNR.Enable(enable);UpdateAuto();
             if(enable)Scan();else notice.Text="Neural setup and comparisons paused.";
         }catch(Exception ex){MessageBox.Show(this,ex.Message);}
     }
@@ -127,8 +138,9 @@ class Deck : Form {
     }
     void UpdateAuto(){
         Neural.Enrolled=Neural.Enabled(Home);
-        neural.Text=Neural.Enrolled?"Neural setup · On":"Neural setup · Off";
-        neural.ForeColor=Neural.Enrolled?Mint:Color.White;
+        AutoNR.Load();
+        neural.Text=Neural.Enrolled&&AutoNR.Enabled?"Auto NR · On":"Auto NR · Off";
+        neural.ForeColor=Neural.Enrolled&&AutoNR.Enabled?Mint:Color.White;
         automatic.Text=AutoInstall.Full(Home)?"Auto setup · On":AutoInstall.Read(Home)==null?"Auto setup · Off":"Upgrade auto setup";
         automatic.ForeColor=AutoInstall.Read(Home)==null?Color.White:Mint;
     }
@@ -155,13 +167,13 @@ class Deck : Form {
 
 
     public Deck(){
-        Text="FrameDeck   /   Library   •   v6";
+        Text="FrameDeck   /   Library   •   v7";
         Font=new Font("Segoe UI",10); BackColor=Ink;ForeColor=Color.White;
         FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;AutoScroll=true;
         StartPosition=FormStartPosition.CenterScreen;ClientSize=new Size(1010,680);
         Line("FrameDeck",24,13,222,53,25,Color.White,true);
         automatic=ActionButton("Auto setup",251,22,173,ToggleAuto);
-        neural=ActionButton("Neural setup",434,22,179,ToggleNeural);
+        neural=ActionButton("Auto NR",434,22,179,ToggleNeural);
         if(AutoInstall.Dynamic(Home))encoreZip=AutoInstall.Read(Home)??encoreZip;else zip=AutoInstall.Read(Home)??zip;UpdateAuto();
         FormClosing+=delegate(object sender,FormClosingEventArgs e){if(busy&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;notice.Text="Wait for the scan to finish before closing.";}};
         volumes=ActionButton("Drives",623,22,96,delegate{ChooseDrives();});
@@ -196,7 +208,7 @@ class Deck : Form {
         remove=ActionButton("Remove mod",817,486,165,Remove);
         location=Line("",490,535,492,44,9,Dim);
         ActionButton("NVIDIA App",490,600,141,OpenNvidia);
-        Line("RTX 30 • Prefer SR preset K for high refresh rates. Neural setup requests it in compatible Encore games. Other games use NVIDIA App overrides.",643,587,342,89,9.5f,Dim);
+        Line("RTX 30 • Auto NR requests preset K for compatible Encore games. Other games use NVIDIA App overrides.",643,587,342,89,9.5f,Dim);
         list.SelectedIndexChanged+=delegate{RefreshDetails();};
         filter.SelectedIndexChanged+=delegate{Filter();};search.TextChanged+=delegate{Filter();};
         factor.SelectedIndexChanged+=delegate{if(!rendering)RefreshDetails(false);};
@@ -210,6 +222,12 @@ class Deck : Form {
         };
         var menu=new ContextMenuStrip();
         menu.Items.Add("Open FrameDeck",null,delegate{RestoreDeck();});
+        menu.Items.Add("In-game shortcuts",null,delegate{
+            try{
+                var keys=games.Where(x=>x.HasEncore&&!x.Deferred).Select(x=>x.Name+"\n"+Neural.Shortcuts(x,false)).ToArray();
+                MessageBox.Show(keys.Length==0?"No managed Encore games loaded.":String.Join("\n\n",keys),"FrameDeck   /   In-game shortcuts");
+            }catch(Exception ex){MessageBox.Show(ex.Message,"In-game shortcuts");}
+        });
         menu.Items.Add("Exit FrameDeck",null,delegate{RestoreDeck();Close();});
         tray.ContextMenuStrip=menu;
         tray.MouseClick+=delegate(object sender,MouseEventArgs e){if(e.Button==MouseButtons.Left)RestoreDeck();};
@@ -401,7 +419,7 @@ class Deck : Form {
         if(g!=null&&g.HasEncore){
             setting.Text="RTX Encore   /   Enable DLSS Frame Generation in game";
             activity.Text=g.Activity;
-            primary.Left=490;primary.Width=322;primary.Text="Live results   /   Compare NR";primary.Enabled=!busy;
+            primary.Left=490;primary.Width=322;primary.Text="Live results   /   Auto NR";primary.Enabled=!busy;
             undo.Text="Restore SM86";undo.Enabled=!busy&&g.CanRestore;
             remove.Enabled=!busy;
             choose.Visible=true;choose.Text="Use LSFG";choose.Enabled=!busy;
@@ -419,7 +437,7 @@ class Deck : Form {
                 bool ready=File.Exists(g.At(Neural.FileName));
                 activity.Text="SR request   "+model+"    /    "+(ready?"NR file present":"NR file absent")+(RuntimeSet.Active(g)?"    /    Upgraded runtime":"")+"\n"+Neural.Shortcuts(g,false);
                 if(g.NeuralStatus!=""&&g.NeuralStatus!="Already set up"&&!g.NeuralStatus.StartsWith("NR file ready"))activity.Text=g.NeuralStatus;
-                if(g.Reason.StartsWith("Encore verified"))reason.Text="Play offline in DX12 with DLSS Frame Generation on. Minimize to tray for quiet monitoring. Compare NR to see if the image effect costs too much FPS.";
+                if(g.Reason.StartsWith("Encore verified"))reason.Text="Play offline in DX12 with DLSS Frame Generation on. Auto NR tests both settings in the background and saves the winner for this game.";
             }catch(Exception ex){activity.Text=ex.Message;}
         }
         if(CanResume(g)){undo.Text="Resume auto";undo.Enabled=!busy;}
@@ -504,7 +522,7 @@ class Deck : Form {
     }
     [STAThread] public static void Main(){
         bool first;
-        using(var signal=new System.Threading.EventWaitHandle(false,System.Threading.EventResetMode.AutoReset,@"Local\FrameDeck6.Open",out first)){
+        using(var signal=new System.Threading.EventWaitHandle(false,System.Threading.EventResetMode.AutoReset,@"Local\FrameDeck7.Open",out first)){
             if(!first){signal.Set();return;}
             wake=signal;playNow=Environment.GetCommandLineArgs().Skip(1).Contains("--primary-tray");
             Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);Application.Run(new Deck());
