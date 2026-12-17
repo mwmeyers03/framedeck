@@ -12,8 +12,71 @@ using Microsoft.Win32;
 
 class Game {
     public string Name, Root, Dir, Exe, Plugin;
-    public override string ToString(){return Name;}
-    // Only look at fixed candidate layouts, never recursively search a drive.
+    public string Library,AppId,Reason="",Features="";
+    public SteamInfo Info=new SteamInfo();
+    public bool Deferred,Ready,Blocked,Incomplete,FoundFG,FoundSR;
+    public int Rank { get { return Ready?0:Package.Managed(this)?1:FoundFG?2:FoundSR?3:Deferred?5:4; } }
+    public override string ToString(){return Name+"    ·    "+(Package.Managed(this)?"Installed":Ready?"Mod candidate":Info.Mode)+(Deferred?"    ·    "+Library.Substring(0,2):"");}
+    // Rendering EXE paths are curated separately from the inventory.
+    public static readonly Dictionary<string,string> Reviewed=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase){
+      {"Cyberpunk2077.exe","1091500"},{"witcher3.exe","292030"},{"HogwartsLegacy.exe","990080"},
+      {"HorizonForbiddenWest.exe","2420110"},{"RiftApart.exe","1895880"},{"GoWR.exe","2322010"},
+      {"Spider-Man2.exe","2651280"},{"ff7rebirth_.exe","2909400"},{"SandFall-Win64-Shipping.exe","1903340"},
+      {"FMF2-Win64-Shipping.exe","2272250"},{"007FirstLight.exe","3768760"}
+    };
+    void Probe(){
+        FoundFG=FoundSR=Incomplete=Blocked=false;
+        if(Deferred||String.IsNullOrEmpty(Root)||!Directory.Exists(Root)){Incomplete=true;return;}
+        CheckPath(Root);
+        var todo=new Queue<string>();todo.Enqueue(Root);int visited=0;
+        while(todo.Count!=0){
+            if(++visited>8000){Incomplete=true;break;}
+            string path=todo.Dequeue();
+            try{
+                foreach(var item in new DirectoryInfo(path).EnumerateFileSystemInfos()){
+                    string file=item.FullName;
+                    string n=Path.GetFileName(file).ToLowerInvariant();
+                    if(n.Contains("easyanticheat")||n.Contains("easy_anti_cheat")||n.Contains("battleye")||n.Contains("anticheat")||n.Contains("anti-cheat")||n=="start_protected_game.exe"||n.StartsWith("beservice")||n.Contains("gameguard")||n=="vgk.sys"||n=="faceitclient.exe"||n=="equ8"||n=="xigncode"||n=="mhyprot2.sys")Blocked=true;
+                    if(n=="nvngx_dlssg.dll")FoundFG=true;
+                    if(n=="nvngx_dlss.dll")FoundSR=true;
+                    if(n.StartsWith("framedeck-off-")||n.StartsWith(".framedeck-")||n=="dlssg_sm86")continue;
+                    var flags=item.Attributes;
+                    if((flags&FileAttributes.Directory)==0)continue;
+                    if((flags&FileAttributes.ReparsePoint)!=0){Incomplete=true;continue;}
+                    todo.Enqueue(file);
+                }
+            }catch(Exception){Incomplete=true;}
+        }
+    }
+    public void Inspect(){
+        Ready=false;
+        if(Deferred){Features="Cached listing";Reason="This library is on "+Library.Substring(0,2)+". To check game files, select its steamapps\\common folder with Add library. No access to this drive yet.";return;}
+        try{
+            Probe();Features=(FoundSR?"DLSS SR  ":"")+(FoundFG?"DLSS FG":"");
+            if(Features=="")Features=Incomplete?"Unverified":"No DLSS files seen";
+            if(Package.Managed(this)){Reason=Blocked||Info.Protected||Info.Multiplayer||Info.NeedsNetwork?"Remove the mod before playing. Check detected protected or online features.":AppId=="3768760"?"Installed. Offline campaign only after initial online setup. Avoid online features. Check the log after playing.":"Managed install. Remove before changing multipliers or updating the game.";return;}
+            Validate(false);Ready=true;
+            Reason=AppId=="3768760"?"Offline campaign only after initial online setup. Avoid online features. Start with 2x.":"Single-player with offline metadata and native FG files. Start at 2x. Compatibility remains experimental.";
+        }catch(Exception ex){Reason=ex.Message;}
+    }
+    public void Guard(bool remove){
+        if(!remove)Probe();
+        Validate(remove);
+    }
+    void Validate(bool remove){
+        if(!remove){
+            if(Deferred)throw new IOException("Load this library before installation.");
+            if(Blocked||Info.Protected)throw new IOException("Anti-cheat detected. Mod installation blocked.");
+            if(Info.NeedsNetwork||Info.Multiplayer)throw new IOException("Online or multiplayer features listed. No mod installation, even if a solo mode exists.");
+            if(Incomplete)throw new IOException("Incomplete folder scan or linked directory. Mod installation blocked.");
+            if(!FoundFG)throw new IOException(FoundSR?"Super Resolution only. Use the NVIDIA App guide.":"No native DLSS Frame Generation library found. This mod cannot add it.");
+            if(!Info.Eligible)throw new IOException("No clear single-player and offline evidence in Steam. Use only official options.");
+            string id;
+            if(Exe==null||!Reviewed.TryGetValue(Path.GetFileName(Exe),out id)||id!=AppId||Info.Id!=id)throw new IOException("Frame Generation detected, but the game ID and render path need review. Mod installation blocked.");
+        }
+
+        Basic(remove);
+    }
     static readonly string[] layouts = {
         @"Cyberpunk 2077|bin\x64\Cyberpunk2077.exe|bin\x64",
         @"The Witcher 3|bin\x64_dx12\witcher3.exe|bin\x64_dx12",
@@ -37,7 +100,7 @@ class Game {
         }
     }
     public string At(string f){return Path.Combine(Dir,f);}
-    public void Guard(bool remove){
+    void Basic(bool remove){
         if(!File.Exists(Exe)) throw new IOException("Cannot find the rendering EXE. Rescan your library.");
         if(Dir.StartsWith(@"\\")||new DriveInfo(Path.GetPathRoot(Dir)).DriveType!=DriveType.Fixed)throw new IOException("Choose a local fixed disk.");
         CheckPath(Dir);
@@ -67,7 +130,7 @@ static class Package {
     static readonly string[] payload={"backend/sm86_backend.dll","kernels/fg_kernels.dll","runtime/nvngx_dlssg.dll","xefg/xefg_kernels.dll","sr/nvngx_dlss.dll","sr/sr_kernels.dll"};
     static string Hash(Stream s){using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(s)).Replace("-","");}
     static string Hash(string p){using(var s=File.OpenRead(p))return Hash(s);}
-    public static bool Managed(Game g){return File.Exists(g.At(Stamp))&&File.Exists(g.At(Loader));}
+    public static bool Managed(Game g){return g!=null&&g.Dir!=null&&!g.Deferred&&File.Exists(g.At(Stamp))&&File.Exists(g.At(Loader));}
     static void Save(string p,string content){using(var f=new FileStream(p,FileMode.CreateNew))using(var w=new StreamWriter(f,Encoding.ASCII))w.Write(content);}
     public static void Install(Game g,string zip,int factor){
         g.Guard(false);
@@ -135,7 +198,7 @@ class Deck : Form {
     ComboBox games,factor;
     Label state,folder,package;
     Button apply;
-    CheckBox consent;
+    TextBox search; Label summary; List<Game> library=new List<Game>(); string extra;
     string zip=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"Downloads",Package.ZipName);
     public static string DefaultRoot(){
         string steam=null;
@@ -161,53 +224,68 @@ class Deck : Form {
         Text="FrameDeck   /   RTX 30 series";
         Font=new Font("Segoe UI",10); BackColor=Ink;ForeColor=Color.White;
         FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;
-        StartPosition=FormStartPosition.CenterScreen;ClientSize=new Size(704,660);
+        StartPosition=FormStartPosition.CenterScreen;ClientSize=new Size(704,710);
         AutoScroll=true;
         Line("FrameDeck",28,15,405,52,26,Color.White,true);
         Line("RTX 30   /   WINDOWS",487,31,192,28,11,Mint,true);
         Line("01    DLSS 4  /  Super Resolution",32,85,445,28,15,Mint,true);
         ActionButton("Open NVIDIA App",492,83,178,OpenNvidia);
         Line("In Graphics → Program Settings, choose your game. Under DLSS Override – Model Presets, choose Super Resolution → K if offered. Apply, restart the game and select DLSS Quality. This route works without the ZIP.",33,130,638,78,10.5f,Dim);
-        Line("02    Frame Generation  /  Experimental",32,219,630,35,15,Gold,true);
-        Line("Offline single-player only. The unofficial SM86 mod runs third-party code inside the game. It can cause crashes or extra input lag. Never use it with anti-cheat.",33,258,635,53,10.5f,Dim);
-        games=Drop(33,322,358);games.AccessibleName="Game";
-        factor=Drop(402,322,100);factor.AccessibleName="Frame multiplier";
+        Line("02    Library  /  Frame Generation",32,219,630,35,15,Gold,true);
+        summary=Line("Reading local Steam library…",33,260,640,26,10,Dim);
+        search=Add(new TextBox{Font=new Font("Segoe UI",11),AccessibleName="Filter by game or mode"},117,291,383,30);
+        Line("Search",33,294,78,26,10.5f,Dim,true);
+        ActionButton("Add library",514,284,156,Browse);
+        games=Drop(33,338,469);games.AccessibleName="Game";games.DropDownWidth=580;games.MaxDropDownItems=15;
+        factor=Drop(514,338,156);factor.AccessibleName="Frame multiplier";
         factor.Items.AddRange(new object[]{"2x","3x","4x"});factor.SelectedIndex=0;
-        ActionButton("Find library",514,317,156,Browse);
-        folder=Line("",33,362,635,45,9.5f,Dim);
-        package=Line("",33,412,477,44,10,Color.White);
-        ActionButton("Choose ZIP",514,404,156,Pick);
-        state=Line("",33,462,634,69,11,Mint,true);
-        consent=Add(new CheckBox{Text="This is an offline game without anti-cheat. I trust this ZIP and accept the risk.",FlatStyle=FlatStyle.Standard},33,532,640,37);
-        apply=ActionButton("Install 2x",33,586,232,Apply,true);
-        ActionButton("Refresh status",279,586,184,delegate{RefreshState();});
-        ActionButton("Read mod log",477,586,193,Log);
+        folder=Line("",33,380,635,66,9.5f,Dim);
+        state=Line("",33,452,634,68,10.5f,Mint,true);
+        package=Line("",33,521,477,44,10,Color.White);
+        ActionButton("Choose ZIP",514,516,156,Pick);
+        Line("Offline single-player only. Detection can miss online services and anti-cheat. Never use the mod in a protected game or an online session.",33,574,640,46,10,Gold);
+        apply=ActionButton("Install 2x",33,638,230,Apply,true);apply.Enabled=false;
+        ActionButton("Rescan",279,638,185,delegate { Scan(extra); });
+        ActionButton("Read mod log",477,638,193,Log);
         factor.SelectedIndexChanged+=delegate{RefreshState();};
-        games.SelectedIndexChanged+=delegate{consent.Checked=false;RefreshState();};
-        consent.CheckedChanged+=delegate{RefreshState();};
-        Scan(DefaultRoot());
+        search.TextChanged+=delegate{Filter();};
+        games.SelectedIndexChanged+=delegate{RefreshState();};
+        Shown+=delegate{Scan(null);};
     }
-    void Scan(string root){
-        games.Items.Clear();
-        foreach(var g in Game.Find(root))games.Items.Add(g);
-        if(games.Items.Count>0){
-            int first=0;
-            foreach(Game g in games.Items){
-                if(Package.Managed(g)){first=games.Items.IndexOf(g);break;}
-                try{g.Guard(false);first=games.Items.IndexOf(g);break;}catch{}
-            }
-            games.SelectedIndex=first;
-        }
-        consent.Checked=false;RefreshState();
+    bool busy;
+    void Scan(string chosen){
+        if(busy)return;
+        busy=true;apply.Enabled=false;extra=chosen;
+        var selected=games.SelectedItem as Game;
+        summary.Text="Reading local game metadata and checking installed files…";
+        var worker=new System.ComponentModel.BackgroundWorker();
+        worker.DoWork+=delegate(object o,System.ComponentModel.DoWorkEventArgs a){a.Result=Catalog.Read(DefaultRoot(),chosen);};
+        worker.RunWorkerCompleted+=delegate(object o,System.ComponentModel.RunWorkerCompletedEventArgs a){
+            if(IsDisposed)return;busy=false;
+            if(a.Error!=null){library.Clear();Filter();state.Text=a.Error.Message;return;}
+            library=(List<Game>)a.Result;Filter();
+            if(selected!=null)foreach(Game game in games.Items)if(game.AppId==selected.AppId&&game.Name==selected.Name){games.SelectedItem=game;break;}
+        };
+        worker.RunWorkerAsync();
+    }
+    void Filter(){
+        games.BeginUpdate();games.Items.Clear();
+        foreach(Game g in library)if((g.ToString()+" "+g.Info.Mode+" "+g.Features+" "+g.AppId).IndexOf(search.Text.Trim(),StringComparison.OrdinalIgnoreCase)>=0)games.Items.Add(g);
+        if(games.Items.Count>0)games.SelectedIndex=0;
+        games.EndUpdate();
+        if(!busy)summary.Text=games.Items.Count+" of "+library.Count+" listed    /    "+library.Count(g=>g.Ready)+" mod candidates    /    "+library.Count(g=>g.Deferred)+" cached on other drives";
+        RefreshState();
     }
     void Browse(object sender,EventArgs e){
-        using(var d=new FolderBrowserDialog{Description=@"Select steamapps\common or the folder containing your game folders.",ShowNewFolderButton=false})
-            if(d.ShowDialog()==DialogResult.OK)Scan(d.SelectedPath);
+        if(busy)return;
+        using(var d=new FolderBrowserDialog{Description=@"Choose a Steam library, steamapps\common or another folder containing game folders. Only choose healthy drives.",ShowNewFolderButton=false})
+            if(d.ShowDialog()==DialogResult.OK){search.Clear();Scan(d.SelectedPath);}
     }
     void Pick(object sender,EventArgs e){
         using(var d=new OpenFileDialog{Filter="Mod archive (*.zip)|*.zip",Title="Select "+Package.ZipName})
-            if(d.ShowDialog()==DialogResult.OK){zip=d.FileName;consent.Checked=false;RefreshState();}
+            if(d.ShowDialog()==DialogResult.OK){zip=d.FileName;RefreshState();}
     }
+
     void OpenNvidia(object sender,EventArgs e){
         string file=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),@"NVIDIA Corporation\NVIDIA App\CEF\NVIDIA App.exe");
         try{if(!File.Exists(file))throw new IOException(); Process.Start(file);}
@@ -217,36 +295,31 @@ class Deck : Form {
         Game g=games.SelectedItem as Game;
         package.Text=File.Exists(zip)?Path.GetFileName(zip)+"\nSHA-256 checked before any install.":"Missing ZIP. Choose "+Package.ZipName;
         bool managed=g!=null&&Package.Managed(g);
-        folder.Text=g==null?"No supported render EXE found. Choose a library or use NVIDIA App.":g.Exe;
+        folder.Text=g==null?"Search by title, Steam ID or mode. Clear the search to see all games.":g.Info.Mode+"    /    "+g.Features+"    /    "+(g.AppId==null?"Local folder":"Steam "+g.AppId)+"\n"+(g.Exe??g.Root??g.Library);
         apply.Text=managed?"Remove mod":"Install "+factor.Text+" mod";
-        apply.Enabled=false;consent.Enabled=factor.Enabled=!managed;
-        state.ForeColor=Gold;
-        if(g==null){state.Text="Select the folder containing your game folders. Only recognized game layouts are listed.";return;}
-        try{
-            g.Guard(managed);
-            if(!managed&&!File.Exists(zip)){state.Text="Select the original x64 ZIP from release 0.4.2. Leave it compressed.";return;}
-            state.ForeColor=Mint;
-            state.Text=managed?"Installed. Launch normally in DX12 and turn on Frame Generation. After playing, check the log here. Remove before changing multiplier.":"Frame Generation files found. Compatibility is unconfirmed. Start with 2x and leave Super Resolution to the game or NVIDIA App.";
-            apply.Enabled=managed||consent.Checked;
-        } catch(Exception ex){state.Text=ex.Message;}
+        state.ForeColor=managed||g!=null&&g.Ready?Mint:Gold;
+        apply.Enabled=!busy&&g!=null&&(managed||g.Ready&&File.Exists(zip));
+        factor.Enabled=g!=null&&g.Ready&&!managed;
+        state.Text=g==null?"No selection. Try Add library or Rescan.":g.Reason;
     }
+
     void Apply(object sender,EventArgs e){
         var g=games.SelectedItem as Game;
         if(g==null)return;
         bool remove=Package.Managed(g);
-        if(!remove&&!consent.Checked)return;
-        string question=remove?"Move FrameDeck's files, settings and logs to a dated backup beside the game?":("Install the unofficial "+factor.Text+" mod for offline use?\n\n"+zip+"\n\nAdds version.dll, dlssg_sm86.ini and dlssg_sm86 next to the rendering EXE. The hash checks identity only. This mod is not endorsed by NVIDIA.");
+        if(!remove&&!g.Ready)return;
+        string question=remove?"Move FrameDeck's files, settings and logs to a dated backup beside the game?":("Install the unofficial "+factor.Text+" mod? Offline single-player only.\nThird-party code can crash, add input lag or conflict with updates. Never use online or with anti-cheat. Make sure you trust the ZIP and have permission to mod this game.\n\n"+zip+"\n\nAdds version.dll, dlssg_sm86.ini and dlssg_sm86 next to the rendering EXE. The hash checks identity only. This mod is not endorsed by NVIDIA.");
         if(MessageBox.Show(this,question+"\n\n"+g.Exe,"FrameDeck · "+g.Name,MessageBoxButtons.OKCancel,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.OK)return;
         try{
             UseWaitCursor=true;
             if(remove)MessageBox.Show("Removed from the active game folder. Backup saved in\n"+Package.Remove(g),"FrameDeck");
             else{Package.Install(g,zip,factor.SelectedIndex+2);MessageBox.Show("Files installed. Start the game normally with DX12. Enable Frame Generation in graphics settings. If unavailable, remove the mod here.","FrameDeck");}
         }catch(Exception ex){MessageBox.Show(ex.Message,"FrameDeck · Operation stopped");}
-        finally{UseWaitCursor=false;consent.Checked=false;RefreshState();}
+        finally{UseWaitCursor=false;g.Inspect();RefreshState();}
     }
     void Log(object sender,EventArgs e){
         var g=games.SelectedItem as Game;
-        if(g==null)return;
+        if(!Package.Managed(g))return;
         try{
             string log=g.At(@"dlssg_sm86\logs\dlssg_sm86.log");
             if(!Package.Managed(g)||!File.Exists(log))throw new IOException("No active mod log yet. Play once, turn on Frame Generation, then exit.");
