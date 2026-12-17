@@ -16,9 +16,9 @@ class Game {
     public SteamInfo Info=new SteamInfo();
     public bool Deferred,Ready,Blocked,Incomplete,FoundFG,FoundSR;
     public int Current,Previous;
-    public bool CanChange;
+    public bool CanChange,HasEncore,CanRestore;
     public string Activity="";
-    public int Rank { get { return Ready?0:Package.Managed(this)?1:FoundFG?2:FoundSR?3:Deferred?5:4; } }
+    public int Rank { get { return Ready?0:HasEncore||Package.Managed(this)?1:FoundFG?2:FoundSR?3:Deferred?5:4; } }
     public override string ToString(){return Name+"    ·    "+(Package.Managed(this)?"Installed":Ready?"Mod candidate":Info.Mode)+(Deferred?"    ·    "+Library.Substring(0,2):"");}
     // Rendering EXE paths are curated separately from the inventory.
     public static readonly Dictionary<string,string> Reviewed=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase){
@@ -52,14 +52,24 @@ class Game {
         }
     }
     public void Inspect(){
-        Ready=CanChange=false;Current=Previous=0;Activity="";
+        Ready=CanChange=CanRestore=HasEncore=false;Current=Previous=0;Activity="";
         if(Deferred){Features="Cached listing";Reason="This library is on "+Library.Substring(0,2)+". Only Steam metadata is available. Check Drives or add a library folder to inspect game files.";return;}
         try{
             Probe();Features=(FoundSR?"DLSS SR  ":"")+(FoundFG?"DLSS FG":"");
             if(Features=="")Features=Incomplete?"Unverified":"No DLSS files seen";
+            HasEncore=Encore.Managed(this);
+            if(HasEncore){
+                var backup=Encore.Verify(this);
+                CanRestore=backup!=null&&Directory.Exists(backup);
+                Activity=Encore.Mode(this)+"    •    Insert opens Encore in game.";
+                if(!Info.Eligible||Blocked||Incomplete){Reason="Eligibility changed. Avoid launch and remove the mod before playing.";return;}
+                Reason="Encore verified. Use DX12 offline and enable DLSS Frame Generation in game. Check the overlay to confirm activation.";
+                return;
+            }
             if(Package.Managed(this)){
                 Current=Package.Verify(this);
                 Previous=Package.UndoValue(this);
+                if(Current<0){Reason="Benchmark configuration active. Use Benchmark to restore your previous settings.";return;}
                 try{Validate(false,true);CanChange=true;}
                 catch(Exception ex){Reason="Settings locked. "+ex.Message;return;}
                 Reason=AppId=="3768760"?"Offline campaign only after initial online setup. Avoid online modes.":"Files verified. Close the game before changing settings.";
@@ -69,6 +79,11 @@ class Game {
             Validate(false);Ready=true;
             Reason=AppId=="3768760"?"Offline campaign only after initial online setup. Avoid online features. Start with 2x.":"Single-player with offline metadata and native FG files. Start at 2x. Compatibility remains experimental.";
         }catch(Exception ex){Reason=ex.Message;}
+    }
+    public void RequireOffline(){
+        Probe();
+        if(Deferred||Incomplete||Blocked||!Info.Eligible||AppId!=Info.Id)
+            throw new IOException("Only verified local offline single-player profiles are supported.");
     }
     public void Guard(bool remove,bool tuning=false){
         if(!remove)Probe();
@@ -143,7 +158,44 @@ static class Package {
     static string Hash(string p){using(var s=File.OpenRead(p))return Hash(s);}
     public static bool Managed(Game g){return g!=null&&g.Dir!=null&&!g.Deferred&&File.Exists(g.At(Stamp))&&File.Exists(g.At(Loader));}
     static void Save(string p,string content){using(var f=new FileStream(p,FileMode.CreateNew))using(var w=new StreamWriter(f,Encoding.ASCII))w.Write(content);}
-    static string Config(int factor){return "[General]\r\nEnabled=1\r\n[FrameGeneration]\r\nEngine=DLSS\r\nMaxGeneratedFrames="+(factor-1)+"\r\n[DLSSG]\r\nOptimized=1\r\nPreset=A\r\n[Logging]\r\nLevel=2\r\nDirectory=dlssg_sm86\\logs\r\n[Runtime]\r\nMode=Bundled\r\n[SuperResolution]\r\nMode=Off\r\n";}
+    public static bool CanFollow(Game g){
+        try{
+            var v=FileVersionInfo.GetVersionInfo(Path.Combine(g.Plugin,"sl.dlss_g.dll"));
+            return v.FileMajorPart==2&&v.FileMinorPart>=11;
+        }catch{return false;}
+    }
+    // Internal mode 5 means follow the game (0), never a forced 5x or 6x.
+    static string Config(int factor){return "[General]\r\nEnabled="+(factor==1?"0":"1")+"\r\n[FrameGeneration]\r\nEngine=DLSS\r\nMaxGeneratedFrames="+(factor==5?0:Math.Max(1,factor-1))+"\r\n[DLSSG]\r\nOptimized=1\r\nPreset=A\r\n[Logging]\r\nLevel=2\r\nDirectory=dlssg_sm86\\logs\r\n[Runtime]\r\nMode=Bundled\r\n[SuperResolution]\r\nMode=Off\r\n";}
+    static string Trial(int factor,int original){
+        return "; FrameDeck temporary benchmark. Restore "+TrialResult.Name(original)+"\r\n"+Config(factor).Replace("[Logging]\r\n","[Logging]\r\nFrameTiming=1\r\n");
+    }
+    public static int Original(Game g){
+        string file=g.At(Ini);
+        int active=ReadFactor(file);
+        if(active>=0)throw new IOException("No active benchmark configuration.");
+        for(int i=1;i<=5;i++)if(File.ReadAllText(file)==Trial(-active,i))return i;
+        throw new IOException("Unrecognized benchmark configuration.");
+    }
+    // Only canonical settings can be swapped. Keep the normal undo slot intact until a winner is chosen.
+    public static void Stage(Game g,int expected,int original,int trial){
+        if(original<1||original>5||trial<0||trial>5||expected==0||expected>0&&expected!=original)
+            throw new IOException("Invalid benchmark transition.");
+        if(trial==5&&!CanFollow(g))throw new IOException("Dynamic trial needs Streamline 2.11 or later.");
+        if(trial>0)Lossless.CheckConflict(g);
+        g.Guard(trial==0,true);
+        string file=g.At(Ini);
+        string before=expected<0?Trial(-expected,original):Config(original);
+        if(Verify(g)!=expected||File.ReadAllText(file)!=before)
+            throw new IOException("Game settings changed. Rescan before continuing.");
+        string next=trial==0?Config(original):Trial(trial,original);
+        string temp=g.At(Data+"\\test-"+Guid.NewGuid().ToString("N")+".tmp");
+        try{
+            Save(temp,next);
+            if(File.ReadAllText(temp)!=next||File.ReadAllText(file)!=before)throw new IOException("Settings changed before save.");
+            g.Guard(trial==0,true);
+            File.Replace(temp,file,null);
+        }finally{if(File.Exists(temp))File.Delete(temp);}
+    }
     // These hashes identify the six files from the pinned release in payload order.
     static readonly string[] payloadHashes={
         "93A1B4AC1AE0DD0853C45B59B16C3698035CC8E3A749E34C232EB579E602B8E2",
@@ -162,7 +214,11 @@ static class Package {
         RequireFile(file);
         if(new FileInfo(file).Length<=2048){
             var bytes=File.ReadAllBytes(file);
-            for(int i=2;i<=4;i++)if(bytes.SequenceEqual(Encoding.ASCII.GetBytes(Config(i))))return i;
+            for(int i=1;i<=5;i++){
+                if(bytes.SequenceEqual(Encoding.ASCII.GetBytes(Config(i))))return i;
+                for(int original=1;original<=5;original++)
+                    if(bytes.SequenceEqual(Encoding.ASCII.GetBytes(Trial(i,original))))return -i;
+            }
         }
         throw new IOException("Custom or damaged INI. FrameDeck will not replace manual edits.");
     }
@@ -185,7 +241,8 @@ static class Package {
         try{return ReadFactor(Previous(g));}catch{return 0;}
     }
     public static void Change(Game g,int expected,int next,bool undo){
-        if(next<2||next>4||expected==next)throw new IOException("Select a different multiplier.");
+        if(expected<1||next<1||next>5||expected==next)throw new IOException("Select a different multiplier.");
+        if(next!=1)Lossless.CheckConflict(g);
         g.Guard(false,true);
         if(Verify(g)!=expected)throw new IOException("Settings changed since the last scan. Rescan before continuing.");
         string old=Previous(g),ini=g.At(Ini);
@@ -225,6 +282,7 @@ static class Package {
         if(Hash(zip)!=Fingerprint)throw new IOException("Choose the original 0.4.2 x64 release. Archive hash mismatch.");
     }
     public static void Install(Game g,string zip,int factor){
+        Lossless.CheckConflict(g);
         g.Guard(false);
         if(factor<2||factor>4)throw new ArgumentException("Select 2x, 3x or 4x.");
         using(var stream=File.OpenRead(zip)){
@@ -271,6 +329,18 @@ static class Package {
             }
             throw;
         }
+    }
+    public static void CheckBackup(Game g,string path){
+        if(!string.Equals(Path.GetDirectoryName(path),g.Dir,StringComparison.OrdinalIgnoreCase)||
+           !System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(path),@"^FrameDeck-off-\d{8}-\d{6}-[0-9a-f]{5}$"))
+            throw new IOException("Unexpected backup path.");
+        Game.CheckPath(path);
+        if(Verify(new Game{Dir=path})<=0)throw new IOException("Invalid SM86 backup.");
+    }
+    public static void Restore(Game g,string path){
+        CheckBackup(g,path);
+        g.Guard(false);
+        MoveSet(path,g.Dir,false);
     }
     public static string Remove(Game g){
         g.Guard(true);

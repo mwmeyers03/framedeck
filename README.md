@@ -6,9 +6,43 @@ An English Windows helper for RTX 30 series gamers. Runs locally without a servi
 
 Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit Windows with .NET Framework 4.x. Open **FrameDeck.exe** as a standard user. The build uses Windows' Framework C# compiler. No third-party binary or mod is included.
 
-## Version 3
+## Version 4 · Dynamic first
 
-**Auto 2x** is optional. On first launch, choose the drives to scan, check **Auto-install 2x for eligible single-player games** and accept the archive trust prompt once. You can also use the Auto 2x button later. The next scan runs immediately. Subsequent launches and rescans automatically install 2x on newly eligible titles, including games on newly connected selected drives. Search and display filters do not narrow this scope. The app never runs in the background after you close it.
+FrameDeck prefers **RTX Encore Dynamic** for eligible offline games with a recent native DLSS-G and Streamline combination. If the runtime accepts it, Encore changes the multiplier during play to follow the display showing the game. This third-party route is experimental. NVIDIA's [official Dynamic MFG override](https://www.nvidia.com/en-us/geforce/news/nvidia-app-dlss-4-5-dynamic-multi-frame-generation-available-now/) is an RTX 50 feature. A target is no guarantee of delivered FPS.
+
+1. Obtain [RTX Encore 2.7.0](https://github.com/SilyNoMeta/rtx-encore/releases/tag/v2.7.0) separately if you trust it. Save the untouched release ZIP beside FrameDeck or in Downloads. FrameDeck checks both archive SHA-256 and loader SHA-256. Matching a release cannot establish safety or permission to mod a game.
+2. Close the game. Choose **Install Encore** or **Use Encore** for a managed SM86 install. FrameDeck moves the verified previous setup to a dated backup and installs one loader, a Dynamic configuration and a marker. It leaves the game's own NVIDIA files intact. Unknown conflicts and hand-edited SM86 settings block migration.
+3. Use permitted offline play only, in DX12. Enable DLSS Frame Generation in game. Press **Insert → Frame rate** and check Dynamic. The target follows the game monitor. Experimental 5x and 6x are disabled. See [Encore's controls](https://github.com/SilyNoMeta/rtx-encore/blob/v2.7.0/docs/FRAME-GENERATION.md) and [settings reference](https://github.com/SilyNoMeta/rtx-encore/blob/v2.7.0/docs/SETTINGS.md). FrameDeck uses Streamline 2.7+ within 2.x and a 310-series FG library as an initial screen. Exact builds and each game still need confirmation using the [compatibility guide](https://github.com/SilyNoMeta/rtx-encore/blob/v2.7.0/docs/COMPATIBILITY.md).
+4. **Benchmark / Encore results** reads the latest local performance CSV from the game's `rtx-encore-logs` folder. Play for at least 30 seconds, then refresh. It summarizes continuous DLSS-G timing rows, including 1% lows and sustained multipliers. Missing or unsupported rows can leave the result unavailable. A varying multiplier cannot confirm target accuracy. Verify source and output FPS in the overlay. Encore handles adaptation live. This path does not run the separate SM86 tests or change the game's graphics menu.
+5. **Restore SM86** brings back a verified previous install. **Remove mod** disables Encore and saves its files and logs to a separate folder. Close the game first. Do this before switching to LSFG. Never run two generators together.
+
+## Optional SM86 benchmark and auto tune
+
+**Benchmark** appears for a verified, editable SM86 installation. Close the game, select its entry and check the target Hz. The first active NVIDIA adapter supplies a suggested rate, preferring the RTX 3080. Fractional modes reported as 239 Hz are treated as 240. Check the target when using multiple displays or if detection fails.
+
+1. Click **Start auto tune**. Start the game normally or choose **Play via Steam**. Use the same DX12 offline save, graphics preset, resolution and DLSS Super Resolution setting for every pass. Allow shaders to finish compiling. Keep dynamic resolution off. For the baseline, turn in-game Frame Generation off. The mod loader remains installed for timing.
+2. In gameplay press **Ctrl + Alt + B**, or choose **Capture in 8 s** and return to the game. Play through a repeatable section. After a two-second warmup FrameDeck measures 30 seconds. It checks the foreground process and rejects gaps, wrong frame counts and resolution changes. The success chime means the pass is complete. If sound is muted, check the app after about 35 seconds.
+3. Exit the game normally after each pass. The next configuration loads on restart. Turn FG on for 2x, 3x and 4x, matching the menu multiplier where available. Use **Skip pass** with the game closed for unsupported modes. If the mod never produces a timing session with DLSS on, use **Stop + restore** or **LSFG fallback**.
+4. A fifth pass appears for Streamline 2.11+ within the 2.x series. **Game** sets `MaxGeneratedFrames=0` to let the game and runtime choose. Select **Dynamic** and the target in game if offered. Skip this pass otherwise. Version alone cannot establish support. The test requires at least two different FG multipliers each observed on 3% of real frames. A varying count alone cannot prove the game targets your refresh rate. FrameDeck never forces 6x. See [Streamline modes](https://github.com/NVIDIA-RTX/Streamline/blob/main/docs/ProgrammingGuideDLSS_G.md) and [SM86 options](https://github.com/sdli1995/dlssg_for_sm86/blob/main/docs/INSTALL.en.md).
+5. After the final exit FrameDeck restores the original configuration, then applies the best qualifying setting with **Undo** if different. Check the game's own FG menu again. An interrupted trial has **Restore trial** in the library. Use this version to restore before opening earlier versions. A closed game and intact managed files are required.
+
+Real FPS uses the mod's CPU frame intervals. The 1% low is the reciprocal of the mean of the slowest 1% of intervals. P99 shows the upper frame-time tail. Est. FPS adds the logged generated counts. Scanout, image quality and click-to-screen latency are unmeasured. Timing can affect performance. The scene and graphics options are up to you.
+
+The scoring heuristic gives up to 55 points for estimated output capped at the target, 22 for real FPS and 23 for 1% lows. It penalizes spikes and higher multipliers. Generation needs at least 40 real FPS and 25 FPS lows. It loses eligibility for more than 20% degradation in either measure, over 30% worse P99 or a spike increase over one percentage point. A new candidate must beat the current score by over three points. No comparable FG pass means no automatic change. These are tuning preferences, not guarantees. Retest if driver, graphics, or display settings change.
+
+Only the latest comparison per game is stored in `%LOCALAPPDATA%\FrameDeck\Benchmarks`. Old scores are display-only. SM86 appends detailed logs to `dlssg_sm86\logs\frame_timing.txt` inside the game. Logs may contain local paths. Keep them private. Normal profiles disable detailed timing.
+
+## LSFG Adaptive fallback
+
+If the mod fails, select **LSFG Adaptive**. Requires a separately installed copy of [Lossless Scaling](https://store.steampowered.com/app/993090/Lossless_Scaling/) with the 3.2.2-style profile schema. Check the mode and shortcut shown. Use a windowed or borderless game and turn off any other frame generation first.
+
+For automatic activation, fully exit the game and Lossless Scaling including the tray icon. Select **Save Auto Scale** and confirm the rendering executable. This creates a per-game adaptive LSFG 3 profile using the selected target and no additional spatial upscaling. It switches managed FG to Off. Restart Lossless Scaling and focus the game. Check its overlay. Auto Scale relies on Lossless Scaling's own filters. Each target stays fixed until updated here. Actual performance depends on hardware and the game.
+
+FrameDeck backs up `settings.xml` beside the original before replacing it. **Remove profile** removes the matching FrameDeck entry and can allow automatic installation again. Other profiles are preserved. Restart Lossless Scaling after changes. Recognized matching Auto Scale rules block enabling managed FG. Custom filters, manual toggles and in-game FG cannot all be detected. Avoid stacking generators. No game or utility is killed or restarted automatically.
+
+## Library and Auto Dynamic
+
+**Auto Dynamic** is optional. Enable it at drive selection or from the library and confirm the archive once. Subsequent scans install Encore on newly eligible games on selected drives. Search and display filters do not narrow the scan. Previous Auto 2x consent remains limited to SM86. Turn it off and enable Auto Dynamic to change engines. Existing games never migrate silently.
 
 The same file, game ID, mode, running process, protection and conflict checks apply to automatic and manual installs. Existing installations and manually removed games are skipped. To opt a removed game back in, install it manually. Turning automatic mode off leaves existing files alone. The app stores the approved archive path and skipped Steam IDs locally alongside drive preferences. Enable only if you trust the pinned archive and have permission to mod those games.
 
@@ -32,11 +66,11 @@ FrameDeck reads Steam's local library index, installed manifests and cached game
 * Installation requires a reviewed Steam ID and rendering path, offline evidence, native FG components and a clean scan. Multiplayer, mixed-mode, unknown, incomplete, linked, conflicting and protected installs are blocked. A game appearing in the library does not imply support. SR means Super Resolution. FG means Frame Generation. Folder checks are limited to 8,000 directories per game.
 * Compatibility references include the [Steam appinfo format](https://github.com/SteamDatabase/SteamAppInfo) and [Steam category list](https://github.com/BlueBoxWare/steamdb/blob/main/data/categories). A client update or stale cache can leave games unclassified.
 
-## Optional mod
+## Optional SM86 mod
 
 1. Close the game. Use only a copy you trust of [SM86 0.4.2 x64](https://github.com/sdli1995/dlssg_for_sm86/releases/tag/0.4.2). Leave the ZIP in Downloads or choose it in the app. SHA-256 must equal `492bbd0c8429af27cf74dabcd51f733c56993d0e2ccf176c503c19ef090b2133`. This identifies a specific build. It does not certify safety.
 2. Select a game. **Add library** accepts a Steam library, steamapps or steamapps\common. Only reviewed layouts in FrameDeck.cs qualify for installs. Two existing Frame Generation libraries are required. A match does not confirm the game's menu, renderer, version or mod compatibility. The app rejects several common conflicts and anti-cheat markers. Do not remove those files to get around the check.
-3. Choose **2x** first. Confirm the target folder and trust prompt. The app stages the package's version.dll, an English configuration and the six DLLs under dlssg_sm86. It leaves native Super Resolution alone. It never launches the game.
+3. Choose **2x** first. Confirm the target folder and trust prompt. The app stages the package's version.dll, an English configuration and the six DLLs under dlssg_sm86. It leaves native Super Resolution alone. Installing does not launch the game.
 4. Start in DX12 as usual, enable Frame Generation if offered and compare input response. **Rescan** updates the short log summary. Runtime loading alone cannot verify generated frames.
 5. Close the game, choose **Remove mod** and confirm. This moves the managed loader, configuration and data directory including logs to a dated FrameDeck-off folder next to the EXE. Backups use disk space. Keep them until satisfied. Remove before updating the game. Settings changes keep a one-step undo file inside the managed mod folder. A changed loader, missing EXE or incomplete install may need manual review.
 

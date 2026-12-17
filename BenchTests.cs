@@ -1,0 +1,104 @@
+using System;
+using System.Linq;
+using System.IO;
+using System.Collections.Generic;
+
+// Compile as /main:BenchTests alongside the app sources. The test never launches a game.
+class BenchTests {
+    static void Check(bool ok,string message){if(!ok)throw new Exception(message);}
+    static TrialResult Sample(int mode,int hz,double dt){
+        return TrialResult.Measure(Enumerable.Repeat(dt,(int)Math.Ceiling(30000/dt)).ToList(),mode,hz,"Test GPU","2560x1440");
+    }
+    const string Header="# ==== session  pid 22288  exe Cyberpunk2077.exe  started 2026-10-21T18:58:09.203Z  gpu Test GPU\n# context from frame 0: sr 1707x960 -> 2560x1440 preset K kernels game\n";
+    static string Row(int i,int dt,int mode){
+        return i+" "+(i*dt)+" "+dt+" 1.0 "+(mode==1?"-":"2.5")+" "+(mode==1?"-":(mode-1).ToString())+" - - - - -";
+    }
+    static void Feed(FrameReader reader,int mode,int dt){
+        reader.Line(Header.Split('\n')[0]);reader.Line(Header.Split('\n')[1]);reader.Arm();
+        reader.Line("# second 1 gpu 95% fb 21%");
+        for(int i=1;i*dt<35000;i++)reader.Line(Row(i,dt,mode));
+        Check(reader.Result!=null&&reader.Result.Size=="2560x1440"&&reader.Result.Util==95,"log parsing");
+    }
+    public static void Main(string[] args){
+        var rows=new List<TrialResult>{Sample(1,239,10)};
+        Check(TrialResult.Pick(rows)==null,"requires comparison");
+        rows.Add(Sample(2,239,11));rows.Add(Sample(3,239,12));rows.Add(Sample(4,239,14));
+        Check(TrialResult.Pick(rows).Mode==3&&TrialResult.Reject(rows[0],rows[3])!="","reject high generation with low real FPS");
+        rows[2].GPU="Other";
+        Check(TrialResult.Pick(rows).Mode==2,"reject different card");
+        rows[1].Size="1280x720";rows[3].Hz=60;
+        Check(TrialResult.Pick(rows)==null,"reject display changes");
+        Check(TrialResult.Pick(new List<TrialResult>{Sample(1,60,12),Sample(2,60,13)}).Mode==1,"avoid excess at low refresh");
+        var spike=TrialResult.Measure(Enumerable.Repeat(10d,3000).Concat(Enumerable.Repeat(90d,40)).ToList(),4,239,"Test GPU","2560x1440");
+        Check(spike.Tail==90&&spike.Low<12&&TrialResult.Reject(rows[0],spike)!="","spikes and lows");
+        Console.WriteLine("PASS • stutter rejection, matching hardware, display cap, score and baseline");
+        string scratch=Path.GetFullPath("bench-fixture-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(scratch);
+        try{
+            string log=Path.Combine(scratch,"sample.txt");
+            File.WriteAllText(log,Header);
+            var r=new FrameReader(log,"Cyberpunk2077.exe",2,239);r.Poll();Check(!r.Ready,"reject stale session");
+            File.AppendAllText(log,Header.Replace("Cyberpunk2077.exe","another.exe"));r.Poll();Check(!r.Ready,"ignore other game");
+            File.AppendAllText(log,Header+"1 23");r.Poll();Check(r.Ready&&r.Pid==22288,"active session");
+            File.AppendAllText(log," 23 - - -\n");r.Poll();r.Arm();
+            r.Line(Row(1,12,2));r.Line(Row(3,12,2));Check(!r.Recording,"missing frames");
+            r.Arm();r.Line("# context from frame 4: fg x2 1920x1080 route ours");Check(!r.Recording,"resolution change");
+            r.Arm();for(int i=0;i<200;i++)r.Line(Row(i,12,3));
+            Check(!r.Recording&&r.Problem.Contains("Expected"),"wrong multiplier");
+            var auto=new FrameReader(log,"Cyberpunk2077.exe",5,240);
+            auto.Line(Header.Split('\n')[0]);auto.Line(Header.Split('\n')[1]);auto.Arm();
+            for(int i=1;i<=3200;i++)auto.Line(Row(i,10,i<=1700?2:3));
+            Check(auto.Result.MinFactor==2&&auto.Result.MaxFactor==3&&Math.Abs(auto.Result.Output-250)<.01,"weighted adaptive output");
+            auto.Arm();for(int i=1;i<=3200;i++)auto.Line(Row(i,10,4));
+            Check(TrialResult.Reject(Sample(1,240,10),auto.Result)=="No variation seen","fixed multiplier is not dynamic");
+            Console.WriteLine("PASS • stale sessions, incomplete rows, missing frames, display changes, variable and fixed counts");
+        }finally{Directory.Delete(scratch,true);}
+        if(args.Length==0)return;
+        scratch=Path.GetFullPath("bench-game-"+Guid.NewGuid().ToString("N"));
+        try{
+            string bin=Path.Combine(scratch,@"Cyberpunk 2077\bin\x64");Directory.CreateDirectory(bin);
+            foreach(string f in new[]{"Cyberpunk2077.exe","nvngx_dlssg.dll","sl.dlss_g.dll"})File.WriteAllText(Path.Combine(bin,f),"fixture");
+            var g=Game.Find(scratch).Single();g.AppId=g.Info.Id="1091500";g.Info.Type="Game";g.Info.Tags.Add(2);g.Info.OfflineEvidence=true;
+            Package.Install(g,args[0],2);g.Inspect();
+            var run=new TuneRun(g,239);
+            int[] dt={10,11,12,14};
+            for(int i=1;i<=4;i++){
+                run.Next();Check(Package.Verify(g)==-i&&Package.Original(g)==2,"trial config");
+                Feed(run.Reader,i,dt[i-1]);run.Record();
+            }
+            Check(run.Finish().Mode==3&&Package.Verify(g)==3&&Package.UndoValue(g)==2,"apply best");
+            BenchHistory.Save(scratch,g,run.Rows);Check(TrialResult.Pick(BenchHistory.Load(scratch,g)).Mode==3,"history");
+            Package.Change(g,3,2,true);g.Inspect();
+            var another=new TuneRun(g,60);another.Next();
+            Feed(another.Reader,1,12);another.Record();another.Next();Feed(another.Reader,2,13);another.Record();
+            Check(another.Finish().Mode==1&&Package.Verify(g)==1,"apply Off");
+            g.Inspect();Check(g.CanChange&&g.Previous==2,"undo Off");
+            var original=File.ReadAllBytes(g.At("dlssg_sm86.ini"));
+            var interrupted=new TuneRun(g,239);interrupted.Next();g.Inspect();
+            Check(g.Current==-1&&!g.CanChange,"lock interrupted trial");
+            new TuneRun(g,239).Restore();
+            Check(original.SequenceEqual(File.ReadAllBytes(g.At("dlssg_sm86.ini")))&&Package.UndoValue(g)==2,"recover exact original");
+            Package.Change(g,1,5,false);
+            Check(Package.Verify(g)==5&&File.ReadAllText(g.At("dlssg_sm86.ini")).Contains("MaxGeneratedFrames=0"),"follow game");
+            Package.Stage(g,5,5,1);Package.Stage(g,-1,5,0);Check(Package.Verify(g)==5,"restore game mode");
+            Package.Change(g,5,1,true);g.Inspect();
+            string copy=Path.Combine(scratch,"settings.xml");
+            if(args.Length>1)File.Copy(args[1],copy);
+            else File.WriteAllText(copy,"<Settings><GameProfiles><Profile><Title>Default</Title><FrameGeneration>Off</FrameGeneration><LSFG3Target>144</LSFG3Target><LSFG3Mode1>FIXED</LSFG3Mode1><AutoScale>false</AutoScale><ScalingType>Off</ScalingType></Profile></GameProfiles></Settings>");
+            var saved=File.ReadAllBytes(copy);
+            var ls=new Lossless(copy);
+            Check(!ls.Enabled(g)&&Lossless.Nominal(239)==240,"default target");
+            ls.Edit(g,g.Exe,240,false);
+            Check(ls.Enabled(g)&&ls.OwnedPath(g)==g.Exe&&ls.Status(g).Contains("240 FPS"),"auto scale profile");
+            if(!Lossless.Running("LosslessScaling")){
+                ls.Save();
+                Check(File.ReadAllBytes(Directory.GetFiles(scratch,"*.bak").Single()).SequenceEqual(saved),"backup");
+                ls=new Lossless(copy);
+                Check(ls.Enabled(g)&&ls.OwnedPath(g)==g.Exe,"saved profile");
+            }
+            ls.Edit(g,g.Exe,240,true);
+            Check(!ls.Enabled(g)&&ls.OwnedPath(g)==null,"remove profile");
+            Console.WriteLine("PASS • Game mode, 239 to 240, LSFG profile, removal");
+            Console.WriteLine("PASS • full trial cycle, winner, history, undo, Off, interruption recovery");
+        }finally{if(Directory.Exists(scratch))Directory.Delete(scratch,true);}
+    }
+}

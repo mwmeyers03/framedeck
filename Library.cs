@@ -39,23 +39,43 @@ class Deck : Form {
     ComboBox filter,factor;
     TextBox search;
     Label count,title,details,reason,activity,setting,location,notice;
-    Button primary,undo,remove,choose,open,scan,add,volumes;
+    Button lsfg,benchmark,primary,undo,remove,choose,open,scan,add,volumes;
     bool busy,rendering;
     readonly string prefs=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"FrameDeck","exclude.txt");
     Game Selected {get{return list.SelectedItem as Game;}}
     string Home {get{return Path.GetDirectoryName(prefs);}}
     Button automatic;
+    string encoreZip=Encore.DefaultZip();
+    bool SelectEncore(){
+        if(File.Exists(encoreZip))return true;
+        using(var d=new OpenFileDialog{Title="Select "+Encore.ZipName,Filter="Encore package|"+Encore.ZipName,RestoreDirectory=true}){
+            if(d.ShowDialog(this)==DialogResult.OK){encoreZip=d.FileName;return true;}
+        }
+        if(MessageBox.Show(this,"Open the RTX Encore 2.7.0 release page? Save the original ZIP beside FrameDeck or in Downloads.","Encore",MessageBoxButtons.YesNo)==DialogResult.Yes)Process.Start(Encore.Release);
+        return false;
+    }
+    void SwitchEncore(){
+        var g=Selected;
+        if(busy||g==null||!(g.Ready||g.CanChange)||!Encore.Candidate(g))return;
+        try{if(!SelectEncore())return;}catch(Exception ex){MessageBox.Show(this,ex.Message);return;}
+        if(!Confirm(g,"Use RTX Encore 2.7.0 Dynamic following the game monitor? Any managed SM86 installation will be backed up for rollback. This third-party DLL runs inside the game and can crash or add lag. Only use where permitted in offline games without anti-cheat. Timing logs stay local.\n\n"+encoreZip))return;
+        Execute(g,delegate{Encore.Install(g,encoreZip);AutoInstall.Hold(Home,g,false);return "Dynamic requested. Play offline with DLSS Frame Generation on. Press Insert to check availability and the overlay.";});
+    }
+    void RemoveEncore(bool restore){
+        var g=Selected;
+        if(g==null||!g.HasEncore||busy||!Confirm(g,restore?"Back up Encore and restore the previous verified SM86 installation?":"Move Encore and its settings and logs to a backup? Automatic installation will pause for this game."))return;
+        Execute(g,delegate{AutoInstall.Hold(Home,g,true);string folder=Encore.Remove(g,restore);return (restore?"SM86 restored. ":"")+"Encore backup saved in\n"+folder;});
+    }
     void UpdateAuto(){
-        automatic.Text=AutoInstall.Read(Home)==null?"Auto 2x  ·  Off":"Auto 2x  ·  On";
+        automatic.Text=AutoInstall.Read(Home)==null?"Auto Dynamic · Off":AutoInstall.Dynamic(Home)?"Auto Dynamic · On":"Auto 2x · On";
         automatic.ForeColor=AutoInstall.Read(Home)==null?Color.White:Mint;
     }
     bool SetAuto(bool enable){
         if(!enable){AutoInstall.Save(Home,null);UpdateAuto();return true;}
-        if(!File.Exists(zip))Pick(null,EventArgs.Empty);
-        if(!File.Exists(zip))return false;
-        string note="Automatically install the unofficial 2x mod on each eligible game when you launch FrameDeck or scan selected drives?\n\n"+zip+"\n\nOnly proceed if you trust this archive and have permission to mod the games. Third-party code can crash or add lag. Use offline, never with anti-cheat. Existing setups are skipped. New eligible games will be included without another prompt.";
+        if(!SelectEncore())return false;
+        string note="Automatically install RTX Encore Dynamic with monitor targeting and local timing logs on eligible games with suitable version indicators when you launch FrameDeck or scan selected drives?\n\n"+encoreZip+"\n\nOnly proceed if you trust this archive and have permission to mod the games. Third-party code can crash or add lag. Use offline, never with anti-cheat. Existing setups are skipped. New eligible games will be included without another prompt.";
         if(MessageBox.Show(this,note,"Enable automatic installation",MessageBoxButtons.OKCancel,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.OK)return false;
-        AutoInstall.Save(Home,zip);UpdateAuto();return true;
+        AutoInstall.Save(Home,encoreZip,true);UpdateAuto();return true;
     }
     void ToggleAuto(object sender,EventArgs e){
         if(busy)return;
@@ -68,13 +88,13 @@ class Deck : Form {
 
 
     public Deck(){
-        Text="FrameDeck   /   Library   •   v3";
+        Text="FrameDeck   /   Library   •   v4";
         Font=new Font("Segoe UI",10); BackColor=Ink;ForeColor=Color.White;
         FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;AutoScroll=true;
         StartPosition=FormStartPosition.CenterScreen;ClientSize=new Size(1010,680);
-        Line("FrameDeck",24,13,385,53,26,Color.White,true);
-        automatic=ActionButton("Auto 2x",375,22,167,ToggleAuto);
-        zip=AutoInstall.Read(Home)??zip;UpdateAuto();
+        Line("FrameDeck",24,13,285,53,26,Color.White,true);
+        automatic=ActionButton("Auto Dynamic",332,22,210,ToggleAuto);
+        if(AutoInstall.Dynamic(Home))encoreZip=AutoInstall.Read(Home)??encoreZip;else zip=AutoInstall.Read(Home)??zip;UpdateAuto();
         FormClosing+=delegate(object sender,FormClosingEventArgs e){if(busy&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;notice.Text="Wait for the scan to finish before closing.";}};
         volumes=ActionButton("Drives",554,22,118,delegate{ChooseDrives();});
         add=ActionButton("Add library",684,22,148,Browse);
@@ -82,7 +102,9 @@ class Deck : Form {
         count=Line("Select local drives to get started.",28,72,947,27,10.5f,Dim);
         Line("SEARCH LIBRARY",28,117,205,26,10,Mint,true);
         Line("FILTER",270,117,155,26,10,Mint,true);
-        Line("GAME DETAILS",490,117,305,26,10,Mint,true);
+        Line("GAME DETAILS",490,117,144,26,10,Mint,true);
+        lsfg=ActionButton("LSFG Adaptive",639,99,160,OpenLossless);
+        benchmark=ActionButton("Benchmark",810,99,172,RunBenchmark,true);
         search=Add(new TextBox{AccessibleName="Search library",Font=new Font("Segoe UI",12)},28,150,230,32);
         filter=Drop(270,150,183);filter.AccessibleName="Filter library";
         filter.Items.AddRange(new object[]{"All games","Installed","Can install","DLSS detected","Blocked","Cached only"});
@@ -99,8 +121,8 @@ class Deck : Form {
         factor=Drop(490,438,95);factor.AccessibleName="Requested multiplier";
         factor.Items.AddRange(new object[]{"2x","3x","4x"});factor.SelectedIndex=0;
         primary=ActionButton("Install",596,432,216,Apply,true);
-        undo=ActionButton("Undo",823,432,159,delegate{Change(true);});
-        choose=ActionButton("Choose ZIP",490,486,144,Pick);
+        undo=ActionButton("Undo",823,432,159,delegate{if(Selected!=null&&Selected.HasEncore)RemoveEncore(true);else Change(true);});
+        choose=ActionButton("Choose ZIP",490,486,144,delegate{if(Selected!=null&&Package.Managed(Selected))SwitchEncore();else Pick(null,EventArgs.Empty);});
         open=ActionButton("Game folder",645,486,161,OpenFolder);
         remove=ActionButton("Remove mod",817,486,165,Remove);
         location=Line("",490,535,492,44,9,Dim);
@@ -135,7 +157,7 @@ class Deck : Form {
             foreach(string drive in volumesFound)boxes.Items.Add(drive,drives.Contains(drive)||drives.Count==0&&!File.Exists(prefs));
             var keep=new CheckBox{Text="Remember excluded drive letters on this PC",Checked=true,Left=24,Top=282,Width=456,Height=34};
             bool wasAuto=AutoInstall.Read(Home)!=null;
-            var doAuto=new CheckBox{Text="Auto-install 2x for eligible single-player games",Checked=wasAuto,ForeColor=Mint,Left=24,Top=323,Width=455,Height=32};
+            var doAuto=new CheckBox{Text=wasAuto&&!AutoInstall.Dynamic(Home)?"Automatic 2x enabled (turn off to switch)":"Auto-install Encore Dynamic on eligible games",Checked=wasAuto,ForeColor=Mint,Left=24,Top=323,Width=455,Height=32};
             var ok=new Button{Text="Scan selected",Left=264,Top=386,Width=210,Height=42,BackColor=Mint,ForeColor=Ink,FlatStyle=FlatStyle.Flat};
             ok.Click+=delegate{if(boxes.CheckedItems.Count>0)d.DialogResult=DialogResult.OK;else MessageBox.Show(d,"Choose at least one local drive.");};
             var cancel=new Button{Text="Cancel",Left=24,Top=386,Width=129,Height=42,FlatStyle=FlatStyle.Flat,DialogResult=DialogResult.Cancel};
@@ -197,7 +219,8 @@ class Deck : Form {
     static string Drive(Game g){return Path.GetPathRoot(g.Library??g.Root).TrimEnd('\\');}
     static string Badge(Game g){
         if(g.Deferred)return "Cached";
-        if(Package.Managed(g))return g.Current==0?"Check files":"Installed "+g.Current+"x";
+        if(g.HasEncore)return "RTX Encore";
+        if(Package.Managed(g))return g.Current==0?"Check files":g.Current<0?"Trial active":"Installed "+TrialResult.Name(g.Current);
         if(g.Ready)return "Can install";
         if(g.FoundFG)return "FG blocked";
         return g.FoundSR?"SR only":"No FG";
@@ -206,7 +229,7 @@ class Deck : Form {
         var prev=Selected;
         list.BeginUpdate();list.Items.Clear();
         foreach(var g in games){
-            bool installed=Package.Managed(g);
+            bool installed=Package.Managed(g)||g.HasEncore;
             int f=filter.SelectedIndex;
             if(f==1&&!installed||f==2&&!g.Ready||f==3&&!g.FoundSR&&!g.FoundFG||f==4&&(!g.FoundFG||g.Ready||installed)||f==5&&!g.Deferred)continue;
             if((g.Name+" "+Drive(g)+" "+g.Info.Mode+" "+Badge(g)+" "+g.Features+" "+g.AppId).IndexOf(search.Text.Trim(),StringComparison.OrdinalIgnoreCase)>=0)list.Items.Add(g);
@@ -215,31 +238,79 @@ class Deck : Form {
         if(prev!=null)for(int i=0;i<list.Items.Count;i++){var g=(Game)list.Items[i];if(g.Name==prev.Name&&g.AppId==prev.AppId&&g.Library==prev.Library)index=i;}
         if(list.Items.Count>0)list.SelectedIndex=index;
         list.EndUpdate();
-        if(!busy)count.Text=list.Items.Count+" of "+games.Count+" entries     /     "+games.Count(g=>Package.Managed(g))+" installed     /     "+games.Count(g=>g.Ready)+" can install     /     "+games.Count(g=>g.Deferred)+" cached     /     Drives  "+String.Join("  ",drives);
+        if(!busy)count.Text=list.Items.Count+" of "+games.Count+" entries     /     "+games.Count(g=>Package.Managed(g)||g.HasEncore)+" installed     /     "+games.Count(g=>g.Ready)+" can install     /     "+games.Count(g=>g.Deferred)+" cached     /     Drives  "+String.Join("  ",drives);
         RefreshDetails();
     }
 
 
     void RefreshDetails(bool reset=true){
         var g=Selected;bool installed=Package.Managed(g),canEdit=installed&&g.CanChange;
+        bool dynamicEligible=g!=null&&g.Ready&&Encore.Candidate(g);
         rendering=true;
-        if(reset)factor.SelectedIndex=canEdit?g.Current-2:0;
+        if(reset){
+            factor.Items.Clear();
+            if(installed)factor.Items.Add("Off");
+            factor.Items.AddRange(new object[]{"2x","3x","4x"});
+            if(installed)factor.Items.Add("Game");
+            if(dynamicEligible)factor.Items.Add("Dynamic");
+            factor.SelectedIndex=canEdit?g.Current-1:installed?1:dynamicEligible?3:0;
+        }
+        lsfg.Enabled=!busy&&g!=null&&!g.Deferred&&g.Root!=null&&g.Current>=0&&g.AppId!="993090";
+        benchmark.BackColor=Mint;benchmark.ForeColor=Ink;
+        benchmark.Enabled=!busy&&installed&&(canEdit||g.Current<0);
+        benchmark.Text=installed&&g.Current<0?"Restore trial":"Benchmark";
         rendering=false;
         title.Text=g==null?(busy?"Scanning…":"No matching games"):g.Name;
         details.Text=g==null?"":g.Info.Mode+"    /    "+g.Features+"    /    "+(g.AppId==null?"Local folder":"Steam "+g.AppId);
         reason.Text=g==null?"Clear your search or review the Drives selection.":g.Reason;
         activity.Text=g==null?"":installed?g.Activity:g.Ready?(File.Exists(zip)?"Package: "+Path.GetFileName(zip)+" • verified on install":"Choose "+Package.ZipName):"";
         location.Text=g==null?"":g.Exe??g.Root??g.Library;
-        setting.Text=installed?(g.Current>0?"Configured "+g.Current+"x    •    Restart after changes":"Installation needs attention"):"Frame Generation   /   experimental";
+        setting.Text=installed?(g.Current>0?"Configured "+TrialResult.Name(g.Current)+"    •    Restart after changes":"Installation needs attention"):"Frame Generation   /   experimental";
+        if(canEdit&&factor.SelectedIndex==4)activity.Text="Game lets the game choose the multiplier. Use Dynamic only if the game offers it. There is no forced FPS target.";
+        if(canEdit&&g.Current==1&&factor.SelectedIndex==0)activity.Text="Mod generation is off. The loader remains installed. Disable in-game generation before using LSFG.";
         factor.Enabled=!busy&&(canEdit||g!=null&&g.Ready);
-        int next=factor.SelectedIndex+2;
-        primary.Text=installed?(!canEdit?"Settings locked":next==g.Current?"Already set to "+next+"x":"Apply "+next+"x"):"Install "+next+"x mod";
+        int next=factor.SelectedIndex+(installed?1:2);
+        primary.Text=installed?(!canEdit?"Settings locked":next==g.Current?"Already set to "+TrialResult.Name(next):"Apply "+TrialResult.Name(next)):"Install "+next+"x mod";
         primary.Enabled=factor.Enabled&&(canEdit?next!=g.Current:File.Exists(zip));
-        undo.Enabled=!busy&&canEdit&&g.Previous>=2&&g.Previous!=g.Current;
-        undo.Text=undo.Enabled?"Undo to "+g.Previous+"x":"Undo";
+        undo.Enabled=!busy&&canEdit&&g.Previous>=1&&g.Previous!=g.Current;
+        undo.Text=undo.Enabled?"Undo to "+TrialResult.Name(g.Previous):"Undo";
         open.Enabled=!busy&&g!=null&&!g.Deferred&&g.Root!=null&&Directory.Exists(g.Root);
-        remove.Enabled=!busy&&installed;
-        choose.Enabled=!busy&&!installed;
+        remove.Enabled=!busy&&installed&&g.Current>=0;
+        choose.Enabled=!busy&&(!installed||canEdit&&Encore.Candidate(g));
+        choose.Text=installed?"Use Encore":"SM86 ZIP";
+        factor.Visible=choose.Visible=g==null||!g.HasEncore;
+        primary.Left=596;primary.Width=216;
+        if(g!=null&&g.Ready&&!dynamicEligible)activity.Text="This version lacks a known Encore Dynamic route. Try LSFG Adaptive first. The SM86 installer below is an optional fixed-mode alternative.";
+        if(dynamicEligible&&factor.SelectedIndex==3){
+            primary.Text="Install Encore";primary.Enabled=!busy;
+            activity.Text="Encore Dynamic follows the game monitor. Compatibility depends on the installed DLSS-G and Streamline builds.";
+        }
+        if(g!=null&&g.HasEncore){
+            setting.Text="RTX Encore   /   Enable DLSS Frame Generation in game";
+            activity.Text=g.Activity;
+            primary.Left=490;primary.Width=322;primary.Text="Benchmark   /   Encore results";primary.Enabled=!busy;
+            undo.Text="Restore SM86";undo.Enabled=!busy&&g.CanRestore;
+            remove.Enabled=!busy;
+            benchmark.Text="Encore guide";benchmark.Enabled=!busy;benchmark.BackColor=PanelColor;benchmark.ForeColor=Color.White;
+        }
+    }
+    void OpenLossless(object sender,EventArgs e){
+        var g=Selected;if(busy||g==null)return;
+        try{using(var dialog=new Fallback(g))dialog.ShowDialog(this);}
+        catch(Exception ex){MessageBox.Show(this,ex.Message,"LSFG Adaptive");}
+        finally{g.Inspect();Filter();}
+    }
+    void RunBenchmark(object sender,EventArgs e){
+        var g=Selected;if(busy||g==null)return;
+        if(g.HasEncore){
+            try{Process.Start("https://github.com/SilyNoMeta/rtx-encore/blob/v2.7.0/docs/FRAME-GENERATION.md");}
+            catch(Exception ex){MessageBox.Show(this,ex.Message);}
+            return;
+        }
+        if(!Package.Managed(g))return;
+        try{using(var dialog=new Benchmark(g,Home))dialog.ShowDialog(this);}
+        catch(Exception ex){MessageBox.Show(this,ex.Message,"Benchmark");}
+        finally{g.Inspect();Filter();}
     }
     void OpenFolder(object sender,EventArgs e){
         var g=Selected;
@@ -251,7 +322,7 @@ class Deck : Form {
         using(var d=new OpenFileDialog{Filter="Mod archive (*.zip)|*.zip",Title="Select "+Package.ZipName})
             if(d.ShowDialog()==DialogResult.OK){
                 try{
-                    if(AutoInstall.Read(Home)!=null)AutoInstall.Save(Home,d.FileName);
+                    if(AutoInstall.Read(Home)!=null&&!AutoInstall.Dynamic(Home))AutoInstall.Save(Home,d.FileName);
                     zip=d.FileName;RefreshDetails(false);
                 }catch(Exception ex){MessageBox.Show(this,ex.Message,"ZIP unchanged");}
             }
@@ -271,19 +342,22 @@ class Deck : Form {
     }
     void Apply(object sender,EventArgs e){
         var g=Selected;if(busy||g==null)return;
+        if(g.HasEncore){using(var report=new EncoreReport(g))report.ShowDialog(this);return;}
         if(Package.Managed(g)){Change(false);return;}
+        if(factor.SelectedIndex==3){SwitchEncore();return;}
         int next=factor.SelectedIndex+2;
         if(!g.Ready||!Confirm(g,"Install "+next+"x for offline single-player use?\n\n"+zip+"\n\nThe mod runs third-party code. It can cause crashes or input lag. Use only where allowed, with no anti-cheat. A hash match checks identity only. Adds version.dll, dlssg_sm86.ini and dlssg_sm86."))return;
         Execute(g,delegate{Package.Install(g,zip,next);AutoInstall.Hold(Home,g,false);return "Installed. Start normally in DX12, enable Frame Generation in game, then rescan after playing.";});
     }
     void Change(bool revert){
         var g=Selected;if(busy||g==null||!g.CanChange)return;
-        int next=revert?g.Previous:factor.SelectedIndex+2;
-        if(!Confirm(g,"Change the configured multiplier from "+g.Current+"x to "+next+"x? Close the game first. The previous setting is kept for one-step undo."))return;
+        int next=revert?g.Previous:factor.SelectedIndex+1;
+        if(!Confirm(g,"Change the configured multiplier from "+TrialResult.Name(g.Current)+" to "+TrialResult.Name(next)+"? Close the game first. The previous setting is kept for one-step undo."))return;
         Execute(g,delegate{Package.Change(g,g.Current,next,revert);return null;});
     }
     void Remove(object sender,EventArgs e){
         var g=Selected;
+        if(g!=null&&g.HasEncore){RemoveEncore(false);return;}
         if(busy||!Package.Managed(g)||!Confirm(g,"Remove the mod? Its files, configuration and logs will move to a dated backup beside the game."))return;
         Execute(g,delegate{AutoInstall.Hold(Home,g,true);return "Automatic installation paused for this title. Backup saved in\n"+Package.Remove(g);});
     }
@@ -296,21 +370,25 @@ class Deck : Form {
 
 // Local opt-in. Never use a cached, mixed-mode, unreviewed, or already installed title.
 static class AutoInstall {
+    const string DynamicConsent="FrameDeck / RTX Encore 2.7.0 / automatic Dynamic";
+    public static bool Dynamic(string home){
+        try{return File.ReadLines(Path.Combine(home,"auto.txt")).FirstOrDefault()==DynamicConsent;}catch{return false;}
+    }
     const string Consent="FrameDeck / SM86 0.4.2 / automatic 2x";
     public static string Read(string home){
         try{
             var lines=File.ReadAllLines(Path.Combine(home,"auto.txt"));
-            if(lines.Length==2&&lines[0]==Consent&&System.Text.RegularExpressions.Regex.IsMatch(lines[1],@"^[A-Za-z]:\\"))return lines[1];
+            if(lines.Length==2&&(lines[0]==Consent||lines[0]==DynamicConsent)&&System.Text.RegularExpressions.Regex.IsMatch(lines[1],@"^[A-Za-z]:\\"))return lines[1];
         }catch(IOException){}catch(UnauthorizedAccessException){}
         return null;
     }
-    public static void Save(string home,string zip){
+    public static void Save(string home,string zip,bool dynamicMode=false){
         string file=Path.Combine(home,"auto.txt");
         if(zip==null){File.Delete(file);return;}
         if(!System.Text.RegularExpressions.Regex.IsMatch(zip,@"^[A-Za-z]:\\")||!File.Exists(zip))throw new IOException("Choose a local copy of "+Package.ZipName+" before enabling automatic installs.");
-        Package.CheckArchive(zip);
+        if(dynamicMode)Encore.CheckZip(zip);else Package.CheckArchive(zip);
         Directory.CreateDirectory(home);
-        File.WriteAllLines(file,new[]{Consent,zip});
+        File.WriteAllLines(file,new[]{dynamicMode?DynamicConsent:Consent,zip});
     }
     static string HoldPath(string home,Game g){
         if(String.IsNullOrEmpty(g.AppId)||!System.Text.RegularExpressions.Regex.IsMatch(g.AppId,@"^\d+$"))throw new IOException("Unknown Steam ID.");
@@ -325,18 +403,23 @@ static class AutoInstall {
     public static int Run(string home,List<Game> games,List<string> warnings){
         string zip=Read(home);
         if(zip==null)return 0;
+        bool dynamicMode=Dynamic(home);
         int done=0;
         foreach(var g in games){
             if(!g.Ready||g.Deferred||Package.Managed(g)||!g.Info.Eligible||g.Blocked||g.Incomplete||!g.FoundFG)continue;
             try{
                 if(File.Exists(HoldPath(home,g))){g.Reason="Auto-install paused after manual removal. Use Install to add this title again.";continue;}
                 if(!File.Exists(zip)){warnings.Add("Auto paused. Choose the trusted ZIP again.");break;}
-                Package.Install(g,zip,2);
+                if(Lossless.Active(g)){g.Reason="Auto-install paused for Lossless Scaling Auto Scale.";continue;}
+                if(dynamicMode){
+                    if(!Encore.Candidate(g)){g.Reason="No compatible Dynamic version detected. Try LSFG Adaptive.";continue;}
+                    Encore.Install(g,zip);
+                }else Package.Install(g,zip,2);
                 done++;
             }catch(Exception ex){warnings.Add(g.Name+" • "+ex.Message);}
             g.Inspect();
         }
-        if(done>0)warnings.Insert(0,"Auto-installed 2x for "+done+" game(s). See Installed.");
+        if(done>0)warnings.Insert(0,"Auto-installed "+(dynamicMode?"Dynamic":"2x")+" for "+done+" game(s). See Installed.");
         return done;
     }
 }
