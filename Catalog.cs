@@ -95,7 +95,7 @@ class SteamInfo {
                         for(int i=0;i<count;i++){
                             fs.Position=44+i*80;
                             uint id=r.ReadUInt32(),offset=r.ReadUInt32();int len=r.ReadInt32();
-                            if(ids.Contains(id.ToString()))try{Record(r,keys,data+offset+20,len-20,id,result);}catch(Exception){}
+                            if(ids.Contains(id.ToString()))try{Record(r,keys,data+offset+20,len-20,id,result);}catch(Exception ex){if(Game.DiskFault(ex))throw;}
                         }
                     }else if(magic==0x07564429){
                         long table=r.ReadInt64();fs.Position=table;
@@ -103,12 +103,12 @@ class SteamInfo {
                         for(long at=16;at+8<table;){
                             fs.Position=at;uint id=r.ReadUInt32();int size=r.ReadInt32();
                             if(id==0||size<=60||at+8+size>table)break;
-                            if(ids.Contains(id.ToString()))try{Record(r,keys,at+68,size-60,id,result);}catch(Exception){}
+                            if(ids.Contains(id.ToString()))try{Record(r,keys,at+68,size-60,id,result);}catch(Exception ex){if(Game.DiskFault(ex))throw;}
                             at+=size+8;
                         }
                     }
                 }
-            }catch(Exception){} // Missing, locked or unsupported cache stays unknown.
+            }catch(Exception ex){if(Game.DiskFault(ex))throw;} // Missing, locked or unsupported cache stays unknown.
         }
         return result;
     }
@@ -140,7 +140,7 @@ static class Catalog {
                 var folder=Path.Combine(d.FullName,"steamapps","common");
                 if(Directory.Exists(folder))active.Add(folder);
             }
-        }catch(Exception){warnings.Add(root+" partially accessible");}
+        }catch(Exception ex){if(Game.DiskFault(ex))throw;warnings.Add(root+" partially accessible");}
     }
     public static List<Game> Read(string steamCommon,string chosen){
         return Scan(steamCommon,new List<string>{Path.GetPathRoot(steamCommon)},chosen==null?new List<string>():new List<string>{chosen},new List<string>(),false);
@@ -165,7 +165,7 @@ static class Catalog {
                     }else if(library!=null&&Regex.IsMatch(key,@"^\d+$")&&key!="228980")
                         byId[key]=new Game{AppId=key,Library=library,Name="Steam #"+key,Deferred=true};
                 }
-            }catch(Exception){warnings.Add("Steam index incomplete");}
+            }catch(Exception ex){if(Game.DiskFault(ex))throw;warnings.Add("Steam index incomplete");}
         }
         if(discover)foreach(string drive in drives)Discover(drive,active,warnings);
         foreach(string selected in extra){
@@ -176,7 +176,7 @@ static class Catalog {
                 if(Path.GetFileName(chosen).Equals("steamapps",StringComparison.OrdinalIgnoreCase))chosen=Path.Combine(chosen,"common");
                 else if(Directory.Exists(Path.Combine(chosen,"steamapps","common")))chosen=Path.Combine(chosen,"steamapps","common");
                 active.Add(chosen);
-            }catch(Exception){warnings.Add("Custom library unavailable");}
+            }catch(Exception ex){if(Game.DiskFault(ex))throw;warnings.Add("Custom library unavailable");}
         }
         foreach(var common in active){
             try{
@@ -199,7 +199,7 @@ static class Catalog {
                         string root=Path.Combine(common,dir);
                         var g=new Game{Name=fields["name"],AppId=id,Root=root,Library=common};
                         byId[id]=g;byRoot[root]=g;
-                    }catch(Exception){}
+                    }catch(Exception ex){if(Game.DiskFault(ex))throw;}
                 }
             }
             foreach(Game candidate in Game.Find(common)){
@@ -214,23 +214,23 @@ static class Catalog {
                         Game.CheckPath(root);
                         if(Directory.GetFiles(root,"*.exe").Length==0&&!Directory.Exists(Path.Combine(root,"Engine"))&&!Directory.Exists(Path.Combine(root,"Content"))&&!Directory.Exists(Path.Combine(root,"bin")))continue;
                         byRoot[root]=new Game{Name=Path.GetFileName(root),Root=root,Library=common};
-                    }catch(Exception){}
+                    }catch(Exception ex){if(Game.DiskFault(ex))throw;}
                 }
             }
-            }catch(Exception){warnings.Add(common+" unavailable");}
+            }catch(Exception ex){if(Game.DiskFault(ex))throw;warnings.Add(common+" unavailable");}
         }
         var infos=new Dictionary<string,SteamInfo>();
-        if(allowCache)try{infos=SteamInfo.Load(steam,new HashSet<string>(byId.Keys));}catch(Exception){warnings.Add("Steam metadata unavailable");}
+        if(allowCache)try{infos=SteamInfo.Load(steam,new HashSet<string>(byId.Keys));}catch(Exception ex){if(Game.DiskFault(ex))throw;warnings.Add("Steam metadata unavailable");}
         var list=byRoot.Values.Concat(byId.Values).Distinct().ToList();
         Lossless ls=null;
-        try{if(File.Exists(Lossless.FileName))ls=new Lossless(Lossless.FileName);}catch{warnings.Add("Could not read LSFG profiles.");}
+        try{if(File.Exists(Lossless.FileName))ls=new Lossless(Lossless.FileName);}catch(Exception ex){if(Game.DiskFault(ex))throw;warnings.Add("Could not read LSFG profiles.");}
         foreach(Game g in list){
             SteamInfo i;
             if(g.AppId!=null&&infos.TryGetValue(g.AppId,out i)){
                 g.Info=i;
                 if(g.Deferred&&i.Name.Length>0)g.Name=i.Name;
             }
-            g.Inspect();g.ReadProfile(ls);
+            g.Inspect(true);g.ReadProfile(ls);
         }
         if(ls!=null&&allowCache&&drives.Contains(Path.GetPathRoot(steam),StringComparer.OrdinalIgnoreCase))ls.AddListings(list);
         return list.OrderBy(g=>g.Rank).ThenBy(g=>g.Name).ToList();

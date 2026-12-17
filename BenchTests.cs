@@ -20,6 +20,8 @@ class BenchTests {
         Check(reader.Result!=null&&reader.Result.Size=="2560x1440"&&reader.Result.Util==95,"log parsing");
     }
     public static void Main(string[] args){
+        Check(Game.DiskFault(new IOException("crc",unchecked((int)0x80070017)))&&
+            Game.DiskFault(new IOException("io",unchecked((int)0x8007045d)))&&!Game.DiskFault(new FileNotFoundException()),"disk fault stop");
         Check(Encore.Supported("2272250","2.14.16","310.9.16")&&Encore.Supported("3768760","2.12.128","310.7.128"),"reviewed pairs");
         Check(!Encore.Supported("2272250","2.12.128","310.7.128")&&!Encore.Supported("2272250","2.14.16","310.99.0")&&
             !Encore.Supported("2272250","1.3.3","310.9.16"),"unknown pairs");

@@ -32,6 +32,16 @@ class Game {
       {"Spider-Man2.exe","2651280"},{"ff7rebirth_.exe","2909400"},{"SandFall-Win64-Shipping.exe","1903340"},
       {"FMF2-Win64-Shipping.exe","2272250"},{"007FirstLight.exe","3768760"}
     };
+    public static bool DiskFault(Exception ex){
+        for(;ex!=null;ex=ex.InnerException){
+            if(!(ex is IOException))continue;
+            switch(ex.HResult&65535){
+                case 21:case 23:case 25:case 27:case 29:case 30:case 31:
+                case 1117:case 1167:case 1392:case 1393:return true;
+            }
+        }
+        return false;
+    }
     void Probe(){
         Shipping.Clear();OtherGenerator=false;
         FoundFG=FoundSR=Incomplete=Blocked=false;
@@ -56,10 +66,10 @@ class Game {
                     if((flags&FileAttributes.ReparsePoint)!=0){Incomplete=true;continue;}
                     todo.Enqueue(file);
                 }
-            }catch(Exception){Incomplete=true;}
+            }catch(Exception ex){if(DiskFault(ex))throw;Incomplete=true;}
         }
     }
-    public void Inspect(){
+    public void Inspect(bool stopOnDiskFault=false){
         Ready=CanChange=CanRestore=HasEncore=false;Current=Previous=0;Activity="";
         if(Deferred){Features="Cached listing";Reason="This library is on "+Library.Substring(0,2)+". Only Steam metadata is available. Check Drives or add a library folder to inspect game files.";return;}
         try{
@@ -79,14 +89,17 @@ class Game {
                 Previous=Package.UndoValue(this);
                 if(Current<0){Reason="Benchmark configuration active. Use Benchmark to restore your previous settings.";return;}
                 try{Validate(false,true);CanChange=true;}
-                catch(Exception ex){Reason="Settings locked. "+ex.Message;return;}
+                catch(Exception ex){if(DiskFault(ex))throw;Reason="Settings locked. "+ex.Message;return;}
                 Reason=AppId=="3768760"?"Offline campaign only after initial online setup. Avoid online modes.":"Files verified. Close the game before changing settings.";
-                try{Activity=Package.LogStatus(this);}catch{Activity="Log unavailable.";}
+                try{Activity=Package.LogStatus(this);}catch(Exception ex){if(DiskFault(ex))throw;Activity="Log unavailable.";}
                 return;
             }
             Validate(false);Ready=true;
             Reason=AppId=="3768760"?"Offline campaign only after initial online setup. Avoid online features. Start with 2x.":"Single-player with offline metadata and native FG files. Check the Dynamic compatibility result below.";
-        }catch(Exception ex){Reason=ex.Message;}
+        }catch(Exception ex){
+            if(DiskFault(ex)){if(stopOnDiskFault)throw;Incomplete=true;Ready=CanChange=false;}
+            Reason=ex.Message;
+        }
     }
     public void RequireOffline(){
         Probe();

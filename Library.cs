@@ -205,7 +205,7 @@ class Deck : Form {
             if(IsDisposed)return;
             busy=false;automatic.Enabled=scan.Enabled=add.Enabled=volumes.Enabled=true;
             games=e.Error==null?(List<Game>)e.Result:new List<Game>();
-            notice.Text=e.Error!=null?e.Error.Message:warnings.Count>0?String.Join(" · ",warnings.Take(2)):"Offline single-player only. Never use with anti-cheat. Mode estimates cannot guarantee compatibility.";
+            notice.Text=e.Error!=null?(Game.DiskFault(e.Error)?"Disk error. Scan stopped. Exclude the affected drive before retrying. ":"")+e.Error.Message:warnings.Count>0?String.Join(" · ",warnings.Take(2)):"Offline single-player only. Never use with anti-cheat. Mode estimates cannot guarantee compatibility.";
             Filter();
         };
         worker.RunWorkerAsync();

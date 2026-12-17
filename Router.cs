@@ -95,7 +95,7 @@ static class Router {
             }
             throw;
         }
-        g.Inspect();g.ReadProfile(Read());
+        g.Inspect(true);g.ReadProfile(Read());
         g.Decision=upgrade?"Encore Dynamic with upgraded NVIDIA files. Use Restore originals to undo.":"Encore Dynamic installed.";
     }
     public static void Restore(Game g,string home,bool fallback){
@@ -123,7 +123,7 @@ static class Router {
             try{
                 var choice=Choose(home,g,ls);
                 if(choice==Route.Encore||choice==Route.Adaptive||choice==Route.Upgrade)plans.Add(Tuple.Create(g,choice));
-            }catch(Exception ex){g.Decision=ex.Message;warnings.Add(g.Name+" • "+ex.Message);}
+            }catch(Exception ex){if(Game.DiskFault(ex))throw;g.Decision=ex.Message;warnings.Add(g.Name+" • "+ex.Message);}
         }
         if(plans.Count==0)return 0;
         int count=0;
@@ -148,9 +148,9 @@ static class Router {
                     }else ToEncore(g,zip,p.Item2==Route.Upgrade);
                     count++;
                 }catch(Exception ex){
-                    g.Inspect();g.ReadProfile(Read());g.Decision=ex.Message;
+                    if(Game.DiskFault(ex))throw;
+                    g.Inspect(true);g.ReadProfile(Read());g.Decision=ex.Message;
                     warnings.Add(g.Name+" • "+ex.Message);
-                    if(ex is IOException&&((ex.HResult&65535)==23||(ex.HResult&65535)==1117||(ex.HResult&65535)==1392))break;
                 }
             }
         }
