@@ -12,6 +12,15 @@ Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
 
+## Version 37 · Review shared games
+
+Press **Ctrl+K** and search for **Shared games**, or open **Settings → Libraries & tools → Shared games**. Search by game, executable or folder. **Show only items to check** puts missing paths, ambiguous installs and paused automatic setup in one list. Use **Game setup** for a recognized title. An exact match confirms the saved filter. Check the Lossless Scaling overlay in gameplay to verify output.
+
+- FrameDeck compares filters with the current library scan. It leaves paths outside the scan intact, including excluded drives. Use **Open Lossless Scaling** to review those paths.
+- To undo a per-game target override, choose **Shared** with the group's FPS target and save. Settings such as the FPS counter and scaling type are preserved. The game rejoins automatically when all options match.
+- Custom wildcard filters and disabled rules stay under your control. FrameDeck defers restarting Lossless Scaling if a filter could match a running program or a window title it cannot verify. Exit the helper from its tray when finished to allow edits.
+- A saved rule can still work while automatic setup is paused. Open Lossless Scaling directly to keep that choice. **Resume auto** allows FrameDeck to select a generator again.
+
 ## Version 36 · One shared games profile
 
 **Auto LSFG for all games** combines matching FrameDeck profiles under **FrameDeck - Games**. It keeps Default unchanged. Lossless Scaling uses [multiple filters in a single profile](https://steamcommunity.com/app/993090/discussions/0/598522105087160797/) to recognize the individual game executables. An unrestricted wildcard would also [match desktop windows](https://steamcommunity.com/app/993090/discussions/0/3825298731246614350/).

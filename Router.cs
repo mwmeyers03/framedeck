@@ -76,6 +76,8 @@ static class Router {
             try{
                 if(apps.Length==0)return;
                 if(apps.Length!=1)throw new IOException("Close duplicate Lossless Scaling sessions.");
+                if(Lossless.ActiveProfileRunning())
+                    throw new IOException("An Auto Scale filter may be active. Exit Lossless Scaling from the tray when finished, then try again.");
                 var ls=apps[0];string path=ls.MainModule.FileName;
                 if(!path.EndsWith(@"\Lossless Scaling\LosslessScaling.exe",StringComparison.OrdinalIgnoreCase)||
                     ls.SessionId!=Process.GetCurrentProcess().SessionId||!ls.CloseMainWindow()||!ls.WaitForExit(7000))

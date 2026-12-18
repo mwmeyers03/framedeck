@@ -151,15 +151,34 @@ partial class Lossless {
         bool adaptive=Value(p,"FrameGeneration")=="LSFG3"&&Value(p,"LSFG3Mode1")=="ADAPTIVE";
         return (p==defaults?"Default profile":Shared(p)?"Shared games profile":"Game profile")+"   ·   "+(adaptive?"LSFG 3 Adaptive   ·   "+Value(p,"LSFG3Target")+" FPS":"Check mode in Lossless Scaling")+"   ·   Auto Scale "+(Auto(p)?"on":"off");
     }
+    // A filter can name a window or a process. A basename match is enough
+    // to defer a restart. Never inspect another process to resolve its path.
+    internal bool MayBeRunning(System.Collections.Generic.IEnumerable<string> processes){
+        if(Auto(defaults))return true;
+        var names=new System.Collections.Generic.HashSet<string>(processes.Select(n=>n+".exe"),StringComparer.OrdinalIgnoreCase);
+        foreach(var p in profiles.Elements("Profile").Skip(1).Where(Auto)){
+            bool any=false;
+            foreach(string item in Value(p,"Path").Split(';')){
+                string filter=item.Trim().Trim('"').Replace('/','\\');
+                if(filter.Length==0)continue;
+                any=true;
+                string pattern=filter.Substring(filter.LastIndexOf('\\')+1);
+                if(pattern.Length>512||pattern.Length==0)return true;
+                if(pattern.IndexOfAny(new[]{'*','?'})>=0){
+                    if(names.Any(name=>Glob(pattern,name)))return true;
+                    // Window title filters cannot be excluded by process name.
+                    if(!pattern.EndsWith(".exe",StringComparison.OrdinalIgnoreCase))return true;
+                }else if(!pattern.EndsWith(".exe",StringComparison.OrdinalIgnoreCase)||names.Contains(pattern))return true;
+            }
+            if(!any)return true;
+        }
+        return false;
+    }
     internal static bool ActiveProfileRunning(){
         if(!File.Exists(FileName)||!Running("LosslessScaling"))return false;
         var ls=new Lossless(FileName);
-        if(Auto(ls.defaults))return true;
-        var names=ls.profiles.Elements("Profile").Skip(1).Where(Auto)
-            .SelectMany(p=>Value(p,"Path").Split(';')).Select(s=>s.Trim(' ','*','"')).Where(s=>s.Length>0)
-            .Select(s=>Path.GetFileNameWithoutExtension(s)).ToArray();
         var all=Process.GetProcesses();
-        try{return all.Any(p=>names.Contains(p.ProcessName,StringComparer.OrdinalIgnoreCase));}
+        try{return ls.MayBeRunning(all.Select(p=>p.ProcessName));}
         finally{foreach(var p in all)p.Dispose();}
     }
     public static bool Running(string process){
@@ -268,7 +287,7 @@ class Fallback:FlowDialog {
     readonly Game game;
     readonly C.TextBox target;
     readonly C.TextBlock status,guide,action,renderer;
-    readonly C.Button save,remove,choose;
+    readonly C.Button save,remove,choose,sharedTarget;
     readonly C.CheckBox permission;
     string selected,shownPath;
     int? shownTarget;
@@ -287,6 +306,9 @@ class Fallback:FlowDialog {
             int fps=rate;
             ActionButton(picks,rate==display.Target&&display.Known?"Display  ·  "+rate:rate.ToString(),()=>{if(target.IsEnabled)target.Text=fps.ToString();});
         }
+        sharedTarget=ActionButton(picks,"Shared target",delegate{
+            if(target.IsEnabled&&sharedTarget.Tag is int)target.Text=sharedTarget.Tag.ToString();
+        });
         var app=Card("Game executable");
         renderer=Add(app,TextLine("",13,Muted));Space(app,6);
         choose=ActionButton(app,"Choose game EXE",Pick);
@@ -319,6 +341,7 @@ class Fallback:FlowDialog {
     }
     void Reload(){
         save.IsEnabled=remove.IsEnabled=target.IsEnabled=choose.IsEnabled=false;
+        sharedTarget.Visibility=System.Windows.Visibility.Collapsed;
         remove.Visibility=permission.Visibility=System.Windows.Visibility.Collapsed;
         selected=null;
         try{
@@ -326,7 +349,8 @@ class Fallback:FlowDialog {
             status.Text=ls.Status(game);
             string owned=shownPath=ls.OwnedPath(game);
             shownTarget=ls.OwnedTarget(game);
-            target.Text=(shownTarget??DisplayTarget.Primary(false).Target).ToString();
+            int sharedRate=ls.SharedTarget(0);
+            target.Text=(shownTarget??ls.SharedTarget(DisplayTarget.Primary(false).Target)).ToString();
             manual=!game.Info.Eligible||game.Blocked||game.BrowseOnly||game.UnresolvedLoader||game.HasInputProxy;
             selected=owned??game.SuggestedRenderer()??(manual?null:game.Exe);
             renderer.Text=selected??"Select the game window’s executable, not the launcher.";
@@ -340,6 +364,12 @@ class Fallback:FlowDialog {
             bool allowed=manual?game.CanSelectExternal&&game.GenerationClear()&&!RuntimeSet.Active(game):
                 !game.Incomplete&&!game.Deferred&&!game.Ambiguous&&(!Package.Managed(game)||game.CanChange);
             if(!allowed){Feedback("Check the installation and turn off other frame generators before setting up a profile.",Gold);return;}
+            if(sharedRate!=0&&sharedRate!=shownTarget){
+                sharedTarget.Tag=sharedRate;
+                sharedTarget.Content="Shared  ·  "+sharedRate;
+                sharedTarget.ToolTip="Use the shared FPS target. Matching settings will rejoin the group when saved.";
+                sharedTarget.Visibility=System.Windows.Visibility.Visible;
+            }
             target.IsEnabled=true;choose.IsEnabled=owned==null;
             choose.Visibility=owned==null?System.Windows.Visibility.Visible:System.Windows.Visibility.Collapsed;
             if(manual){

@@ -834,6 +834,7 @@ partial class Deck {
         Put(link,Txt(primaryOnly?"Startup reads selected libraries. Use Filters → Non-Steam games to see detected launcher installs.":"Selected drives   "+String.Join("   ",drives),13,Muted));Gap(link,14);
         var row=Put(link,new WrapPanel());
         Put(row,Btn("Manage libraries",null,ChooseDrives)).IsEnabled=!busy;
+        Put(row,Btn("Shared games",null,ReviewShared,false,false,"Review the shared LSFG profile and find unmatched filters")).IsEnabled=!busy&&!diskStopped;
         Put(row,Btn("Add or remove app",null,PickDesktop,false,false,"Choose an EXE for external LSFG Adaptive")).IsEnabled=!busy;
         Put(row,Btn("NVIDIA App","\uE8A7",()=>OpenNvidia(null,null)));
         Put(row,Btn("Encore guide","\uE8A7",()=>System.Diagnostics.Process.Start("https://github.com/SilyNoMeta/rtx-encore/blob/v2.7.0/docs/SETTINGS.md")));

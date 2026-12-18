@@ -450,6 +450,7 @@ partial class Deck {
         if(games.Any(g=>g.Recomp||g.RecompListing))
             items.Add(Tuple.Create(new SearchKey("RecompLauncher   ·   Games and session reports"),(Action)ShowRecomp));
         items.Add(Tuple.Create(new SearchKey("Check LSFG   ·   Review startup issues"),(Action)ShowScaling));
+        if(!diskStopped)items.Add(Tuple.Create(new SearchKey("Shared games   ·   Check LSFG filters and paths"),(Action)ReviewShared));
         items.Add(Tuple.Create(new SearchKey("LSFG   ·   Add or remove desktop app EXE"),(Action)PickDesktop));
         items.Add(Tuple.Create(new SearchKey("Library   ·   All games"),(Action)(()=>{Navigate(0);ClearSearch();})));
         if(indexed!=games)Reindex();

@@ -26,6 +26,24 @@ static class SharedScalingTests {
         Check(ls.Custom(desktop)&&ls.OwnedPath(desktop)==null&&ls.Enabled(desktop),"desktop cannot own a shared game");
         Rejected(()=>ls.Edit(desktop,paths[1],0,true),"desktop removing shared game");
         Rejected(()=>ls.Edit(first,paths[1],0,true),"wrong game path");
+        first.ReadProfile(ls);second.ReadProfile(ls);
+        var review=ls.SharedEntries(new[]{first,second,desktop});
+        Check(review.Length==2&&review.All(row=>!row.Review&&row.Game!=null),"shared report uses exact scanned paths");
+        var held=ls.SharedEntries(new[]{first,second},g=>g==second);
+        Check(held[0].Game==second&&held[0].Review&&held[0].Status=="Auto setup paused"&&!held[1].Review,"manual hold stays visible");
+        var single=ls.SharedEntries(new[]{first,desktop});
+        Check(single[0].Game==null&&single[0].Review&&single[0].File==paths[1]&&single[0].Status=="Outside library","outside library retained as read-only");
+        var duplicate=ls.SharedEntries(new[]{first,second,second});
+        Check(duplicate[0].Status=="Ambiguous"&&duplicate[0].Game==null,"ambiguous ownership is read only");
+        var list=new SharedList(single);
+        Check(list.Results.Items.Count==2&&list.Selected==single[0],"unmatched first");
+        list.Query.Text="Example online";Check(list.Selected.Game==first&&list.Results.Items.Count==1,"title search");
+        list.Query.Text="Future.exe";Check(list.Selected.Game==first&&list.Results.Items.Count==2,"filter keeps selection");
+        list.Review.IsChecked=true;
+        Check(list.Results.Items.Count==1&&list.Selected.Game==null,"review filter");
+        list.Query.Text="no matching title";Check(list.Selected==null,"empty search clears selection");
+        list.Query.Text="Second Future.exe";Check(list.Selected.File==paths[1],"path terms");
+        Console.WriteLine("PASS shared games review, outside-library paths, desktop isolation and keyboard search model");
         ls.EditSelected(second,paths[1],144);
         File.WriteAllBytes(file,ls.SerializeSettings());
         var exception=Group(XDocument.Load(file));
@@ -55,6 +73,17 @@ static class SharedScalingTests {
         group.Remove();
         ls=load();
         Check(ls.Enabled(first)&&ls.Custom(first)&&ls.OwnedPath(first)==null,"wildcard alone blocks another generator");
+        foreach(string filter in new[]{"*", "Fut?re.EXE", "Other.exe;*uture.exe", @"Z:\*\F*e.exe","\"Future.exe\"","Window title"}){
+            extra.SetElementValue("Path",filter);
+            Check(load().MayBeRunning(new[]{"Future"}),"defer helper restart for "+filter);
+        }
+        extra.SetElementValue("Path","Other*.exe");
+        Check(!load().MayBeRunning(new[]{"Future"}),"unrelated running process");
+        extra.SetElementValue("Path","Fu?ure.*");
+        extra.SetElementValue("AutoScale",false);
+        Check(!load().MayBeRunning(new[]{"Future"}),"disabled rule allows restart");
+        extra.SetElementValue("AutoScale",true);
+        Console.WriteLine("PASS helper restart guard for wildcards, window titles, paths, unrelated and disabled rules");
         extra.SetElementValue("Title","FrameDeck "+first.AppId+" - "+first.Name);
         Check(load().OwnedPath(first)==null,"reserved title cannot adopt wildcard");
         extra.ReplaceWith(group);
@@ -69,10 +98,13 @@ static class SharedScalingTests {
         ls=load();
         Check(ls.StaleShared(second)&&ls.Custom(second)&&ls.OwnedPath(second)==null&&ls.InspectLink(second).Issue.Contains("missing"),"stale member stays in review");
         Check(ls.IsShared(first)&&!ls.StaleShared(first),"sibling unaffected");
+        var changed=ls.SharedEntries(new[]{first,second});
+        Check(changed.First().Status=="Check path"&&changed.First().Game==second&&changed.Last().Game==first,"stale path leads to game review");
         string longPath=@"Z:\other\"+new string('z',340)+@"\Future.exe";
         group.SetElementValue("Path",longPath+";"+paths[0]);
         ls=load();
         Check(ls.OwnedPath(first)==paths[0]&&ls.OwnedPath(second)==null,"long cached path cannot claim another edition");
+        Check(ls.SharedEntries(new[]{first,second}).First().File==longPath,"unmounted paths stay visible without filesystem checks");
         group.SetElementValue("Path",paths[0]+";"+paths[1]);
         group.SetElementValue("LSFG3Target",0);
         Check(load().SharedBlocked,"invalid shared target");
