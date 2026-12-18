@@ -3,6 +3,37 @@ using System.IO;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
 
+// The snapshot is for search and action visibility. Verify reads the actual
+// installation again before handing a launch request to the store.
+partial class Game {
+    internal bool RestoreOriginals,BrowseOnly;
+    internal bool ReviewTrial {get{return Current<0||ListedManaged&&(Current==0||!CanChange)||
+        Current>0&&!ListedManaged;}}
+    internal bool ReviewLaunch {get{return RestoreOriginals||ReviewTrial||Hardware.Current.ReviewMod(this)||
+        HasEncore&&!Deck.VerifiedEncore(this);}}
+}
+
+// A cancelled request stays cancelled even after returning to the same game.
+sealed class LaunchCheck {
+    readonly int page;
+    readonly Game selected;
+    readonly System.Diagnostics.Stopwatch timer=System.Diagnostics.Stopwatch.StartNew();
+    bool cancelled,finished;
+    internal LaunchCheck(int source,Game game){page=source;selected=game;}
+    internal bool Cancel(){
+        if(cancelled||finished)return false;
+        cancelled=true;return true;
+    }
+    internal bool Finish(int current,Game game,bool ready){
+        return Finish(current,game,ready,timer.Elapsed);
+    }
+    internal bool Finish(int current,Game game,bool ready,TimeSpan elapsed){
+        if(finished)return false;
+        finished=true;
+        return ready&&!cancelled&&elapsed>=TimeSpan.Zero&&elapsed<TimeSpan.FromSeconds(30)&&page==current&&selected==game;
+    }
+}
+
 // The store owns the launch. Never run a renderer, saved command line or arbitrary shortcut.
 static class GamePlay {
     static bool Number(string value){
@@ -14,8 +45,7 @@ static class GamePlay {
         if(g==null||g.Install==null||g.Deferred||g.Ambiguous||g.Incomplete||g.Desktop||g.RecompListing||
            String.IsNullOrEmpty(g.Root)||g.Install.Id!=g.AppId||String.IsNullOrEmpty(g.AppId)||
            !String.Equals(g.Root,g.Install.Root,StringComparison.OrdinalIgnoreCase))return null;
-        if(Hardware.Current.ReviewMod(g)||g.Current<0||g.HasEncore&&!Deck.VerifiedEncore(g)||
-           g.ListedManaged&&g.Current==0||g.Current>0&&(!g.CanChange||!g.ListedManaged))return null;
+        if(g.ReviewLaunch)return null;
         var entry=g.Launcher;
         if(entry==null){
             if(!Number(g.AppId)||g.AppId=="228980"||String.IsNullOrEmpty(g.Install.FileName)||

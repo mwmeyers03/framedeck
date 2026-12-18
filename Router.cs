@@ -31,6 +31,7 @@ static class Router {
     }
     static Route Decide(Game g,Route kind,string why){g.Decision=why;return kind;}
     public static Route Choose(string home,Game g,Lossless ls){
+        if(g.BrowseOnly)return Decide(g,Route.Keep,"Library only. No automatic changes.");
         if(g.Deferred)return Decide(g,Route.Skip,"Cached only. No game changes.");
         if(g.Ambiguous||g.Incomplete||g.Blocked||g.Info.Protected||g.Root==null)return Decide(g,Route.Skip,"Protected or incomplete. Left untouched.");
         if(g.RecompCrash)return Decide(g,Route.Keep,"RecompLauncher reported a fatal error. Automatic setup skipped.");

@@ -8,6 +8,18 @@ Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
 
+## Version 29 · Browse games by launcher
+
+1. Choose your drives in **Manage libraries**. Select **Include non-Steam games for this session** or use **Launchers → Find games** after your first scan. This searches selected drives for supported stores, local game folders and Steam shortcut targets. No launcher account or automatic graphics setup is required.
+2. In **Launchers**, choose a store under **Browse installed games**. Its count excludes cached entries. Search within that store, use the arrow keys to select a game and press **Enter** on the game list. Press **Esc** to clear the filter.
+3. **Play** sends a checked request to Steam, Epic or Ubisoft. **Open** starts an available launcher so you can pick the game there. For example, **Ctrl+K → play Astral Chain** can offer **Open RecompLauncher**. Other titles may require starting the game manually. Opening a launcher cannot confirm a successful game launch or FPS.
+
+**Library only** lasts until you exit FrameDeck. **Refresh games** updates those entries. They stay out of automatic installation, live tuning and automatic Lossless Scaling startup. Existing settings in games and external apps stay in effect. **Watch non-Steam games** is a separate opt-in for ongoing discovery and setup. When that watch is already on, choose **View games** instead. **F5** runs the normal library scan, including any existing Auto setup permissions.
+
+After an update, reopen **Launchers** to refresh Windows shortcuts. The app checks both shortcut and launcher locations on selected drives. FrameDeck ignores missing targets and skips conflicting installations. It rechecks the chosen shortcut before opening it. While a launch or graphics check is pending, **Cancel** or **Esc** prevents the action. Switching pages, changing the selected game or minimizing also cancels a pending check. Checks that take 30 seconds or more expire. A cancelled check may take time to finish reading files. Once a request has gone to a launcher, FrameDeck cannot recall it.
+
+**Settings → Needs review** also lists interrupted SM86 trials, unverified mods and incomplete runtime updates. Select the game to see the available recovery action. In filter and game menus use **↑**, **↓**, **Home** and **End** to reach options on smaller screens.
+
 ## Version 28 · Tune for the game display
 
 * **Settings → Auto DLSS → Follow game display** lets supported offline Encore games target the monitor used for play from 60 to 360 Hz. Earlier Auto DLSS permissions stay limited to 240 Hz until you opt in. New setups ask for the full range. The Longshot and emulator presets have their own limits.
@@ -97,7 +109,7 @@ Exit code 0 means the requested check or exit succeeded. Code 1 indicates a fail
 
 ## Version 18 · RecompLauncher
 
-* Turn on **Watch non-Steam games** and choose **Filters → RecompLauncher**. FrameDeck reads local format 4 installation records and the game's start program. It checks the selected drives and waits for a generated game EXE to appear. It skips setup programs and bundled compilers. Shared or unmanaged locations are listed for review without a directory scan.
+* Use **Launchers → Find games** or turn on **Watch non-Steam games**, then choose **Filters → RecompLauncher**. FrameDeck reads local format 4 installation records and the game's start program. It checks selected drives for a generated game EXE. The watch can detect new builds automatically. Use **Refresh games** for library-only entries. Shared or unmanaged locations are listed for review without a directory scan.
 * External LSFG requires an eligible executable. Known native generation settings, loader conflicts and protection markers block startup. A launcher entry alone never authorizes a mod. Keep other generators and Lossless Scaling Auto Scale off when using built-in frame generation.
 * Astral Chain 1.25.1 can use NVIDIA's signed upscaler with built-in FSR 3 generation. The optional DLSS button uses a pinned NVIDIA SDK archive, checks the runtime signature and hash and saves a local rollback copy. **Restore previous upscaler** restores the two original settings and moves the managed DLL into a backup. This Vulkan profile excludes Encore and the DLSS-G runtime because of an observed startup crash. No game data or runtime is redistributed.
 

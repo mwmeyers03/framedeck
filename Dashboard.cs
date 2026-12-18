@@ -166,6 +166,7 @@ partial class Deck {
     }
     static string Clean(string value){return Regex.Replace(value??"",@"\s+/\s+","  ·  ").Trim();}
     void DrawProfile(bool reset){
+        updatePicker=null;
         var g=Selected;
         if(profile!=g||reset)Get<ScrollViewer>("sheet").ScrollToTop();
         if(profile!=g)CancelReads();
@@ -180,6 +181,10 @@ partial class Deck {
                 Put(info,Txt("Only scanned games with a saved LSFG profile are checked.",14,Muted));
             }
             if(!busy){Gap(info,18);var action=Put(info,Btn(searched?"Clear search and filters":"Select drives",null,()=>{if(searched)ClearSearch();else ChooseDrives();},true));action.HorizontalAlignment=HorizontalAlignment.Left;}
+            if(!busy&&!searched&&!diskStopped){
+                Gap(info,12);
+                Put(info,Btn("Browse launchers","\uECAA",()=>Navigate(1))).HorizontalAlignment=HorizontalAlignment.Left;
+            }
             info.HorizontalAlignment=HorizontalAlignment.Center;Put(body,info);return;
         }
         try{
@@ -239,7 +244,7 @@ partial class Deck {
         }else if(g.RecompListing){
             // A shared folder is never a game target.
         }else if(g.Recomp&&!busy&&g.External==""){
-            if(g.ManagedSR||Hardware.Current.Dlss&&g.AstralGame&&g.RecompMode=="native"&&!g.FoundSR&&!g.FoundFG&&g.Launcher.Release=="1.25.1"&&!g.Blocked&&!g.Incomplete){
+            if(g.ManagedSR||!g.BrowseOnly&&Hardware.Current.Dlss&&g.AstralGame&&g.RecompMode=="native"&&!g.FoundSR&&!g.FoundFG&&g.Launcher.Release=="1.25.1"&&!g.Blocked&&!g.Incomplete){
                 actions.Margin=new Thickness(0,17,0,0);
                 Put(actions,Btn(g.ManagedSR?"Restore previous upscaler":"Enable DLSS Quality","\uE713",()=>SwitchSR(g),!g.ManagedSR));
             }
@@ -247,9 +252,9 @@ partial class Deck {
             actions.Margin=new Thickness(0,17,0,0);if(g.Desktop)Put(actions,Btn("Manage app profile","\uE713",PickDesktop,true));else Put(actions,Btn("Review drives","\uEDA2",ChooseDrives,true));
         }else if(!busy){
             bool mods=Package.Managed(g);
-            if(benchmark.Enabled&&mods)Put(actions,Btn(benchmark.Text,"\uE9D9",()=>RunBenchmark(null,null),true));
-            else if(!g.HasEncore&&RuntimeSet.Active(g))Put(actions,Btn("Restore originals",null,()=>RestoreRuntime(false),true));
-            else if(Hardware.Current.ReviewMod(g)&&remove.Enabled)Put(actions,Btn("Remove mod…",null,()=>Remove(null,null),true));
+            if(!g.HasEncore&&RuntimeSet.Active(g))Put(actions,Btn("Restore originals",null,()=>RestoreRuntime(false),true));
+            else if(benchmark.Enabled&&mods)Put(actions,Btn(benchmark.Text,"\uE9D9",()=>RunBenchmark(null,null),true));
+            else if(g.ReviewLaunch&&remove.Enabled)Put(actions,Btn("Remove mod…",null,()=>Remove(null,null),true));
             else if(!factor.Enabled&&primary.Enabled)Put(actions,Btn(primary.Text,"\uE713",()=>Apply(null,null),true));
             else if(lsfg.Enabled&&!factor.Enabled&&!g.HasEncore)Put(actions,Btn("LSFG options","\uE713",()=>OpenLossless(null,null)));
             if(actions.Children.Count>0)actions.Margin=new Thickness(0,18,0,0);
@@ -320,7 +325,7 @@ partial class Deck {
         updatePage();
     }
     void SwitchSR(Game g){
-        if(Selected!=g||busy||diskStopped||!g.AstralGame)return;
+        if(Selected!=g||busy||diskStopped||!g.AstralGame||g.BrowseOnly&&!g.ManagedSR)return;
         bool restore=g.ManagedSR;
         if(!Confirm(g,restore?"Close the game first. Restore the two original upscaling settings and move FrameDeck's verified NVIDIA runtime to a backup?":"Install NVIDIA's signed DLSS upscaler and request Quality? The game must be closed. FrameDeck backs up its INI and leaves built-in FSR 3 frame generation selected. The verified SDK may be downloaded."))return;
         Execute(g,delegate{
@@ -330,6 +335,12 @@ partial class Deck {
         });
     }
     void Basic(Game g){
+        if(g.BrowseOnly){
+            string picker=LaunchPadApps.Picker(g);
+            Put(below,Box(CopyBlock("Library only",GamePlay.Route(g)!=null?"Play opens "+g.Platform+". FrameDeck leaves graphics settings alone.":
+                picker!=null?"Select this title in "+picker+". Use its standard Windows shortcut if no Open button appears.":
+                g.ReviewLaunch?"Resolve the installation warning before playing.":"Open this game in its original launcher. FrameDeck leaves graphics settings alone."),16));Gap(below);
+        }
         if(g.Recomp)RecompPanel(g);
         if(!g.Deferred&&!g.Desktop&&g.External!=""&&!Hardware.Current.Legacy){
             Put(below,Box(CopyBlock(Hardware.Current.Name,Hardware.Current.Guide(g))));Gap(below);
@@ -670,7 +681,7 @@ partial class Deck {
         var setup=AutoInstall.Load(Home);
         SettingRow(controls,"Auto setup",setup.Invalid?"Saved preference unreadable or outdated. Enable Auto setup to review and replace it.":setup.Enabled&&!setup.Full?"Legacy mode is enabled. Select On to upgrade or turn it off.":gpu.Legacy&&!setup.External?"Select a compatible frame generator when scanning your libraries.":"External profiles only. Leave game files unchanged. No mod download required.",setup.Enabled,()=>ToggleAuto(null,null),true);
         SettingRow(controls,"Watch Steam installs",WatchDescription(),steamWatch!=null,ToggleWatch);
-        SettingRow(controls,"Watch non-Steam games","Watch RecompLauncher, GOG, Epic, Ubisoft, Xbox and supported game folders.",steamWatch!=null&&steamWatch.Other,ToggleStores);
+        SettingRow(controls,"Watch non-Steam games",WatchingStores?"Check RecompLauncher, GOG, Epic, Ubisoft, Xbox and supported game folders for updates.":"Requires Auto setup and Steam watch. To browse without automation, use Launchers → Find games.",WatchingStores,ToggleStores);
         SettingRow(controls,"Start Lossless Scaling with games","Ask Steam to open it once per game session for verified LSFG profiles. Requires Auto setup and Game watch.",ScalingEnabled,ToggleScaling);
         if(gpu.Legacy&&setup.AllowNeural){
         SettingRow(controls,"Neural Rendering tests","Compare on and off during gameplay, then save the better result.",Neural.Enrolled&&AutoNR.Enabled,()=>ToggleNeural(null,null));
@@ -749,36 +760,106 @@ partial class Deck {
             Notify(Longshot.Launch(window));
         });
     }
-    Dictionary<string,string> launcherApps;
-    Dictionary<string,string> LauncherApps(){
-        if(launcherApps==null)launcherApps=LaunchPadApps.Find();
-        return launcherApps;
+    Dictionary<string,string> launcherApps=new Dictionary<string,string>();
+    bool appsLoaded,readingApps;
+    int appGeneration;
+    WrapPanel appButtons;
+    void ReadApps(bool refresh){
+        if(busy||diskStopped||readingApps||appsLoaded&&!refresh)return;
+        int generation=appGeneration;
+        var scope=drives.ToArray();
+        readingApps=true;
+        var worker=new System.ComponentModel.BackgroundWorker();
+        worker.DoWork+=delegate(object sender,System.ComponentModel.DoWorkEventArgs e){e.Result=LaunchPadApps.Find(null,scope);};
+        worker.RunWorkerCompleted+=delegate(object sender,System.ComponentModel.RunWorkerCompletedEventArgs e){
+            worker.Dispose();readingApps=false;
+            if(IsDisposed||Disposing||diskStopped)return;
+            if(e.Error!=null&&Game.DiskFault(e.Error)){HaltMonitoring();return;}
+            if(generation!=appGeneration){
+                if(!busy&&Visible&&(page==1||updatePicker!=null||finder!=null))ReadApps(true);
+                return;
+            }
+            appsLoaded=true;
+            launcherApps=e.Error==null?(Dictionary<string,string>)e.Result:new Dictionary<string,string>();
+            if(e.Error!=null)Notify("Could not read local shortcuts. Reopen Launchers to retry.");
+            if(page==1&&appButtons!=null)FillApps();
+            if(updatePicker!=null)updatePicker();
+            if(updateFinder!=null)updateFinder();
+        };
+        worker.RunWorkerAsync();
     }
-    void OpenApp(KeyValuePair<string,string> item){
+    void OpenApp(KeyValuePair<string,string> item,Game game=null){
         if(DateTime.UtcNow-lastLaunch<TimeSpan.FromSeconds(2)||diskStopped||busy||checkingLaunch)return;
-        try{LaunchPadApps.Open(item);lastLaunch=DateTime.UtcNow;Notify("Opening "+item.Key+"…");}
-        catch(Exception ex){
-            launcherApps=null;
-            if(Game.DiskFault(ex))HaltMonitoring();else Notify(ex.Message);
+        if(game!=null&&(Selected!=game||page!=0||LaunchPadApps.Picker(game)!=item.Key))return;
+        var request=BeginLaunch("Checking "+item.Key+"…");
+        var scope=drives.ToArray();
+        var worker=new System.ComponentModel.BackgroundWorker();
+        worker.DoWork+=delegate(object sender,System.ComponentModel.DoWorkEventArgs e){e.Result=LaunchPadApps.Find(item.Key,scope);};
+        worker.RunWorkerCompleted+=delegate(object sender,System.ComponentModel.RunWorkerCompletedEventArgs e){
+            worker.Dispose();
+            bool allowed=FinishLaunch(request);
+            if(IsDisposed||Disposing)return;
+            if(e.Error!=null&&Game.DiskFault(e.Error)){HaltMonitoring();return;}
+            if(!allowed||game!=null&&(!games.Contains(game)||LaunchPadApps.Picker(game)!=item.Key))return;
+            try{
+                if(e.Error!=null)throw new IOException("Could not verify the shortcut. Check the launcher installation.");
+                LaunchPadApps.Open(item,(Dictionary<string,string>)e.Result);
+                lastLaunch=DateTime.UtcNow;
+                Notify(game==null?"Opening "+item.Key+"…":"Choose "+game.Name+" in "+item.Key+".");
+            }catch(Exception ex){
+                if(Game.DiskFault(ex))HaltMonitoring();
+                else{Notify(ex.Message);appsLoaded=false;ReadApps(true);}
+            }
+        };
+        worker.RunWorkerAsync();
+    }
+    void FillApps(){
+        appButtons.Children.Clear();
+        foreach(var app in launcherApps){
+            var item=app;
+            var b=Put(appButtons,Btn(item.Key,"\uE8A7",()=>OpenApp(item),false,false,item.Value));
+            b.IsEnabled=!busy&&!diskStopped;b.Margin=new Thickness(0,0,9,9);
+            AutomationProperties.SetName(b,"Open "+item.Key);
         }
+        if(appButtons.Children.Count==0)Put(appButtons,Txt(readingApps||busy?"Checking local shortcuts…":
+            "No supported shortcuts found. Check that the launcher and its Start menu or desktop shortcut are on selected drives, then reopen Launchers.",13,Muted));
     }
     void LaunchPad(){
-        if(diskStopped)return;
-        var wrap=new WrapPanel();
-        launcherApps=null;
-        foreach(var app in LauncherApps()){
-            var item=app;
-            var b=Put(wrap,Btn(item.Key,"\uE8A7",()=>OpenApp(item),false,false,item.Value));
-            b.Margin=new Thickness(0,0,9,9);
+        var panel=Stack();Put(globalBody,Box(panel,20));Gap(globalBody,16);
+        var row=Put(panel,new DockPanel());
+        bool ready=inventoryLoaded&&drives.Count!=0;
+        string label=WatchingStores?"View games":!ready?"Manage libraries":browseDrives.Length!=0?"Refresh games":"Find games";
+        var find=Btn(label,"\uE721",FindLauncherGames,true);
+        find.IsEnabled=!busy&&!diskStopped;find.Margin=new Thickness(16,0,0,0);
+        DockPanel.SetDock(find,System.Windows.Controls.Dock.Right);Put(row,find);
+        Put(row,CopyBlock("Games from other launchers",WatchingStores?"Show the non-Steam games already in Game watch.":
+            ready?"Look on "+String.Join(", ",drives)+" for Epic, GOG, Ubisoft, Xbox, RecompLauncher and other games. Adds them to this session without enabling Auto setup or Game watch.":
+            "Choose drives and select Include non-Steam games. Auto setup is optional."));
+        var stores=games.Where(g=>StoreMatch(g,g.Platform)).GroupBy(g=>g.Platform).OrderBy(x=>x.Key).ToArray();
+        if(!busy&&stores.Length!=0){
+            Divider(panel,16);Put(panel,Txt("Browse installed games",15,White,true));Gap(panel,9);
+            var wrap=Put(panel,new WrapPanel());
+            foreach(var group in stores){
+                string store=group.Key;
+                var button=Put(wrap,Btn(store+"   ·   "+group.Count(),null,()=>ShowStore(store)));
+                button.Margin=new Thickness(0,0,8,8);
+                AutomationProperties.SetName(button,"Browse "+group.Count()+" games from "+store);
+            }
+            Put(panel,Txt("Select a game with the arrow keys. Enter uses Play or Open when available. Some games still need to be opened manually.",13,Muted));
         }
-        if(wrap.Children.Count>0){Put(globalBody,wrap);Gap(globalBody,10);}
+        Divider(panel,16);Put(panel,Txt("Open an app",15,White,true));Gap(panel,10);
+        appButtons=Put(panel,new WrapPanel());
+        ReadApps(true);FillApps();
     }
     void LauncherPage(){
-        GlobalTitle("Launchers","Choose an app here or press Ctrl+K and type Open followed by its name.");
+        GlobalTitle("Launchers","Press Ctrl+K and type Play with a title or Open with a launcher name.");
+        if(diskStopped){Put(globalBody,Txt("Monitoring stopped after a disk error. Review drives before trying again.",14,Amber));return;}
         LaunchPad();
         LongshotControls();
         foreach(bool gta in new[]{true,false}){
             int i=gta?0:1;
+            launcherConfig[i]=launcherReading[i]=null;
+            if(!RendererFG.Present(gta))continue;
             var p=Stack();Put(globalBody,Box(p,24));
             var icon=Box(Glyph(gta?"\uE7FC":"\uE7F4",23,Purple),13,InkBrush("#302B46"),12);
             icon.Margin=new Thickness(0,0,14,0);
@@ -805,7 +886,7 @@ partial class Deck {
             }
             Gap(globalBody,16);
         }
-        Put(globalBody,Txt("Close the launcher and renderer before making changes. The tray checks for generated frames during play.",13,Muted));
+        if(launcherConfig.Any(t=>t!=null))Put(globalBody,Txt("Close the launcher and renderer before making changes. The tray checks for generated frames during play.",13,Muted));
         UpdateLaunchers();
     }
     void UpdateLaunchers(){
@@ -828,6 +909,7 @@ partial class Deck {
             }
         }
         for(int i=0;i<2;i++){
+            if(launcherConfig[i]==null)continue;
             string[] result=RendererFG.Report(i==0).Split('\n');
             launcherConfig[i].Text=Clean(result[0]);launcherReading[i].Text=result.Length>1?Clean(result[1]):"No report available";
         }

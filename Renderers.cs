@@ -37,6 +37,10 @@ static class RendererFG {
     static string Release {get{return Path.Combine(Local,@"AmericasLauncher\sources\vodka\target\release");}}
     static string FileFor(bool gta){return gta?Path.Combine(Local,@"larp\data\7952987A\settings.ini"):Path.Combine(Lichii,@"config\qt-config.ini");}
     internal static string Backup(bool gta){return Path.Combine(RuntimeSet.Home,gta?"before-vodka.ini":"before-lichii.ini");}
+    internal static bool Present(bool gta){
+        return File.Exists(Backup(gta))||(gta?File.Exists(FileFor(true))||Directory.Exists(Release):
+            Directory.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"lichii")));
+    }
     static string Read(string path){
         Game.CheckPath(Path.GetDirectoryName(path));
         var file=new FileInfo(path);

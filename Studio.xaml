@@ -78,6 +78,12 @@
    </StackPanel>
    <Border DockPanel.Dock="Bottom" Padding="14,10" BorderThickness="0,1,0,0" BorderBrush="#292C36"><StackPanel x:Name="libraryBottom"/></Border>
    <ListBox x:Name="gamesList" AutomationProperties.Name="Games" BorderThickness="0" Margin="11,0,3,6" Background="Transparent" ScrollViewer.HorizontalScrollBarVisibility="Disabled" VirtualizingStackPanel.VirtualizationMode="Recycling">
+    <ListBox.ItemContainerStyle>
+     <Style TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
+      <Setter Property="AutomationProperties.Name" Value="{Binding CardName}"/>
+      <Setter Property="AutomationProperties.HelpText" Value="{Binding CardStatus}"/>
+     </Style>
+    </ListBox.ItemContainerStyle>
     <ListBox.ItemTemplate><DataTemplate>
      <Grid ToolTip="{Binding CardName}">
       <Grid.ColumnDefinitions><ColumnDefinition Width="42"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
@@ -101,6 +107,7 @@
 </ScrollViewer>
 <Border Grid.Row="2" Background="#1D202A" BorderBrush="#303341" BorderThickness="0,1,0,0" x:Name="alert" Visibility="Collapsed">
  <DockPanel Margin="18,5,16,5"><Button DockPanel.Dock="Right" x:Name="dismiss" FontFamily="Segoe MDL2 Assets" Content="&#xE711;" AutomationProperties.Name="Dismiss message" Background="Transparent" Padding="7,3" MinHeight="26"/>
+  <Button x:Name="cancelCheck" DockPanel.Dock="Right" Content="Cancel" Visibility="Collapsed" AutomationProperties.Name="Cancel pending action" MinHeight="28" Padding="12,3"/>
   <TextBlock x:Name="notice" Foreground="#E4E2EF" FontSize="13" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxHeight="54" ToolTip="{Binding RelativeSource={RelativeSource Self},Path=Text}"/>
  </DockPanel>
 </Border>

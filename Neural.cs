@@ -76,7 +76,7 @@ static class Neural {
     // Identity and scan results are available in memory. Check them before
     // opening any plugin, profile or settings file.
     static bool ReviewedProfile(Game g){
-        return g!=null&&g.HasEncore&&!g.Deferred&&!g.Blocked&&!g.Incomplete&&g.Info.Eligible&&g.AppId==g.Info.Id&&
+        return g!=null&&!g.BrowseOnly&&g.HasEncore&&!g.Deferred&&!g.Blocked&&!g.Incomplete&&g.Info.Eligible&&g.AppId==g.Info.Id&&
             g.Exe!=null&&g.Dir!=null&&g.Plugin!=null&&g.FoundSR&&
             g.Identified;
     }

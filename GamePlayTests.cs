@@ -1,8 +1,95 @@
 using System;
 using System.IO;
+using System.Linq;
+using System.Collections.Generic;
+using System.Windows.Input;
+using System.Windows.Controls;
 
 static class GamePlayTests {
     static void Check(bool ok,string name){if(!ok)throw new Exception("Play: "+name);}
+    static void Shortcuts(){
+        const string app="Steam",old=@"C:\Old\steam.exe",next=@"C:\Updated\Steam.exe";
+        var pair=new KeyValuePair<string,string>(app,old);
+        var map=new Dictionary<string,string>{{app,old}};
+        Check(LaunchPadApps.InScope(old,new[]{@"c:\"})&&!LaunchPadApps.InScope(old,new[]{@"D:\"})&&
+            !LaunchPadApps.InScope(old,new string[0]),"honor excluded drives before checking shortcut files");
+        Check(LaunchPadApps.Choose(app,new[]{old,next},x=>x==next)==next,"missing old shortcut does not hide update");
+        Check(LaunchPadApps.Choose(app,new[]{old,next},x=>true)==null,"ambiguous installs");
+        Check(LaunchPadApps.Choose(app,new[]{null,old,old.ToUpperInvariant()},x=>true)==old,"case-insensitive duplicate");
+        Check(LaunchPadApps.Choose(app,new[]{old,@"\\remote\share\steam.exe"},x=>x!=old)==null,"no available local install");
+        Check(LaunchPadApps.Matches(pair,map),"unchanged shortcut");
+        map[app]=next;Check(!LaunchPadApps.Matches(pair,map),"stale launch request");
+        map.Clear();Check(!LaunchPadApps.Matches(pair,map),"removed shortcut");
+        var game=new Game{Name="Example Game"};
+        string label=LaunchPadApps.ChoiceLabel(game,"GOG Galaxy");
+        Check(label.StartsWith("Open GOG")&&Deck.SearchMatches(label,"play example")&&Deck.SearchMatches(label,"open galaxy"),"honest picker search");
+        var token=new LaunchCheck(0,game);
+        Check(token.Cancel()&&!token.Cancel()&&!token.Finish(0,game,true),"cancel persists after returning");
+        Check(!new LaunchCheck(0,game).Finish(0,new Game{Name=game.Name},true),"replacement snapshot");
+        Check(!new LaunchCheck(0,game).Finish(1,game,true)&&!new LaunchCheck(0,game).Finish(0,game,false),"navigation and hidden window");
+        Check(!new LaunchCheck(0,game).Finish(0,game,true,TimeSpan.FromSeconds(30)),"ignore delayed launch after slow verification");
+        token=new LaunchCheck(1,null);
+        Check(token.Finish(1,null,true)&&!token.Finish(1,null,true),"one dispatch per user action");
+        Console.WriteLine("PASS changed launcher shortcuts, explicit picker search, cancelled and stale checks");
+    }
+    static void HeadlessLayout(){
+        Check(Deck.MenuIndex(0,17,Key.Up)==16&&Deck.MenuIndex(16,17,Key.Down)==0,"cycle menu");
+        Check(Deck.MenuIndex(1,17,Key.End)==16&&Deck.MenuIndex(12,17,Key.Home)==0&&
+            Deck.MenuIndex(-1,0,Key.Up)==-1&&Deck.MenuIndex(0,4,Key.Enter)==-1,"menu boundaries");
+        Check(Deck.FinderHeight(340)<=120&&Deck.FinderHeight(570)==267,"compact search");
+        // Parse and lay out only the embedded grid. No Deck, window, input or shell.
+        using(var stream=typeof(Deck).Assembly.GetManifestResourceStream("Studio.xaml")){
+            var root=(Grid)System.Windows.Markup.XamlReader.Load(stream);
+            var list=(ListBox)root.FindName("gamesList");
+            Check(list.ItemContainerStyle!=null&&System.Windows.Automation.AutomationProperties.GetName(list)=="Games","accessible library");
+            var cancel=(Button)root.FindName("cancelCheck");
+            Check(System.Windows.Automation.AutomationProperties.GetName(cancel).Contains("Cancel"),"named cancel");
+            ((Border)root.FindName("alert")).Visibility=cancel.Visibility=System.Windows.Visibility.Visible;
+            foreach(int height in new[]{360,500,804}){
+                root.Measure(new System.Windows.Size(955,height));root.Arrange(new System.Windows.Rect(0,0,955,height));
+                Check(cancel.ActualWidth>0&&list.ActualHeight>0,"short layout "+height);
+            }
+        }
+        Console.WriteLine("PASS embedded WPF layout without a window, keyboard navigation and compact search");
+    }
+    static void Browse(string home){
+        Check(Deck.BrowseScope(new[]{@"C:\",@"D:\"},new[]{@"c:\",@"E:\"}).SequenceEqual(new[]{@"C:\"}),"a broader rescan cannot expand session consent");
+        string scope=Directory.CreateDirectory(Path.Combine(home,"Scope")).FullName;
+        string root=Directory.CreateDirectory(Path.Combine(scope,"Example")).FullName;
+        string common=Path.Combine(home,"Unselected","steamapps","common");
+        var entry=new LauncherEntry{Root=root,Store="Epic",Id="Example_123",Name="Example"};
+        var install=OtherStores.Map(entry);
+        var excluded=OtherStores.Map(new LauncherEntry{Root=home,Store="GOG",Name="Outside",Id="3"});
+        var existing=new Game{AppId="12",Name="Other"};
+        var data=new[]{install,install,excluded};
+        var plain=new Game{Root=root,Library=scope,Name="Example"};
+        var original=new[]{existing,plain};
+        var found=OtherStores.Browse(common,new[]{scope},original,data,new Game[0],null);
+        Check(original[1]==plain&&!plain.BrowseOnly&&!found.Contains(plain),"replace plain Epic folder only in new result");
+        foreach(var conflict in new[]{new Game{Root=root,Desktop=true},new Game{Root=root,AppId="987"},new Game{Root=root,ListedManaged=true},
+            new Game{Root=root,HasEncore=true},new Game{Root=scope},new Game{Root=Path.Combine(root,"Nested")}}){
+            var preserved=OtherStores.Browse(common,new[]{scope},new[]{conflict},data,new Game[0],null);
+            Check(preserved.Count==1&&preserved[0]==conflict,"keep conflicting root");
+        }
+        var xbox=OtherStores.Map(new LauncherEntry{Root=Path.Combine(root,"Content"),Store="Xbox",Name="Example",Id="sample"});
+        Check(OtherStores.Placeholder(plain,xbox)&&!OtherStores.Placeholder(new Game{Root=root,Exe="Game.exe"},xbox),"Xbox placeholder only");
+        Check(found.Count==2&&found[0]==existing,"isolated browse and deduplication");
+        var g=found.Single(x=>x.BrowseOnly);
+        Check(g.Root==root&&g.SteamBase==null&&!g.Watched&&!existing.BrowseOnly,"exclude other drives and avoid watch");
+        Check(GamePlay.Route(g)!=null&&g.Launcher==entry&&Deck.Badge(g).Contains("Epic"),"Epic can play without enabling setup");
+        Check(Deck.StoreMatch(g,"Epic")&&!Deck.StoreMatch(g,"Steam")&&!Deck.StoreMatch(existing,"Epic"),"exact launcher filter");
+        g.Deferred=true;Check(!Deck.StoreMatch(g,"Epic"),"skip cached listings in installed counts");g.Deferred=false;
+        foreach(var gpu in new[]{Hardware.Classify("NVIDIA GeForce RTX 3080"),Hardware.Classify("NVIDIA GeForce RTX 5060"),
+            Hardware.Classify("AMD Radeon RX 7800 XT"),Hardware.Classify("Intel Arc A770"),Hardware.Classify("Intel UHD","RTX 3080"),Hardware.Classify()}){
+            Hardware.Current=gpu;
+            Check(Router.Choose(home,g,null)==Route.Keep&&GamePlay.Route(g)!=null,"browse across GPUs");
+        }
+        g.Watched=true;g.HasEncore=true;g.Info.Tags.Add(2);g.Info.OfflineEvidence=true;
+        Check(!Deck.UsableEncore(g)&&!Neural.CanAutomate(g)&&Router.Choose(home,g,null)==Route.Keep,"no tuning on browse");
+        var clean=OtherStores.Browse(common,new[]{scope},found,new SteamInstall[0],new Game[0],null);
+        Check(clean.Count==1&&clean[0]==existing&&found.Count==2&&!Directory.EnumerateFileSystemEntries(root).Any(),"refresh removed game without writes");
+        Console.WriteLine("PASS library-only launcher discovery, refresh, drive scope and cross-GPU isolation");
+    }
     internal static void Run(){
         var home=Path.Combine(Path.GetTempPath(),"FrameDeck-"+Guid.NewGuid().ToString("N"));
         var root=Path.Combine(home,@"steamapps\common\Future");
@@ -11,6 +98,7 @@ static class GamePlayTests {
         string oldHome=RuntimeSet.Home;
         try{
             RuntimeSet.Home=home;
+            Shortcuts();HeadlessLayout();Browse(home);Hardware.Current=before;
             var interrupted=Path.Combine(home,@"steamapps\appmanifest_2272250.acf");
             DiscoveryTests.Manifest(interrupted,"1");
             File.WriteAllText(interrupted,File.ReadAllText(interrupted).Replace("987654321","2272250"));
@@ -22,7 +110,10 @@ static class GamePlayTests {
             File.WriteAllText(marker,"fixture");
             try{GamePlay.Verify(partial);throw new Exception("Unfinished runtime accepted");}
             catch(IOException ex){Check(ex.Message.Contains("Restore originals"),"runtime recovery guidance");}
+            Deck.SnapshotMod(partial);
+            Check(GamePlay.Route(partial)==null&&Deck.HealthMatch(partial,13)&&Deck.Badge(partial)=="Restore originals","runtime review in library");
             File.Delete(marker);
+            Deck.SnapshotMod(partial);Check(!Deck.HealthMatch(partial,13),"review clears after fresh checks");
             Check(GamePlay.Verify(partial)!=null,"restored runtime");
             var file=Path.Combine(home,@"steamapps\appmanifest_987654321.acf");
             DiscoveryTests.Manifest(file,"1");
@@ -37,7 +128,8 @@ static class GamePlayTests {
                 Hardware.Classify(),Hardware.Classify(legacy.Name,"Intel UHD Graphics")}){
                 Hardware.Current=gpu;
                 game.Current=-2;
-                Check(GamePlay.Route(game)==null,"interrupted benchmark requires restore");
+                Check(GamePlay.Route(game)==null&&Deck.HealthMatch(game,13)&&Deck.Badge(game)=="Restore trial","interrupted benchmark requires restore");
+                game.Current=0;Check(Deck.HealthMatch(game,13)&&Deck.Badge(game)=="Review mod","invalid managed SM86");
                 game.Current=2;game.CanChange=true;
                 Check((GamePlay.Route(game)!=null)==gpu.Legacy,"SM86 after GPU change");
                 game.Current=0;game.CanChange=game.ListedManaged=false;game.HasEncore=true;

@@ -115,13 +115,49 @@ static class OtherStores {
         var fresh=Read(Path.Combine(g.SteamBase,@"steamapps\common"),new[]{Path.GetPathRoot(g.Root),Path.GetPathRoot(g.SteamBase)}).SingleOrDefault(x=>x.Id==g.AppId);
         if(fresh==null||fresh.Key!=g.Install.Key||!Eq(fresh.Root,g.Root))throw new IOException("The launcher record changed. Waiting for a stable installation.");
     }
-    internal static Game Inspect(string common,SteamInstall item,Lossless ls){
+    internal static Game Inspect(string common,SteamInstall item,Lossless ls,bool browse=false){
         var g=new Game{Install=item,Name=item.Name,Root=item.Root,Library=item.Library,AppId=item.Id,Inferred=true,
-            SteamBase=Path.GetFullPath(Path.Combine(common,@"..\..")),Info=new SteamInfo{Id=item.Id,Name=item.Name,Type="Game"}};
+            BrowseOnly=browse,SteamBase=common==null?null:Path.GetFullPath(Path.Combine(common,@"..\..")),Info=new SteamInfo{Id=item.Id,Name=item.Name,Type="Game"}};
         g.Inspect(true);
         if(g.Recomp)try{g.LastRun=RecompSession.Read(g,null);}catch(Exception ex){if(Game.DiskFault(ex))throw;}
         if(ls!=null)g.Name=ls.LauncherName(g);g.ReadProfile(ls);
         return g;
+    }
+    // A plain folder scan often precedes a richer store record. Never drop
+    // a Steam manifest, a desktop profile or a managed installation.
+    internal static bool Placeholder(Game g,SteamInstall item){
+        if(g.Root==null||g.AppId!=null||g.Install!=null||g.Desktop||g.HasEncore||g.ListedManaged||
+           g.Current!=0||g.CanChange||g.RestoreOriginals||g.Ambiguous||g.Incomplete)return false;
+        return Eq(g.Root,item.Root)||g.Deferred&&Catalog.Under(g.Root,item.Root)||
+            item.Launcher.Store=="Xbox"&&g.Exe==null&&Eq(Path.GetDirectoryName(item.Root),g.Root)&&
+            Eq(Path.GetFileName(item.Root),"Content");
+    }
+    // A library search does not enroll games in setup, watch or live tests.
+    // Always build the replacement separately. Keep the existing inventory on error.
+    internal static List<Game> Browse(string common,string[] drives,IEnumerable<Game> current,
+        IEnumerable<SteamInstall> items,IEnumerable<Game> notices,Lossless ls){
+        var result=current.Where(g=>!g.BrowseOnly).ToList();
+        string metadata=drives.Any(d=>Catalog.Under(common,d))?common:null;
+        foreach(var item in items){
+            if(item.Launcher==null||!Scoped(item.Root,drives)||result.Any(g=>g.AppId==item.Id))continue;
+            var overlap=result.Where(g=>g.Root!=null&&(Eq(g.Root,item.Root)||Catalog.Under(item.Root,g.Root)||Catalog.Under(g.Root,item.Root))).ToArray();
+            if(overlap.Any(g=>!Placeholder(g,item)))continue;
+            var game=Inspect(metadata,item,ls,true);
+            Deck.SnapshotMod(game);
+            if(overlap.Any(g=>g.External!=""&&game.External==""||g.Blocked&&!game.Blocked))continue;
+            foreach(var old in overlap)result.Remove(old);
+            result.Add(game);
+        }
+        foreach(var g in notices.Where(g=>g.RecompListing&&g.Deferred)){
+            g.BrowseOnly=true;result.Add(g);
+        }
+        return result;
+    }
+    internal static List<Game> Browse(string common,string[] drives,IEnumerable<Game> current){
+        var notices=new List<Game>();
+        var items=Read(common,drives,notices);
+        var ls=File.Exists(Lossless.FileName)?new Lossless(Lossless.FileName):null;
+        return Browse(common,drives,current,items,notices,ls);
     }
     internal static void Merge(string common,List<Game> games,IEnumerable<SteamInstall> items){
         var ls=File.Exists(Lossless.FileName)?new Lossless(Lossless.FileName):null;

@@ -299,7 +299,7 @@ class BenchTests {
             Deck.SearchMatches("Performance   ·   007 First Light","fps 007")&&!Deck.SearchMatches("Session report   ·   007 First Light","fps"),"page aliases");
         Console.WriteLine("PASS • dashboard timing, incomplete data, mixed frame generation, aliases and search");
     }
-    public static void Main(string[] args){
+    [STAThread] public static void Main(string[] args){
         if(args.Length==1&&(args[0]=="--status"||args[0]=="--exit-if-idle")){Deck.Main();return;}
         HardwareTests.Run();DisplayTests.Run();TrialOutputTests.Run();LongshotTests.Run();GamePlayTests.Run();
         Hardware.Current=Hardware.Classify("NVIDIA GeForce RTX 3080");

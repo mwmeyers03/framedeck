@@ -52,6 +52,7 @@ partial class Deck : Form {
         if(!busy&&indexed!=games)Filter();else FollowGame();
     }
     void MinimizeDeck(){
+        CancelLaunch();
         if(typing!=null&&typing.IsEnabled){typing.Stop();indexed=null;}
         tray.Visible=true;Hide();
         if(!announced){
@@ -94,7 +95,7 @@ partial class Deck : Form {
                 tray.ShowBalloonTip(6000,gta?"FrameDeck   /   VODKA":"FrameDeck   /   Lichii",report,ToolTipIcon.Info);
                 Notify(report);
             }
-            foreach(var g in games.Where(VerifiedEncore)){
+            foreach(var g in games.Where(g=>!g.BrowseOnly&&VerifiedEncore(g))){
                 try{
                     if(AutoNR.Pending(g)!=null&&AutoNR.Recover(g)){
                         g.Comparison.Recovered();
@@ -222,7 +223,7 @@ partial class Deck : Form {
         menu.Items.Add("Game watch & settings",null,delegate{RestoreDeck();Navigate(2);});
         menu.Items.Add("RecompLauncher sessions",null,delegate{RestoreDeck();ShowRecomp();});
         menu.Items.Add("Check LSFG",null,delegate{RestoreDeck();ShowScaling();});
-        menu.Items.Add("GTA + Lichii FG",null,ShowLaunchers);
+        menu.Items.Add("Launchers",null,ShowLaunchers);
         menu.Items.Add("Session report",null,delegate{OpenTrayTab(3);});
         menu.Items.Add("Auto tune results",null,delegate{OpenTrayTab(2);});
         menu.Items.Add("In-game shortcuts",null,delegate{
@@ -237,7 +238,7 @@ partial class Deck : Form {
         tray.ContextMenuStrip=menu;
         tray.MouseClick+=delegate(object sender,MouseEventArgs e){if(e.Button==MouseButtons.Left)RestoreDeck();};
         tray.BalloonTipClicked+=delegate{RestoreDeck();};
-        Resize+=delegate{if(Visible&&WindowState!=FormWindowState.Minimized)tray.Visible=false;};
+        Resize+=delegate{if(WindowState==FormWindowState.Minimized)CancelLaunch();else if(Visible)tray.Visible=false;};
         watch.Tick+=WatchGame;
         FormClosed+=delegate{rendererWatch.Dispose();StopWake();MarkWatchReady(false);CancelReads();if(typing!=null)typing.Stop();watch.Dispose();tray.Visible=false;tray.Dispose();menu.Dispose();};
         if(!playNow)RefreshDetails();
@@ -270,11 +271,16 @@ partial class Deck : Form {
             BeginInvoke(startup);
         }else Shown+=delegate{startup();};
     }
+    string[] browseDrives=new string[0];
+    internal static string[] BrowseScope(IEnumerable<string> selected,IEnumerable<string> requested){
+        return selected.Intersect(requested,StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+    bool WatchingStores {get{return steamWatch!=null&&steamWatch.Other;}}
     void ChooseDrives(){
-        if(busy)return;
+        if(busy||checkingLaunch)return;
         var volumesFound=Catalog.Volumes();
         var current=primaryOnly?volumesFound.Except(File.ReadAllLines(prefs),StringComparer.OrdinalIgnoreCase).ToList():drives;
-        using(var d=new Form{Text="Local drives  /  FrameDeck",ClientSize=new Size(500,454),StartPosition=FormStartPosition.CenterParent,BackColor=Ink,ForeColor=Color.White,Font=Font,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false}){
+        using(var d=new Form{Text="Local drives  /  FrameDeck",ClientSize=new Size(500,490),AutoScroll=true,StartPosition=FormStartPosition.CenterParent,BackColor=Ink,ForeColor=Color.White,Font=Font,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false}){
             var explain=new Label{Text="Choose drives to scan for games",Font=new Font("Segoe UI",15,FontStyle.Bold),Left=22,Top=19,Width=460,Height=36};
             var hint=new Label{Text="Uncheck any failing drive. Excluded libraries can still appear as cached entries from the Steam index. Network shares are skipped.",Left=24,Top=65,Width=455,Height=67,ForeColor=Gold};
             var boxes=new CheckedListBox{Left=24,Top=134,Width=452,Height=141,CheckOnClick=true,BackColor=PanelColor,ForeColor=Color.White,Font=new Font("Segoe UI",12)};
@@ -282,16 +288,20 @@ partial class Deck : Form {
             var keep=new CheckBox{Text="Remember excluded drive letters on this PC",Checked=true,Left=24,Top=282,Width=456,Height=34};
             bool wasAuto=AutoInstall.Enabled(Home);
             var doAuto=new CheckBox{Text=wasAuto&&!AutoInstall.Full(Home)?"Previous automation enabled (upgrade in Settings)":Hardware.Current.Legacy?"Auto setup • Encore Dynamic or LSFG Adaptive":"Auto setup • External profiles only",Checked=wasAuto,ForeColor=Mint,Left=24,Top=323,Width=455,Height=32};
-            var ok=new Button{Text="Scan selected",Left=264,Top=386,Width=210,Height=42,BackColor=Mint,ForeColor=Ink,FlatStyle=FlatStyle.Flat};
+            var other=new CheckBox{Text=WatchingStores?"Non-Steam games already in Game watch":"Include non-Steam games for this session (library only)",Checked=WatchingStores||browseDrives.Length!=0,Enabled=!WatchingStores,Left=24,Top=357,Width=455,Height=38};
+            var ok=new Button{Text="Scan selected",Left=264,Top=416,Width=210,Height=42,BackColor=Mint,ForeColor=Ink,FlatStyle=FlatStyle.Flat};
             ok.Click+=delegate{if(boxes.CheckedItems.Count>0)d.DialogResult=DialogResult.OK;else MessageBox.Show(d,"Choose at least one local drive.");};
-            var cancel=new Button{Text="Cancel",Left=24,Top=386,Width=129,Height=42,FlatStyle=FlatStyle.Flat,DialogResult=DialogResult.Cancel};
-            d.CancelButton=cancel;d.Controls.AddRange(new Control[]{explain,hint,boxes,keep,doAuto,ok,cancel});
+            var cancel=new Button{Text="Cancel",Left=24,Top=416,Width=129,Height=42,FlatStyle=FlatStyle.Flat,DialogResult=DialogResult.Cancel};
+            boxes.AccessibleName="Drives to scan";
+            d.CancelButton=cancel;d.AcceptButton=ok;d.Controls.AddRange(new Control[]{explain,hint,boxes,keep,doAuto,other,ok,cancel});
+            d.MaximumSize=Screen.FromControl(this).WorkingArea.Size;
             if(d.ShowDialog(this)!=DialogResult.OK)return;
             if(doAuto.Checked!=wasAuto){
                 try{if(!SetAuto(doAuto.Checked))Notify("Auto disabled. Scan only.");}
                 catch(Exception ex){MessageBox.Show(this,ex.Message,"Auto setting unchanged");if(wasAuto)return;}
             }
             primaryOnly=false;drives=boxes.CheckedItems.Cast<string>().ToList();
+            browseDrives=other.Enabled&&other.Checked?drives.ToArray():new string[0];
             if(steamWatch!=null&&steamWatch.Drives.Any(root=>!drives.Contains(root,StringComparer.OrdinalIgnoreCase))){
                 StopWatch();Notify("Steam watch stopped. Enable it in Settings to use the revised drives.");
             }
@@ -311,19 +321,31 @@ partial class Deck : Form {
         if(drives.Count==0){ChooseDrives();return;}
         LoadLibrary(false);
     }
-    void LoadLibrary(bool trayStartup){
+    void FindLauncherGames(){
+        if(busy||diskStopped||checkingLaunch)return;
+        if(WatchingStores){HealthFilter(10);return;}
+        if(!inventoryLoaded||drives.Count==0){ChooseDrives();return;}
+        LoadLibrary(false,true);
+    }
+    void LoadLibrary(bool trayStartup,bool browseOnly=false){
         if(busy)return;
+        var previous=games;
+        var browseScope=WatchingStores||trayStartup?new string[0]:BrowseScope(drives,browseDrives);
         inventoryLoaded=false;
         var warnings=new List<string>();
         profileWrite=File.GetLastWriteTimeUtc(Lossless.FileName);
         var roots=new List<string>(drives);var folders=new List<string>(extra);
         preferred=Selected;
         busy=true;CancelReads();RetireLibrary();BusyState();
-        Notify("Checking libraries on "+String.Join(", ",roots)+" …");
+        Notify((browseOnly?"Finding launcher games on ":"Checking libraries on ")+String.Join(", ",roots)+" …");
         var worker=new System.ComponentModel.BackgroundWorker();
         worker.DoWork+=delegate(object sender,System.ComponentModel.DoWorkEventArgs e){
-            if(!trayStartup)Hardware.Detect();
             string steam=DefaultRoot();
+            if(browseOnly){
+                e.Result=OtherStores.Browse(steam,roots.ToArray(),previous);
+                return;
+            }
+            if(!trayStartup)Hardware.Detect();
             if(trayStartup&&!roots.Contains(Path.GetPathRoot(steam),StringComparer.OrdinalIgnoreCase))
                 throw new IOException("Steam moved. Review selected libraries.");
             var found=trayStartup?Catalog.Scan(steam,roots,new List<string>(),warnings,false):Catalog.Scan(steam,roots,folders,warnings);
@@ -333,16 +355,29 @@ partial class Deck : Form {
             }
             if(!trayStartup)AutoInstall.Run(Home,found,warnings);
             foreach(var g in found)SnapshotMod(g);
+            if(browseScope.Length!=0){
+                try{found=OtherStores.Browse(steam,browseScope,found);}
+                catch(Exception ex){if(Game.DiskFault(ex))throw;warnings.Add("Launcher search incomplete. Retry from Launchers.");}
+            }
             e.Result=found;
         };
         worker.RunWorkerCompleted+=delegate(object sender,System.ComponentModel.RunWorkerCompletedEventArgs e){
             worker.Dispose();
             if(IsDisposed)return;
-            games=e.Error==null?(List<Game>)e.Result:new List<Game>();
+            games=e.Error==null?(List<Game>)e.Result:browseOnly?previous:new List<Game>();
             RefreshEnrollment();
             if(e.Error==null){diskStopped=false;inventoryLoaded=true;}
             else if(Game.DiskFault(e.Error))HaltMonitoring();
+            else if(browseOnly)inventoryLoaded=true;
             else if(steamWatch!=null){steamWatch=null;watchStatus="Review your library before enabling Steam watch again.";MarkWatchReady(false);}
+            if(browseOnly&&e.Error==null){
+                browseDrives=roots.ToArray();
+                int total=games.Count(g=>g.BrowseOnly);
+                warnings.Add(total==0?"No new launcher games found on the selected drives. Check Manage libraries.":total+" launcher entries in library-only mode.");
+                if(total>0&&Visible&&view!=null&&page!=2){
+                    filter=10;filling=true;search.Clear();filling=false;Navigate(0);
+                }
+            }
             busy=false;BusyState();
             Notify(e.Error!=null?(Game.DiskFault(e.Error)?"Disk error. Scan stopped. Exclude the affected drive before retrying. ":"")+e.Error.Message:warnings.Count>0?String.Join(" · ",warnings.Take(2)):"");
             if(view!=null&&Visible)Filter();
@@ -351,14 +386,15 @@ partial class Deck : Form {
     }
     // This snapshot is presentation-only. Mutating actions always check the
     // actual files and game identity through Package and Encore again.
-    static void SnapshotMod(Game g){
+    internal static void SnapshotMod(Game g){
+        g.RestoreOriginals=!g.HasEncore&&RuntimeSet.Active(g);
         g.ListedManaged=!g.Deferred&&!g.HasEncore&&g.Dir!=null&&
             (g.Current!=0||g.CanChange||Package.Managed(g));
     }
     internal static bool VerifiedEncore(Game g){
         return g!=null&&g.HasEncore&&!g.Blocked&&!g.Deferred&&!g.Incomplete&&g.Info.Eligible;
     }
-    internal static bool UsableEncore(Game g){return Hardware.Current.Legacy&&VerifiedEncore(g);}
+    internal static bool UsableEncore(Game g){return Hardware.Current.Legacy&&VerifiedEncore(g)&&!g.BrowseOnly;}
     void RefreshGame(Game g){
         if(busy||!games.Contains(g))return;
         try{
@@ -379,13 +415,21 @@ partial class Deck : Form {
     }
     static string Drive(Game g){return Path.GetPathRoot(g.Library??g.Root??"").TrimEnd('\\');}
     internal static string Badge(Game g){
-        if(Hardware.Current.ReviewMod(g))return g.Current<0?"Restore trial":"Review mod";
+        if(g.RestoreOriginals)return "Restore originals";
+        if(g.Current<0)return "Restore trial";
+        if(g.ReviewLaunch)return g.HasEncore&&Hardware.Current.Legacy?"Check Encore":"Review mod";
         if(g.RecompListing)return "Check location";
         if(g.RecompCrash)return "Launch failed";
         if(g.Recomp&&!g.ReviewScaling){
             if(g.Incomplete||g.Blocked)return "Check files";
             if(g.Exe==null)return "Awaiting setup";
             if(g.RecompMode=="native")return g.ManagedSR&&g.FoundSR?"DLSS + in-game FG":"In-game FG";
+        }
+        if(g.BrowseOnly&&g.External==""&&!g.HasEncore&&!g.ListedManaged){
+            if(g.Incomplete)return "Check files";
+            if(g.Blocked||g.Info.Protected)return "Protected";
+            if(GamePlay.Route(g)!=null)return g.Platform+"  ·  Play";
+            return LaunchPadApps.Picker(g)??"Library only";
         }
         if(!Hardware.Current.Legacy&&g.FoundFG&&Hardware.Current.Native&&!g.HasEncore&&!g.Blocked&&!g.Incomplete&&!g.Deferred&&g.External=="")return "Native DLSS-G candidate";
         if(g.ReviewScaling)return g.HasEncore?"Check Encore + LSFG":"Check LSFG";
@@ -484,10 +528,18 @@ partial class Deck : Form {
                 reason.Text=Hardware.Current.Guide(g);activity.Text="";
             }
         }
+        if(g!=null&&g.BrowseOnly){
+            primary.Enabled=choose.Enabled=factor.Enabled=factor.Visible=lsfg.Enabled=false;
+            if(!g.RestoreOriginals)undo.Enabled=false;
+            if(g.Current>=0)benchmark.Enabled=false;
+            if(!g.ReviewLaunch&&!g.RecompListing){
+                reason.Text=Hardware.Current.Guide(g);activity.Text="";
+            }
+        }
         DrawProfile(reset);
     }
     bool CanResume(Game g){
-        return g!=null&&!g.Deferred&&!g.HasEncore&&!Package.Managed(g)&&!RuntimeSet.Active(g)&&
+        return g!=null&&!g.BrowseOnly&&!g.Deferred&&!g.HasEncore&&!Package.Managed(g)&&!RuntimeSet.Active(g)&&
             !String.IsNullOrEmpty(g.AppId)&&g.AppId.All(Char.IsDigit)&&AutoInstall.Full(Home)&&AutoInstall.Held(Home,g);
     }
     void ResumeAuto(){
@@ -675,6 +727,7 @@ static class AutoInstall {
         else if(File.Exists(path))File.Delete(path);
     }
     public static int Run(string home,List<Game> games,List<string> warnings){
+        if(games.Any(g=>g.BrowseOnly))games=games.Where(g=>!g.BrowseOnly).ToList();
         var preference=Load(home);
         if(preference.Invalid){warnings.Add("Auto setup paused. Review the saved preference in Settings.");return 0;}
         string zip=preference.Zip;

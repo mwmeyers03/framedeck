@@ -55,7 +55,7 @@ internal static partial class LauncherIndex {
     }
     // Inspect each component in order. Checking only the final entry could follow a
     // junction on an included volume onto an excluded drive before detecting it.
-    static bool Check(string path,bool folder){
+    internal static bool Check(string path,bool folder){
         if(path==null)return false;
         string here=Path.GetPathRoot(path);
         foreach(string part in path.Substring(here.Length).Split('\\')){

@@ -39,7 +39,7 @@ sealed class Compare {
         try{
             using(var p=Process.GetProcessById((int)id)){
                 string name=p.ProcessName+".exe";
-                return games.FirstOrDefault(g=>!g.Deferred&&g.HasEncore&&!g.Incomplete&&!g.Blocked&&g.Info.Eligible&&
+                return games.FirstOrDefault(g=>!g.BrowseOnly&&!g.Deferred&&g.HasEncore&&!g.Incomplete&&!g.Blocked&&g.Info.Eligible&&
                     string.Equals(Path.GetFileName(g.Exe),name,StringComparison.OrdinalIgnoreCase)&&
                     string.Equals(g.Exe,p.MainModule.FileName,StringComparison.OrdinalIgnoreCase));
             }

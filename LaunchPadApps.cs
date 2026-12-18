@@ -10,10 +10,11 @@ using System.Runtime.InteropServices;
 static class LaunchPadApps {
     const string HomeMenu="Switch Home Menu";
     internal static string Arguments(string name){return name==HomeMenu?"-f -qlaunch":"";}
+    internal static string ChoiceLabel(Game game,string name){return "Open "+name+"   ·   Choose "+game.Name;}
     // This is an app picker, never a fallback around a failed Play verification.
     internal static string Picker(Game game){
         if(game==null||game.Deferred||game.Ambiguous||game.Incomplete||game.HasEncore||game.ListedManaged||
-           game.Current!=0||game.CanChange||game.RecompCrash||GamePlay.Route(game)!=null)return null;
+           game.Current!=0||game.CanChange||game.RecompCrash||game.ReviewLaunch||GamePlay.Route(game)!=null)return null;
         switch(game.Platform){
             case "RecompLauncher":return "RecompLauncher";
             case "GOG":return "GOG Galaxy";
@@ -43,8 +44,17 @@ static class LaunchPadApps {
             path.Substring(3).Split('\\').All(x=>x.Length>0&&x==x.Trim()&&!x.EndsWith(".")&&x.IndexOfAny(Path.GetInvalidFileNameChars())<0)&&
             apps.Any(a=>a[0]==name&&String.Equals(Path.GetFileName(path),a[1],StringComparison.OrdinalIgnoreCase));
     }
+    static bool Available(string file){
+        try{
+            return new DriveInfo(Path.GetPathRoot(file)).DriveType==DriveType.Fixed&&
+                LauncherIndex.Check(file,false)&&SteamInstall.Regular(file);
+        }catch(IOException ex){if(Game.DiskFault(ex))throw;return false;}
+        catch(UnauthorizedAccessException){return false;}
+        catch(ArgumentException){return false;}
+        catch(System.Security.SecurityException){return false;}
+    }
     static string Resolve(object shell,string name,string link){
-        if(!File.Exists(link))return null;
+        if(!Available(link))return null;
         object item=null;
         try{
             item=shell.GetType().InvokeMember("CreateShortcut",BindingFlags.InvokeMethod,null,shell,new object[]{link});
@@ -54,32 +64,42 @@ static class LaunchPadApps {
         }catch(COMException){return null;}catch(TargetInvocationException){return null;}
         finally{if(item!=null)Marshal.ReleaseComObject(item);}
     }
-    internal static Dictionary<string,string> Find(){
+    // A stale per-user shortcut must not hide a working system shortcut.
+    // Two distinct valid installs require the user to resolve the ambiguity.
+    internal static string Choose(string name,IEnumerable<string> paths,Func<string,bool> available){
+        var valid=paths.Where(p=>Allowed(name,p,Arguments(name))).Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(available).Take(2).ToArray();
+        return valid.Length==1?valid[0]:null;
+    }
+    internal static bool InScope(string file,string[] drives){
+        return drives==null||drives.Contains(Path.GetPathRoot(file),StringComparer.OrdinalIgnoreCase);
+    }
+    internal static Dictionary<string,string> Find(string only=null,string[] drives=null){
         var result=new Dictionary<string,string>();
         var kind=Type.GetTypeFromProgID("WScript.Shell");
         if(kind==null)return result;
         var roots=new[]{Environment.SpecialFolder.Programs,Environment.SpecialFolder.CommonPrograms,Environment.SpecialFolder.DesktopDirectory,Environment.SpecialFolder.CommonDesktopDirectory}
-            .Select(x=>Environment.GetFolderPath(x)).Where(x=>!String.IsNullOrEmpty(x)&&!x.StartsWith(@"\\")).ToArray();
+            .Select(x=>Environment.GetFolderPath(x,Environment.SpecialFolderOption.DoNotVerify))
+            .Where(x=>!String.IsNullOrEmpty(x)&&!x.StartsWith(@"\\")&&InScope(x,drives)).ToArray();
         object shell=null;
         try{
             shell=Activator.CreateInstance(kind);
-            foreach(var app in apps){
+            foreach(var app in apps.Where(a=>only==null||a[0]==only)){
                 var paths=from root in roots from name in app.Skip(2).Concat(new[]{Path.GetFileName(app[2])}).Distinct() select Path.Combine(root,name+".lnk");
-                string path=paths.Select(link=>Resolve(shell,app[0],link)).FirstOrDefault(p=>p!=null);
+                string path=Choose(app[0],paths.Select(link=>Resolve(shell,app[0],link)),p=>InScope(p,drives)&&Available(p));
                 if(path!=null)result[app[0]]=path;
             }
         }catch(COMException){}catch(UnauthorizedAccessException){}
         finally{if(shell!=null)Marshal.ReleaseComObject(shell);}
         return result;
     }
-    internal static void Open(KeyValuePair<string,string> app){
-        string file=app.Value,current;
-        string args=Arguments(app.Key);
-        if(!Allowed(app.Key,file,args)||!Find().TryGetValue(app.Key,out current)||!String.Equals(file,current,StringComparison.OrdinalIgnoreCase))
-            throw new IOException("The shortcut changed. Reopen Launchers to refresh.");
-        if(new DriveInfo(Path.GetPathRoot(file)).DriveType!=DriveType.Fixed)throw new IOException("Only local installed launchers are supported.");
-        Game.CheckPath(Path.GetDirectoryName(file));
-        if(!SteamInstall.Regular(file))throw new IOException("Launcher unavailable. Check its installation.");
-        using(var p=Process.Start(new ProcessStartInfo(file,args){WorkingDirectory=Path.GetDirectoryName(file),UseShellExecute=false})){}
+    internal static bool Matches(KeyValuePair<string,string> app,Dictionary<string,string> found){
+        string current;
+        return Allowed(app.Key,app.Value,Arguments(app.Key))&&found.TryGetValue(app.Key,out current)&&
+            String.Equals(app.Value,current,StringComparison.OrdinalIgnoreCase);
+    }
+    internal static void Open(KeyValuePair<string,string> app,Dictionary<string,string> fresh){
+        if(!Matches(app,fresh)||!Available(app.Value))throw new IOException("Shortcut changed. Reopen Launchers and review the new entry.");
+        using(var p=Process.Start(new ProcessStartInfo(app.Value,Arguments(app.Key)){WorkingDirectory=Path.GetDirectoryName(app.Value),UseShellExecute=false})){}
     }
 }

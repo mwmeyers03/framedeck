@@ -20,8 +20,8 @@ partial class Game {
     internal string ModeLabel {get{return RecompListing?"Location unverified":Recomp&&RecompMode=="native"?"Built-in generation":Launcher==null?Info.Mode:Blocked?"Protected":Incomplete?"Incomplete scan":Info.Eligible?"Offline likely":External!=""||ExternalTarget?"External only":"Renderer unverified";}}
     public string CardName {get{return Name;}}
     public string Initial {get{return String.IsNullOrWhiteSpace(Name)?"?":Name.Substring(0,1).ToUpperInvariant();}}
-    public string CardStatus {get{return RecompListing?"RecompLauncher  ·  Check location":(Deferred?"Cached  ·  ":"")+(ReviewScaling?"Check LSFG":External!=""?External.Replace(" Adaptive",""):Deferred?"Library":Deck.Badge(this))+"  ·  "+Path.GetPathRoot(Library??Root??"").TrimEnd('\\').ToUpperInvariant();}}
-    public string Dot {get{return Deferred?"#777F94":RecompCrash||ReviewScaling||Hardware.Current.ReviewMod(this)||HasEncore&&(Blocked||Incomplete)?"#FFBD82":HasEncore||Recomp&&RecompMode=="native"||External!=""||CanChange?"#63E6BB":Ready||EncoreReady?"#BAACFF":Blocked?"#FFBD82":"#828A9D";}}
+    public string CardStatus {get{return RecompListing?"RecompLauncher  ·  Check location":(Deferred?"Cached  ·  ":"")+(ReviewLaunch?Deck.Badge(this):ReviewScaling?"Check LSFG":External!=""?External.Replace(" Adaptive",""):Deferred?"Library":Deck.Badge(this))+"  ·  "+Path.GetPathRoot(Library??Root??"").TrimEnd('\\').ToUpperInvariant();}}
+    public string Dot {get{return Deferred?"#777F94":RecompCrash||ReviewScaling||ReviewLaunch?"#FFBD82":HasEncore||Recomp&&RecompMode=="native"||External!=""||CanChange?"#63E6BB":Ready||EncoreReady?"#BAACFF":Blocked?"#FFBD82":"#828A9D";}}
     public ImageSource Artwork {get{return RecompListing||Launcher!=null?null:Cover.Read(AppId,false);}}
 }
 
@@ -138,12 +138,31 @@ partial class Deck {
         if(action!=null)b.Click+=delegate{try{action();}catch(Exception e){Notify(e.Message);}};
         return b;
     }
-    bool checkingLaunch;
+    LaunchCheck launchCheck;
+    bool checkingLaunch {get{return launchCheck!=null;}}
     DateTime lastLaunch;
-    void SetLaunchCheck(bool pending){
-        checkingLaunch=pending;
-        // A second action must not restore a profile while its setup is still pending.
-        if(!IsDisposed&&!Disposing)body.IsEnabled=globalBody.IsEnabled=!pending;
+    LaunchCheck BeginLaunch(string message){
+        launchCheck=new LaunchCheck(page,page==0?Selected:null);
+        body.IsEnabled=globalBody.IsEnabled=false;
+        Notify(message+"    ·    Esc to cancel");
+        var cancel=Get<Button>("cancelCheck");
+        ShowPart(Get<Button>("dismiss"),false);ShowPart(cancel,true);cancel.Focus();
+        return launchCheck;
+    }
+    void CancelLaunch(){
+        if(launchCheck!=null&&launchCheck.Cancel())Notify("Cancelled. Finishing the background check.");
+    }
+    bool FinishLaunch(LaunchCheck request){
+        if(request!=launchCheck||IsDisposed||Disposing)return false;
+        launchCheck=null;
+        body.IsEnabled=globalBody.IsEnabled=true;
+        var cancel=Get<Button>("cancelCheck");
+        if(cancel.IsKeyboardFocused)navigation[page].Focus();
+        ShowPart(cancel,false);ShowPart(Get<Button>("dismiss"),true);
+        bool allowed=request.Finish(page,page==0?Selected:null,!busy&&!diskStopped&&Enabled&&Visible&&
+            WindowState!=Forms.FormWindowState.Minimized&&finder==null&&OwnedForms.Length==0);
+        if(!busy&&!diskStopped)Notify(allowed?"":"Action cancelled.");
+        return allowed;
     }
     bool RefreshHardwareIfChanged(Hardware before){
         if(before.Family==Hardware.Current.Family&&before.Name==Hardware.Current.Name&&before.DriverKey==Hardware.Current.DriverKey)return false;
@@ -160,39 +179,53 @@ partial class Deck {
         if(checkingLaunch||busy||diskStopped)return;
         var previous=Hardware.Current;
         var dispatcher=view.Dispatcher;
-        int source=page;
-        SetLaunchCheck(true);Notify("Checking the graphics adapter…");
+        var request=BeginLaunch("Checking the graphics adapter…");
         System.Threading.ThreadPool.QueueUserWorkItem(delegate{
             Hardware.Detect();
             if(dispatcher.HasShutdownStarted)return;
             dispatcher.BeginInvoke(new Action(delegate{
-                SetLaunchCheck(false);
+                bool allowed=FinishLaunch(request);
                 if(IsDisposed||Disposing)return;
                 try{
                     if(RefreshHardwareIfChanged(previous)||busy||diskStopped)return;
-                    Notify("");
-                    if(Visible&&Enabled&&page==source&&finder==null&&OwnedForms.Length==0)action();
+                    if(allowed)action();
                 }catch(Exception ex){if(Game.DiskFault(ex))HaltMonitoring();else Notify(ex.Message);}
             }));
         });
     }
+    Action updatePicker,updateFinder;
     void AddPlayButton(WrapPanel actions,Game g){
+        updatePicker=null;
         if(GamePlay.Route(g)==null){
-            string name=LaunchPadApps.Picker(g),file;
-            if(name==null||busy||diskStopped||!LauncherApps().TryGetValue(name,out file))return;
-            var item=new KeyValuePair<string,string>(name,file);
-            var openApp=Put(actions,Btn("Open "+name,"\uE8A7",()=>OpenApp(item),true,false,"Choose "+g.Name+" in "+name));
+            string name=LaunchPadApps.Picker(g);
+            if(name==null||busy||diskStopped)return;
+            string file=null;
+            var openApp=Put(actions,Btn("Open "+name,"\uE8A7",()=>OpenApp(new KeyValuePair<string,string>(name,file),g),true,false,"Choose "+g.Name+" in "+name));
             actions.Margin=new Thickness(0,18,0,0);
             openApp.Margin=new Thickness(0,2,8,2);
+            AutomationProperties.SetName(openApp,"Open "+name+" to choose "+g.Name);
+            updatePicker=delegate{ShowPart(openApp,Selected==g&&LaunchPadApps.Picker(g)==name&&launcherApps.TryGetValue(name,out file));};
+            ReadApps(false);updatePicker();
             return;
         }
         var play=Put(actions,Btn("Play","\uE768",()=>PlayGame(g),true,false,"Launch through "+g.Platform));
         play.Margin=new Thickness(0,2,8,2);play.Padding=new Thickness(15,7,15,7);play.IsEnabled=!busy&&!diskStopped;
         AutomationProperties.SetName(play,"Play "+g.Name+" through "+g.Platform);
     }
+    void ActivateGame(Game game){
+        if(game==null||game!=Selected||page!=0||busy||diskStopped||checkingLaunch)return;
+        if(GamePlay.Route(game)!=null){PlayGame(game);return;}
+        string picker=LaunchPadApps.Picker(game),file;
+        if(picker!=null&&launcherApps.TryGetValue(picker,out file)){
+            OpenApp(new KeyValuePair<string,string>(picker,file),game);return;
+        }
+        Notify(game.ReviewLaunch?"Review "+game.Name+" before playing. "+Badge(game)+".":
+            picker==null?"Open this game from its original launcher.":readingApps?"Checking shortcuts. Press Enter again when ready.":
+            "Open "+picker+" directly or refresh shortcuts in Launchers.");
+    }
     void PlayGame(Game g){
         if(busy||checkingLaunch||diskStopped||page!=0||g!=Selected||DateTime.UtcNow-lastLaunch<TimeSpan.FromSeconds(2))return;
-        SetLaunchCheck(true);Notify("Checking "+g.Platform+"…");
+        var request=BeginLaunch("Checking "+g.Platform+"…");
         var previous=Hardware.Current;
         var dispatcher=view.Dispatcher;
         System.Threading.ThreadPool.QueueUserWorkItem(delegate{
@@ -203,11 +236,11 @@ partial class Deck {
             }catch(Exception ex){error=ex;}
             if(dispatcher.HasShutdownStarted)return;
             dispatcher.BeginInvoke(new Action(delegate{
-                SetLaunchCheck(false);
+                bool allowed=FinishLaunch(request);
                 if(IsDisposed||Disposing)return;
                 if(error!=null&&Game.DiskFault(error)){HaltMonitoring();return;}
                 if(RefreshHardwareIfChanged(previous)||busy||diskStopped)return;
-                if(!Visible||!Enabled||page!=0||g!=Selected||!games.Contains(g)){Notify("");return;}
+                if(!allowed||!games.Contains(g))return;
                 if(error!=null){Notify(error.Message);return;}
                 if(uri==null||uri!=GamePlay.Route(g)){Notify("Game details changed. Rescan with F5.");return;}
                 try{
@@ -225,6 +258,7 @@ partial class Deck {
     string pendingNotice;
     void Notify(string text){
         if(view==null){pendingNotice=text;return;}
+        if(checkingLaunch&&String.IsNullOrWhiteSpace(text))return;
         Get<TextBlock>("notice").Text=text??"";
         ShowPart(Get<Border>("alert"),!String.IsNullOrWhiteSpace(text));
     }
@@ -263,11 +297,14 @@ partial class Deck {
         scanning.Add(Put(side,Btn("","\uE710",()=>Browse(null,null),false,true,"Add a game library")));
         scanning.Add(Put(Get<StackPanel>("libraryBottom"),Btn("Manage libraries","\uEDA2",ChooseDrives,false,true)));
         Get<Button>("dismiss").Click+=delegate{Notify("");};
+        Get<Button>("cancelCheck").Click+=delegate{CancelLaunch();};
         typing=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromMilliseconds(135)};
         typing.Tick+=delegate{typing.Stop();Filter();};
-        list.SelectionChanged+=delegate{if(filling||busy)return;section=0;RefreshDetails();};
+        list.SelectionChanged+=delegate{if(page==0)CancelLaunch();if(filling||busy)return;section=0;RefreshDetails();};
         search.TextChanged+=delegate{ShowPart(Get<TextBlock>("placeholder"),search.Text.Length==0);ShowPart(Get<TextBlock>("keyHint"),search.Text.Length==0);ScheduleFilter();};
         view.PreviewKeyDown+=delegate(object sender,KeyEventArgs e){
+            if(checkingLaunch&&e.IsRepeat&&(e.Key==Key.Enter||e.Key==Key.Space)){e.Handled=true;return;}
+            if(e.Key==Key.Escape&&checkingLaunch){CancelLaunch();e.Handled=true;return;}
             if(Keyboard.Modifiers==System.Windows.Input.ModifierKeys.Control&&e.Key==Key.K){QuickFind();e.Handled=true;return;}
             if(finder!=null)return;
             if(Keyboard.Modifiers==System.Windows.Input.ModifierKeys.Control&&e.Key>=Key.D1&&e.Key<=Key.D4&&page==0&&!busy&&UsableEncore(Selected)){
@@ -275,6 +312,9 @@ partial class Deck {
             }else if(Keyboard.Modifiers==System.Windows.Input.ModifierKeys.Control&&e.Key==Key.F){Navigate(0);search.Focus();search.SelectAll();}
             else if(e.Key==Key.Escape){if(page!=0)Navigate(0);else if(search.Text!=""||filter!=0)ClearSearch();else Section(0);}
             else if(e.Key==Key.F5)Scan();
+            else if(e.Key==Key.Enter&&list.IsKeyboardFocusWithin&&Keyboard.Modifiers==System.Windows.Input.ModifierKeys.None){
+                if(!e.IsRepeat)ActivateGame(Selected);
+            }
             else if((e.Key==Key.Down||e.Key==Key.Enter)&&search.IsFocused){
                 FlushSearch();if(list.Items.Count==0){e.Handled=true;return;}
                 list.SelectedIndex=0;list.Focus();list.ScrollIntoView(Selected);
@@ -286,6 +326,7 @@ partial class Deck {
         if(pendingNotice!=null){Notify(pendingNotice);pendingNotice=null;}
     }
     void Navigate(int index){
+        if(index!=page)CancelLaunch();
         FlushSearch();CloseFind();
         if(index!=0&&page==0&&section==3)CancelHistory();
         page=index;
@@ -321,7 +362,8 @@ partial class Deck {
         readonly string[] pairs;
         public SearchKey(string text){
             Text=text??"";
-            aliases=Text.StartsWith("Session report   ·")?"spike spikes stutter hitches hitch freezes drops history session timeline slowest worst":
+            aliases=Text.StartsWith("Open ")&&Text.Contains("   ·   Choose ")?"play":
+                Text.StartsWith("Session report   ·")?"spike spikes stutter hitches hitch freezes drops history session timeline slowest worst":
                 Text.StartsWith("Performance   ·")?"fps frame time gpu cpu latency pacing timing monitor graph live":
                 Text.StartsWith("Auto tune   ·")?"dlss tune tests trials benchmark quality model settings optimization":"";
             var words=Regex.Matches(Text.ToLowerInvariant(),@"[\p{L}\p{N}]+").Cast<Match>().Select(m=>m.Value).ToArray();
@@ -364,6 +406,7 @@ partial class Deck {
     }
     void ScheduleFilter(){
         if(filling||busy)return;
+        CancelLaunch();
         typing.Stop();
         if(search.IsKeyboardFocused)typing.Start();else Filter();
     }
@@ -373,17 +416,18 @@ partial class Deck {
     Border finder;
     void CloseFind(){
         if(finder==null)return;
-        view.Children.Remove(finder);finder=null;
+        view.Children.Remove(finder);finder=null;updateFinder=null;
         foreach(UIElement item in view.Children){item.IsHitTestVisible=true;KeyboardNavigation.SetTabNavigation(item,KeyboardNavigationMode.Continue);}
         if(page==0)list.Focus();else navigation[page].Focus();
     }
+    internal static double FinderHeight(double available){return Math.Max(76,Math.Min(267,available-222));}
     void QuickFind(){
         if(busy||checkingLaunch)return;
         FlushSearch();
         if(finder!=null){CloseFind();return;}
         var panel=Stack();var box=Box(panel,18);box.Width=548;
         box.VerticalAlignment=VerticalAlignment.Top;box.HorizontalAlignment=HorizontalAlignment.Center;
-        box.Margin=new Thickness(0,70,0,0);
+        box.Margin=new Thickness(0,Math.Max(8,Math.Min(70,view.ActualHeight*.09)),0,0);
         finder=new Border{Background=InkBrush("#B5080911"),Child=box};
         foreach(UIElement node in view.Children){node.IsHitTestVisible=false;KeyboardNavigation.SetTabNavigation(node,KeyboardNavigationMode.None);}
         KeyboardNavigation.SetTabNavigation(finder,KeyboardNavigationMode.Cycle);
@@ -399,13 +443,15 @@ partial class Deck {
         var placeholder=Put(field,Txt("Find a game or action…",17,Subtle));placeholder.IsHitTestVisible=false;Put(field,input);
         Divider(panel,11);
         Put(panel,Txt("Try “play” with a game title or “open” with a launcher name",13,Muted));Gap(panel,10);
-        var choices=Put(panel,new ListBox{Background=ClearBrush,BorderThickness=new Thickness(0),Height=267});
+        var choices=Put(panel,new ListBox{Background=ClearBrush,BorderThickness=new Thickness(0),Height=FinderHeight(view.ActualHeight)});
+        AutomationProperties.SetName(choices,"Games and actions");
         ScrollViewer.SetHorizontalScrollBarVisibility(choices,ScrollBarVisibility.Disabled);
         Put(panel,Txt("↑ ↓   Navigate          Enter   Open          Esc   Close",12,Subtle));
         Action select=delegate{
             var picked=choices.SelectedItem as ListBoxItem;
             if(picked==null||picked.Tag==null)return;
-            var run=(Action)picked.Tag;CloseFind();run();
+            var run=(Action)picked.Tag;CloseFind();
+            try{run();}catch(Exception ex){if(Game.DiskFault(ex))HaltMonitoring();else Notify(ex.Message);}
         };
         var items=new List<Tuple<SearchKey,Action>>();
         Game current=Selected;
@@ -415,7 +461,7 @@ partial class Deck {
             if(current.Info.Eligible)items.Add(Tuple.Create(new SearchKey("Auto tune   ·   "+current.Name),(Action)(()=>ShowGame(current,2))));
         }
         items.Add(Tuple.Create(new SearchKey("Launchers   ·   Longshot, Steam, Epic, Recomp, GTA, Lichii & Eden"),(Action)(()=>Navigate(1))));
-        if(File.Exists(Longshot.LauncherPath)){
+        if(!diskStopped&&File.Exists(Longshot.LauncherPath)){
             if(Longshot.CanOfferPlay())items.Add(Tuple.Create(new SearchKey("Play Longshot"),(Action)(()=>RunLongshot(false))));
             items.Add(Tuple.Create(new SearchKey("Open Longshot Launcher"),(Action)(()=>RunLongshot(true))));
         }
@@ -428,12 +474,10 @@ partial class Deck {
         if(indexed!=games)Reindex();
         foreach(var item in listings)items.Add(Tuple.Create(item.Quick,(Action)(()=>ShowGame(item.Game,0))));
         int initial=items.Count;
-        if(!diskStopped)foreach(var app in LauncherApps()){
-            var item=app;
-            items.Add(Tuple.Create(new SearchKey("Open "+item.Key),(Action)(()=>OpenApp(item))));
-        }
+        var shortcuts=new List<Tuple<SearchKey,Action>>();
+        var bindings=new Dictionary<Tuple<Game,string,string>,Action>();
         var playItems=new List<Tuple<SearchKey,Action>>();
-        foreach(var item in listings.Where(x=>GamePlay.Route(x.Game)!=null)){
+        foreach(var item in listings.Where(x=>!diskStopped&&GamePlay.Route(x.Game)!=null)){
             var game=item.Game;
             playItems.Add(Tuple.Create(new SearchKey("Play "+game.Name+"   ·   "+game.Platform),(Action)(()=>{ShowGame(game,0);PlayGame(game);})));
         }
@@ -446,29 +490,61 @@ partial class Deck {
             string query=input.Text;
             ShowPart(placeholder,query.Length==0);choices.Items.Clear();
             var terms=new Terms(query);
-            var pool=Regex.IsMatch(query,@"^\s*play(?:\s|$)",RegexOptions.IgnoreCase)?playItems.Concat(items):items;
+            var pool=Regex.IsMatch(query,@"^\s*play(?:\s|$)",RegexOptions.IgnoreCase)?playItems.Concat(shortcuts).Concat(items):items.Concat(shortcuts);
             var results=String.IsNullOrWhiteSpace(query)?items.Take(initial):
                 pool.Where(t=>t.Item1.Matches(terms)).OrderByDescending(t=>t.Item1.Text.StartsWith(query,StringComparison.OrdinalIgnoreCase));
             foreach(var entry in results.Take(45)){
                 var item=new ListBoxItem{Content=Txt(entry.Item1.Text,14,White,true),Tag=entry.Item2};
+                AutomationProperties.SetName(item,entry.Item1.Text);
                 item.PreviewMouseLeftButtonUp+=delegate{choices.SelectedItem=item;select();};
                 choices.Items.Add(item);
             }
-            if(choices.Items.Count==0)choices.Items.Add(new ListBoxItem{Content=Txt("No results. Try another name.",14,Muted),IsEnabled=false});
+            if(choices.Items.Count==0)choices.Items.Add(new ListBoxItem{Content=Txt(readingApps?"Checking launcher shortcuts…":"No results. Try another name.",14,Muted),IsEnabled=false});
             else{choices.SelectedIndex=0;choices.ScrollIntoView(choices.SelectedItem);}
         };
         input.TextChanged+=delegate{refresh();};
         finder.PreviewKeyDown+=delegate(object o,KeyEventArgs e){
             if(e.Key==Key.Escape)CloseFind();
             else if(e.Key==Key.Enter&&close.IsKeyboardFocused)CloseFind();
-            else if(e.Key==Key.Enter)select();
+            else if(e.Key==Key.Enter){if(!e.IsRepeat)select();}
             else if(e.Key==Key.Up||e.Key==Key.Down){
                 choices.SelectedIndex=Math.Max(0,Math.Min(choices.Items.Count-1,choices.SelectedIndex+(e.Key==Key.Down?1:-1)));
                 choices.ScrollIntoView(choices.SelectedItem);
             }else return;
             e.Handled=true;
         };
-        refresh();input.Focus();
+        Action<Game,KeyValuePair<string,string>> addShortcut=delegate(Game game,KeyValuePair<string,string> app){
+            var identity=Tuple.Create(game,app.Key,app.Value);
+            Action action;
+            if(!bindings.TryGetValue(identity,out action)){
+                action=delegate{if(game!=null)ShowGame(game,0);OpenApp(app,game);};
+                bindings.Add(identity,action);
+            }
+            string label=game==null?"Open "+app.Key:LaunchPadApps.ChoiceLabel(game,app.Key);
+            shortcuts.Add(Tuple.Create(new SearchKey(label),action));
+        };
+        updateFinder=delegate{
+            var previous=choices.SelectedItem as ListBoxItem;
+            var saved=previous==null?null:previous.Tag;
+            bool focus=choices.IsKeyboardFocusWithin;
+            shortcuts.Clear();
+            if(!diskStopped){
+                foreach(var app in launcherApps)addShortcut(null,app);
+                foreach(var game in games){
+                    string picker=LaunchPadApps.Picker(game),file;
+                    if(picker==null||!launcherApps.TryGetValue(picker,out file))continue;
+                    addShortcut(game,new KeyValuePair<string,string>(picker,file));
+                }
+            }
+            refresh();
+            if(saved!=null){
+                var match=choices.Items.Cast<ListBoxItem>().FirstOrDefault(x=>x.Tag==saved);
+                choices.SelectedItem=match;
+                if(match!=null)choices.ScrollIntoView(match);
+            }
+            if(focus)input.Focus();
+        };
+        ReadApps(false);updateFinder();input.Focus();
     }
     void ShowRecomp(){
         if(busy)return;
@@ -502,13 +578,24 @@ partial class Deck {
         var current=RunningGame();
         if(current!=null&&current!=Selected)ShowGame(current,0);else UpdateDashboard();
     }
-    const int ReviewFilter=13,WaitingFilter=14,MatchedFilter=15,VerifiedFilter=16;
+    const int ReviewFilter=13,WaitingFilter=14,MatchedFilter=15,VerifiedFilter=16,StoreFilter=17;
+    string selectedStore;
+    internal static bool StoreMatch(Game g,string store){
+        return !g.Deferred&&!g.Desktop&&g.Install!=null&&g.Platform==store;
+    }
+    void ShowStore(string store){
+        if(busy||checkingLaunch||diskStopped)return;
+        selectedStore=store;shownFilter=-1;
+        HealthFilter(StoreFilter);
+        search.Focus();
+    }
+    string FilterLabel(){return filter==StoreFilter?selectedStore:filterNames[filter];}
     readonly string[] filterNames={"All games","Mod installed","Ready to install","DLSS detected","Blocked","Cached only","LSFG profiles","Encore installed","Configured","Encore ready","Non-Steam games","Check LSFG","RecompLauncher","Needs review","Waiting for gameplay","Matched LSFG profiles","Verified Encore"};
     internal static bool HealthMatch(Game g,int which){
-        bool review=g.ReviewScaling||g.RecompCrash||g.RecompListing||Hardware.Current.ReviewMod(g)||g.HasEncore&&!VerifiedEncore(g);
+        bool review=g.ReviewScaling||g.RecompCrash||g.RecompListing||g.ReviewLaunch;
         switch(which){
             case ReviewFilter:return review;
-            case WaitingFilter:return !review&&g.Scaling!=null&&g.Scaling.NeedsProof;
+            case WaitingFilter:return !review&&!g.BrowseOnly&&g.Scaling!=null&&g.Scaling.NeedsProof;
             case MatchedFilter:return !review&&g.Scaling!=null&&g.Scaling.Ready;
             case VerifiedFilter:return !review&&VerifiedEncore(g);
             default:return true;
@@ -519,6 +606,14 @@ partial class Deck {
         Navigate(0);filter=which;filling=true;search.Clear();filling=false;Filter();
     }
     System.Windows.Controls.Primitives.Popup openMenu;
+    internal static int MenuIndex(int current,int count,Key key){
+        if(count<=0)return -1;
+        if(key==Key.Home)return 0;
+        if(key==Key.End)return count-1;
+        if(key==Key.Up)return current<=0?count-1:current-1;
+        if(key==Key.Down)return (current+1)%count;
+        return -1;
+    }
     void ActionsMenu(Button anchor,IEnumerable<Tuple<string,Action>> choices){
         var panel=Stack();panel.Resources=view.Resources;panel.SetValue(TextBlock.FontFamilyProperty,new Media.FontFamily("Segoe UI"));
         foreach(var choice in choices){
@@ -532,20 +627,29 @@ partial class Deck {
             VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,Focusable=false};
         var popup=new System.Windows.Controls.Primitives.Popup{PlacementTarget=anchor,Placement=System.Windows.Controls.Primitives.PlacementMode.Bottom,AllowsTransparency=true,StaysOpen=false,Child=Box(choicesView,6,Surface,10),VerticalOffset=5};
         panel.AddHandler(Button.ClickEvent,new RoutedEventHandler(delegate{popup.IsOpen=false;}),true);
-        panel.PreviewKeyDown+=delegate(object o,KeyEventArgs e){if(e.Key==Key.Escape){popup.IsOpen=false;anchor.Focus();e.Handled=true;}};
+        KeyboardNavigation.SetTabNavigation(panel,KeyboardNavigationMode.Cycle);
+        panel.PreviewKeyDown+=delegate(object o,KeyEventArgs e){
+            if(e.Key==Key.Escape){popup.IsOpen=false;anchor.Focus();e.Handled=true;return;}
+            var buttons=panel.Children.OfType<Button>().Where(x=>x.IsEnabled).ToList();
+            int i=MenuIndex(buttons.FindIndex(x=>x.IsKeyboardFocusWithin),buttons.Count,e.Key);
+            if(i>=0){buttons[i].Focus();buttons[i].BringIntoView();e.Handled=true;}
+        };
         openMenu=popup;popup.Closed+=delegate{if(openMenu==popup)openMenu=null;};
         popup.IsOpen=true;panel.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
     }
     static Tuple<string,Action> Entry(string text,Action action){return Tuple.Create(text,action);}
     void FilterBar(){
         shownFilter=filter;
+        string prompt=filter==StoreFilter?"Search "+selectedStore:"Search games";
+        Get<TextBlock>("placeholder").Text=prompt;
+        AutomationProperties.SetName(search,prompt);
         var p=Get<StackPanel>("filters");p.Children.Clear();
         foreach(int n in new[]{0,8,-1}){
             Button b=null;bool active=n<0?filter!=0&&filter!=8:filter==n;
             b=Btn(n==0?"All":n==8?"Configured":"Filters",n<0?"\uE71C":null,delegate{
                 if(n<0)ActionsMenu(b,filterNames.Select((s,i)=>Entry((i==filter?"✓  ":"")+s,()=>{filter=i;Filter();})));
                 else{filter=n;Filter();}
-            },false,true,n<0?filterNames[filter]:null);
+            },false,true,n<0?FilterLabel():null);
             b.Padding=new Thickness(10,5,10,5);b.MinHeight=30;b.FontSize=12;b.Margin=new Thickness(0,0,3,0);
             if(active){b.Background=InkBrush("#2C293F");b.Foreground=Purple;}
             Put(p,b);
@@ -571,6 +675,8 @@ partial class Deck {
             var results=new List<Game>();int f=filter;
             foreach(var item in listings){
                 var g=item.Game;
+                if(g.BrowseOnly&&(f==2||f==9))continue;
+                if(f==StoreFilter&&!StoreMatch(g,selectedStore))continue;
                 if(f>=ReviewFilter&&!HealthMatch(g,f))continue;
                 bool installed=g.ListedManaged||g.HasEncore;
                 if(f==1&&!installed||f==2&&(!g.Ready&&!g.EncoreReady||g.External!="")||f==3&&!g.FoundSR&&!g.FoundFG||f==4&&(!g.FoundFG||g.Ready||g.EncoreReady||installed)||f==5&&!g.Deferred||f==6&&g.External==""||f==7&&!g.HasEncore||f==8&&!installed&&g.External==""&&!(g.Recomp&&g.RecompMode=="native")||f==9&&!g.EncoreReady||f==10&&g.Launcher==null&&!g.RecompListing||f==11&&!g.ReviewScaling||f==12&&!g.Recomp&&!g.RecompListing)continue;
@@ -588,13 +694,13 @@ partial class Deck {
             }
             if(prev!=Selected)section=0;
             count.Text=results.Count==games.Count?games.Count.ToString():results.Count+" / "+games.Count;
-            count.ToolTip=filterNames[filter]+" · "+String.Join("  ",drives);
+            count.ToolTip=FilterLabel()+" · "+String.Join("  ",drives);
         }finally{filling=false;}
         if(changeFilter)FilterBar();
         if(rebuilt||prev!=Selected||Selected==null)RefreshDetails();
     }
     void RetireLibrary(){
-        launcherApps=null;
+        appGeneration++;appsLoaded=false;updatePicker=null;launcherApps.Clear();
         if(typing!=null)typing.Stop();
         lastGame=null;profile=null;updatePage=null;section=0;
         games=new List<Game>();indexed=null;listings=null;

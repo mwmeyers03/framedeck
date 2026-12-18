@@ -42,7 +42,7 @@ sealed class InstallWatch {
     }
     internal static bool Allowed(string home,Game g){
         var watch=Load(home);
-        return watch!=null&&(g.Launcher==null||watch.Other)&&g.Install!=null&&g.Root!=null&&watch.Drives.Any(d=>Catalog.Under(g.Root,d));
+        return watch!=null&&!g.BrowseOnly&&(g.Launcher==null||watch.Other)&&g.Install!=null&&g.Root!=null&&watch.Drives.Any(d=>Catalog.Under(g.Root,d));
     }
     internal static InstallWatch Load(string home){
         var scope=Scope(home);if(scope.Length==0)return null;
