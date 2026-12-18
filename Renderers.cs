@@ -230,29 +230,3 @@ sealed class RendererMonitor {
         }catch{return null;}
     }
 }
-
-sealed class RendererView : Form {
-    readonly Timer timer=new Timer{Interval=5000};
-    public RendererView(){
-        Text="FrameDeck   /   Launcher frame generation";
-        ClientSize=new Size(680,425);StartPosition=FormStartPosition.CenterParent;MaximizeBox=false;FormBorderStyle=FormBorderStyle.FixedDialog;
-        BackColor=Color.FromArgb(16,21,29);ForeColor=Color.White;Font=new Font("Segoe UI",10);
-        foreach(bool gta in new[]{true,false}){
-            int y=gta?20:213;
-            var label=new Label{Text=gta?"AMERICAS   /   VODKA":"LICHII   /   VULKAN",ForeColor=Color.FromArgb(140,246,192),AutoSize=true,Left=25,Top=y};
-            Controls.Add(label);
-            var status=new Label{Left=25,Top=y+32,Width=625,Height=57};Controls.Add(status);
-            EventHandler show=delegate{status.Text=RendererFG.Report(gta);};timer.Tick+=show;show(null,null);
-            foreach(bool undo in new[]{false,true}){
-                var b=new Button{Text=undo?"Restore backup":"Configure FG",Left=undo?210:25,Top=y+97,Width=175,Height=38,BackColor=Color.FromArgb(28,36,48),FlatStyle=FlatStyle.Flat};
-                b.Click+=delegate{try{
-                    if(!gta&&RendererFG.Shared&&MessageBox.Show(this,"Lichii shares its global configuration with Eden. Apply this change to both?","Shared profile",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
-                    MessageBox.Show(this,RendererFG.Apply(gta,undo));show(null,null);}catch(Exception ex){MessageBox.Show(this,ex.Message);}};
-                Controls.Add(b);
-            }
-        }
-        Controls.Add(new Label{Top=368,Left=25,Width=630,Height=50,Text="Close the corresponding app before changing settings. The status above comes from the renderer. A configured target does not confirm actual FPS."});
-        timer.Start();
-    }
-    protected override void Dispose(bool disposing){if(disposing)timer.Dispose();base.Dispose(disposing);}
-}

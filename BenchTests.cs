@@ -204,7 +204,22 @@ class BenchTests {
             !RendererFG.Generating(RendererFG.Activity(report+"\nFrame generation (LSFG) idle"))&&!RendererFG.Generating(RendererFG.Activity(ls)),"generation evidence");
         Console.WriteLine("PASS • launcher profiles, scoped rollback, confirmed generation, menu matches and 8-second slowdown guard");
     }
+    static void DashboardTests(){
+        var lines=Enumerable.Range(1,1500).Select(i=>i+","+(i*20)+",20,4,Ada,dlssg-getstate,NA,NA,NA,NA,NA").ToArray();
+        var good=SessionChart.Parse(new StringReader(String.Join("\n",lines)+"\n1501,"));
+        Check(good!=null&&good.Real==50&&good.Estimated==200&&good.Tail==20&&good.Low==50&&good.Mode.StartsWith("4×"),"timing preview");
+        string single=String.Join("\n",lines).Replace("4,Ada","1,Ada");
+        var off=SessionChart.Parse(new StringReader(single));
+        Check(off.Estimated==off.Real&&off.Mode.Contains("No generation"),"unmultiplied menu sample");
+        lines[720]=lines[720].Replace("4,Ada","1,Ada");
+        Check(SessionChart.Parse(new StringReader(String.Join("\n",lines))).Mode.Contains("Mixed"),"mixed FG");
+        lines[750]="bad";
+        Check(SessionChart.Parse(new StringReader(String.Join("\n",lines)))==null,"ignore discontinuous preview");
+        Check(Deck.SearchMatches("Performance · FINAL FANTASY VII REBIRTH","performance ffvii")&&Deck.SearchMatches("007 First Light","firstlight")&&!Deck.SearchMatches("Settings","007"),"quick find");
+        Console.WriteLine("PASS • dashboard timing, incomplete data, mixed frame generation, aliases and search");
+    }
     public static void Main(string[] args){
+        DashboardTests();
         RendererTests();
         GraphicsTests();
         LiveTests();
@@ -320,7 +335,7 @@ class BenchTests {
             Check(Router.Choose(scratch,fallback,ls)==Route.Adaptive,"resume auto");
             Check(!ls.Enabled(g)&&Lossless.Nominal(239)==240,"default target");
             ls.Edit(g,g.Exe,240,false);
-            Check(ls.Enabled(g)&&ls.OwnedPath(g)==g.Exe&&ls.Status(g).Contains("240 FPS"),"auto scale profile");
+            Check(ls.Enabled(g)&&ls.OwnedPath(g)==g.Exe&&ls.OwnedTarget(g)==240&&ls.Status(g).Contains("240 FPS"),"auto scale profile");
             if(!Lossless.Running("LosslessScaling")){
                 ls.Save();
                 Check(File.ReadAllBytes(Directory.GetFiles(scratch,"*.bak").Single()).SequenceEqual(saved),"backup");

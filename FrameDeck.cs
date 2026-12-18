@@ -10,7 +10,7 @@ using System.Text;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-class Game {
+partial class Game {
     public string Name, Root, Dir, Exe, Plugin;
     public string Library,AppId,Reason="",Features="";
     public SteamInfo Info=new SteamInfo();

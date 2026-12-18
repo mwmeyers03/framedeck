@@ -58,6 +58,12 @@ class Lossless {
     static string Title(Game g){return "FrameDeck "+g.AppId+" - "+g.Name;}
     XElement Own(Game g){return profiles.Elements("Profile").Skip(1).FirstOrDefault(x=>Value(x,"Title")==Title(g)&&Match(x,g));}
     public string OwnedPath(Game g){var p=Own(g);return p==null?null:Value(p,"Path");}
+    internal int? OwnedTarget(Game g){
+        var p=Own(g);int fps;
+        if(p==null||Value(p,"FrameGeneration")!="LSFG3"||Value(p,"LSFG3Mode1")!="ADAPTIVE"||
+            !int.TryParse(Value(p,"LSFG3Target"),out fps)||fps<30||fps>600)return null;
+        return fps;
+    }
     // Surface external launcher profiles even if their game drive is excluded.
     // No executable checks or directory reads are made from a profile-only path.
     public void AddListings(System.Collections.Generic.List<Game> entries){
@@ -98,7 +104,7 @@ class Lossless {
         if(matched.Count>1)return "Multiple filters match. Check the profiles in Lossless Scaling.";
         var p=matched.FirstOrDefault()??defaults;
         bool adaptive=Value(p,"FrameGeneration")=="LSFG3"&&Value(p,"LSFG3Mode1")=="ADAPTIVE";
-        return (p==defaults?"Default":"Game profile")+"   /   "+(adaptive?"LSFG 3 Adaptive   •   "+Value(p,"LSFG3Target")+" FPS":"Check mode in Lossless Scaling")+"   /   Auto Scale "+(Auto(p)?"on":"off");
+        return (p==defaults?"Default profile":"Game profile")+"   ·   "+(adaptive?"LSFG 3 Adaptive   ·   "+Value(p,"LSFG3Target")+" FPS":"Check mode in Lossless Scaling")+"   ·   Auto Scale "+(Auto(p)?"on":"off");
     }
     public static bool Running(string process){
         var list=Process.GetProcessesByName(process);
@@ -157,55 +163,59 @@ class Lossless {
     }
 }
 
-class Fallback:Form {
+class Fallback:FrameDialog {
     readonly Game game;
-    NumericUpDown target;
-    Label status,guide,action;
-    Button save,remove;
-    readonly Color mint=Color.FromArgb(140,246,192),ink=Color.FromArgb(16,21,29),dim=Color.FromArgb(196,210,227);
-    Label Line(string text,int y,int h,Color color,float size=10,bool bold=false){
-        var c=new Label{Text=text,ForeColor=color,UseMnemonic=false,AutoEllipsis=true,Font=new Font("Segoe UI",size,bold?FontStyle.Bold:FontStyle.Regular)};
-        c.SetBounds(24,y,631,h);Controls.Add(c);return c;
-    }
-    Button ButtonAt(string text,int x,int width,EventHandler handler){
-        var b=new Button{Text=text,FlatStyle=FlatStyle.Flat,BackColor=mint,ForeColor=ink,Font=new Font("Segoe UI",10,FontStyle.Bold)};
-        b.SetBounds(x,426,width,41);b.Click+=handler;Controls.Add(b);return b;
-    }
-    public Fallback(Game g){
-        game=g;Text="FrameDeck   /   Lossless Scaling";BackColor=ink;ForeColor=Color.White;
-        ClientSize=new Size(680,492);FormBorderStyle=FormBorderStyle.FixedDialog;StartPosition=FormStartPosition.CenterParent;MaximizeBox=false;AutoScroll=true;
-        Line("LSFG ADAPTIVE    /    EXTERNAL FALLBACK",18,26,mint,10,true);
-        Line(g.Name,48,44,Color.White,18,true);
-        status=Line("",100,45,mint,11,true);
-        guide=Line("",148,81,Color.White,10.5f);
-        Line("Auto Scale target",236,28,dim,10,true);
-        target=new NumericUpDown{Minimum=30,Maximum=600,Value=Lossless.Nominal(Benchmark.Rate()),Font=new Font("Segoe UI",12),AccessibleName="LSFG target FPS"};
-        target.SetBounds(180,232,99,35);Controls.Add(target);
-        Line("FPS   ·   Change this for a different monitor.",236,33,dim).SetBounds(290,236,370,35);
-        Line("Auto Scale activates when the game gains focus. Exit Lossless Scaling from the tray before saving. FrameDeck backs up settings.xml and adds a separate game profile. Restart Lossless Scaling afterward.",279,74,dim);
-        action=Line("",354,70,Color.FromArgb(255,201,120));
-        save=ButtonAt("Save Auto Scale",24,190,delegate{Change(false);});
-        remove=ButtonAt("Remove profile",225,186,delegate{Change(true);});
-        ButtonAt("Open Lossless Scaling",422,232,delegate{
-            try{if(Lossless.Running("LosslessScaling"))action.Text="Already running. Open its tray icon to review settings.";
-                else Process.Start("steam://rungameid/993090");}
-            catch(Exception ex){action.Text=ex.Message;}
-        });
+    readonly int displayRate;
+    readonly NumericUpDown target;
+    readonly Label status,guide,action;
+    readonly Button save,remove;
+    public Fallback(Game g):base("Lossless Scaling",730,556,652){
+        game=g;
+        displayRate=Lossless.Nominal(Benchmark.Rate());
+        Caption(Body,"LOSSLESS SCALING    /    LSFG 3 ADAPTIVE",26,18,678,24,Accent,9,true);
+        Caption(Body,g.Name,24,43,682,44,Color.White,19,true);
+        status=Caption(Body,"Checking the game profile…",26,90,678,38,Mint,10,true);
+        var rate=Place(Body,new Panel{BackColor=PanelTint},26,142,678,86,Wide);
+        Caption(rate,"Target FPS",18,10,470,28,Color.White,12,true);
+        Caption(rate,"Auto Scale starts when the game gains focus. Actual FPS can vary.",18,39,492,38,Dim,9.5f);
+        target=Target(rate,555,29,displayRate,"LSFG target FPS");
+        Tips.SetToolTip(target,"Choose a target between 30 and 600 FPS for your display.");
+        Caption(Body,"Before saving",26,244,678,27,Color.White,11,true);
+        Caption(Body,"Close the game and exit Lossless Scaling from its tray icon. FrameDeck backs up settings.xml and saves a separate game profile without extra upscaling.",26,271,678,55,Dim);
+        Caption(Body,"When playing",26,332,678,27,Color.White,11,true);
+        guide=Caption(Body,"Use borderless or windowed mode and keep other frame generators off.",26,359,678,54,Dim);
+        action=Caption(Body,"",26,416,678,54,Gold);
+        remove=Command(Bar,"Remove profile",24,148,delegate{Change(true);});remove.ForeColor=Rose;
+        Command(Bar,"Open Lossless Scaling",300,207,delegate{
+            try{
+                if(Lossless.Running("LosslessScaling"))Feedback("Already running. Use the Lossless Scaling tray icon to review settings.",Dim);
+                else Process.Start("steam://rungameid/993090");
+            }catch(Exception ex){Feedback(ex.Message,Gold);}
+        },false,true);
+        save=Command(Bar,"Save Auto Scale",520,186,delegate{Change(false);},true,true);
         Reload();
+        FinishLayout();
     }
+    void Feedback(string message,Color color){action.ForeColor=color;action.Text=message;}
     void Reload(){
-        save.Enabled=remove.Enabled=false;
+        save.Enabled=remove.Enabled=target.Enabled=remove.Visible=false;
         try{
             var ls=new Lossless(Lossless.FileName);
             status.Text=ls.Status(game);
-            guide.Text="For permitted offline games, turn off other frame generation first. Use borderless or windowed mode. With Lossless Scaling running, focus the game and toggle with "+ls.Shortcut+". Check the FPS overlay.";
-            remove.Enabled=ls.OwnedPath(game)!=null;
-            if(game.HasEncore){guide.Text="Remove Encore in the library before enabling LSFG. This saves Encore in a backup. Do not run two frame generators together.";action.Text="Close the game and use Remove mod first.";return;}
-            save.Enabled=game.Info.Eligible&&!game.Incomplete&&!game.Blocked&&(!Package.Managed(game)||game.CanChange);
-            if(!save.Enabled&&remove.Enabled){action.Text="External profile detected. Change its target in Lossless Scaling, or use Remove profile here.";return;}
-            action.Text=!save.Enabled?"Auto Scale unavailable. Check offline eligibility and mod status. Avoid protected games.":
-                Package.Managed(game)&&game.Current>1?"Saving will switch the managed mod to Off with Undo. Turn off in-game FG too.":"No extra upscaling. The display rate is a target. Actual FPS can be lower.";
-        }catch(Exception ex){action.Text=ex.Message;}
+            bool owned=ls.OwnedPath(game)!=null;
+            target.Value=ls.OwnedTarget(game)??displayRate;
+            guide.Text="Use borderless or windowed mode and turn off other frame generation. Open Lossless Scaling and focus the game. "+(ls.Shortcut.Length>0?"Toggle with "+ls.Shortcut+". ":"")+"Check the FPS overlay.";
+            remove.Visible=remove.Enabled=owned;
+            if(game.HasEncore){
+                Feedback("Close the game and remove Encore in the library first. FrameDeck will back it up.",Gold);
+                return;
+            }
+            save.Enabled=target.Enabled=game.Info.Eligible&&!game.Incomplete&&!game.Blocked&&(!Package.Managed(game)||game.CanChange);
+            if(!save.Enabled)Feedback(owned?"Change this external profile in Lossless Scaling, or remove it here.":
+                "Auto Scale unavailable. Check offline eligibility and mod status. Avoid protected games.",Gold);
+            else if(Package.Managed(game)&&game.Current>1)Feedback("Saving switches the managed mod off. You can undo this in the library. Turn off in-game generation too.",Gold);
+            else Feedback("Use only where permitted in offline games. Reopen Lossless Scaling after saving.",Dim);
+        }catch(Exception ex){status.Text="Profile unavailable";status.ForeColor=Gold;Feedback(ex.Message,Gold);}
     }
     void Change(bool deleting){
         try{
@@ -231,7 +241,8 @@ class Fallback:Form {
                 if(changed)Package.Change(game,1,old,true);
                 throw;
             }
-            game.Inspect();game.ReadProfile(new Lossless(Lossless.FileName));Reload();action.Text="Saved with backup. Open Lossless Scaling to load the new settings.";
-        }catch(Exception ex){action.Text=ex.Message;}
+            game.Inspect();game.ReadProfile(new Lossless(Lossless.FileName));Reload();
+            Feedback((deleting?"Profile removed":"Profile saved")+" with backup. Reopen Lossless Scaling to load the change.",Mint);
+        }catch(Exception ex){Feedback(ex.Message,Gold);}
     }
 }
