@@ -84,6 +84,28 @@ static class SharedScalingTests {
         var xml=XDocument.Load(original);
         var group=Group(xml);
         var paths=group.Element("Path").Value.Split(';');
+        var v4=new XDocument(xml);
+        foreach(var p in v4.Descendants("Profile"))p.SetElementValue("FrameGeneration","LSFG4");
+        Group(v4).SetElementValue("LSFGSize","BALANCED");
+        Group(v4).SetElementValue("LSFG3Target",240);
+        v4.Save(file);
+        var four=new Lossless(file);
+        Check(!four.SharedBlocked&&!four.Custom(first)&&four.OwnedTarget(first)==240&&
+            four.Status(first).Contains("LSFG 4 Adaptive")&&four.ProfileLabel(second).Contains("LSFG 4"),"LSFG 4 shared profile");
+        four.EditSelected(second,paths[1],144);
+        File.WriteAllBytes(file,four.SerializeSettings());
+        four=new Lossless(file);
+        Check(four.OwnedTarget(second)==144&&four.OwnedTarget(first)==240&&
+            XDocument.Load(file).Descendants("FrameGeneration").All(x=>x.Value=="LSFG4"),"v4 target edit");
+        four.EditSelected(second,paths[1],240);
+        File.WriteAllBytes(file,four.SerializeSettings());
+        Check(new Lossless(file).IsShared(second)&&Group(XDocument.Load(file)).Element("LSFGSize").Value=="BALANCED","v4 rejoin");
+        Group(v4).Remove();v4.Save(file);
+        four=new Lossless(file);
+        four.EditSelected(second,paths[1],240);
+        File.WriteAllBytes(file,four.SerializeSettings());
+        Check(Group(XDocument.Load(file)).Element("FrameGeneration").Value=="LSFG4","new games inherit v4");
+        Console.WriteLine("PASS LSFG 4 recognition, Adaptive target edits, shared profile and preserved model");
         group.SetElementValue("LSFG3Target",165);
         group.SetElementValue("DrawFps",false);
         group.SetElementValue("ScalingType","LS1");

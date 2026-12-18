@@ -37,7 +37,7 @@ partial class Lossless {
         int target;
         if(groups.Length!=1||!Auto(group)||group.Elements().Any(e=>e.HasElements)||
             group.Elements().GroupBy(e=>e.Name).Any(s=>s.Count()!=1)||
-            Value(group,"FrameGeneration")!="LSFG3"||Value(group,"LSFG3Mode1")!="ADAPTIVE"||
+            !SupportedFG(group)||Value(group,"LSFG3Mode1")!="ADAPTIVE"||
             !Int32.TryParse(Value(group,"LSFG3Target"),out target)||target<30||target>600)return;
         string raw=Value(group,"Path");
         if(raw.Count(c=>c==';')>=2048)return;
@@ -83,7 +83,7 @@ partial class Lossless {
         if(sample==null){
             sample=new XElement(defaults);
             sample.SetElementValue("AutoScale",true);sample.SetElementValue("ScalingType","Off");
-            sample.SetElementValue("FrameGeneration","LSFG3");sample.SetElementValue("LSFG3Mode1","ADAPTIVE");
+            SelectFG(sample);sample.SetElementValue("LSFG3Mode1","ADAPTIVE");
             sample.SetElementValue("LSFG3Target",target);sample.SetElementValue("DrawFps",true);
         }
         var merge=new HashSet<XElement>();

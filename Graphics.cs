@@ -14,7 +14,7 @@ static class GameGraphics {
     static readonly string[] bond={"ShadowQuality","VolumetricFogQuality","LevelOfDetail","TextureResolution","GlobalIlluminationQuality","QualityProfile","SimulationQuality","DLSSQuality","DLSSFrameGen","ResolutionWidth","ResolutionHeight","RTPathTracingMode","VSync"};
     static readonly string[] unreal={"sg.ShadowQuality","sg.EffectsQuality","sg.ViewDistanceQuality","sg.FoliageQuality","sg.TextureQuality","sg.PostProcessQuality","sg.AntiAliasingQuality","sg.ShadingQuality"};
     internal static bool Supported(string id){return id==Bond||id=="1903340"||id=="2272250"||id=="2909400";}
-    static string IniPath(string id){
+    internal static string IniPath(string id){
         switch(id){
             case "1903340":return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),@"Sandfall\Saved\Config\Windows\GameUserSettings.ini");
             case "2272250":return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),@"FMF2\Saved\Config\Windows\GameUserSettings.ini");

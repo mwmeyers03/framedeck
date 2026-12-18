@@ -328,6 +328,10 @@ class BenchTests {
     }
     [STAThread] public static void Main(string[] args){
         if(args.Length==1&&(args[0]=="--status"||args[0]=="--exit-if-idle")){Deck.Main();return;}
+        try{RunAll(args);Console.WriteLine("All test groups completed.");}
+        catch(Exception ex){Console.Error.WriteLine(ex);Environment.ExitCode=1;}
+    }
+    static void RunAll(string[] args){
         HardwareTests.Run();DisplayTests.Run();TrialOutputTests.Run();LongshotTests.Run();GamePlayTests.Run();CaptureTests.Run();GameArtTests.Run();LauncherPlayTests.Run();FrameReportTests.Run();
         Hardware.Current=Hardware.Classify("NVIDIA GeForce RTX 3080");
         MonitorHealthTests.Run();

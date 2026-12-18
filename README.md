@@ -12,6 +12,15 @@ Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
 
+## Version 42 · Automatic in-game DLSS FG and LSFG 4
+
+**Settings → Enable DLSS FG in game settings** lets Game watch enable an existing DLSS Frame Generation switch after an eligible offline game closes. Full Encore setup includes this by default. On a native RTX 40 or 50 setup with external profiles only, opt in separately to enable native graphics preferences. Switching this option off pauses future automatic edits. No game launches or menu clicks are required for a file check.
+
+* Open **Game setup → Check files** to see the detected file, switch or reason for skipping. Some games write preferences only after their first session. FrameDeck checks again after play.
+* FrameDeck looks for common INI, CFG, JSON and XML files under matching game, executable and Unreal project names in local or roaming app data, Documents, My Games, Saved Games and the installation. It accepts explicit controls such as `bEnableDLSSFrameGeneration`. It does not add keys, edit save data, infer numeric modes or force a different upscaler. CONTROL keeps its versioned editor.
+* Automatic edits require a verified generator, a closed game and no matching active Auto Scale rule. Ambiguous profiles, conflicting settings and unsupported formats stay untouched. The file is checked again before replacement. A nearby `.FrameDeck-DLSSFG-<id>.bak` preserves the original and prevents repeat edits over later choices. Removing Encore attempts to restore just the matching switch. A saved setting cannot confirm gameplay FPS.
+* **Lossless Scaling** recognizes both LSFG 3 and LSFG 4 Adaptive. New games inherit the shared profile or the default model. Target edits retain the model and other options. Both versions currently use the same mode and target fields.
+
 ## Version 41 · Automatic Streamline updates by component
 
 Enable **Auto setup** with the Encore ZIP and turn on **Game watch** for your game drives. FrameDeck checks offline single-player games for an existing DLSS Frame Generation integration. A game can qualify even if its title and build have never appeared in FrameDeck. **Game setup → Check files** lists the proposed DLLs or explains why the installed set was kept.
@@ -387,7 +396,7 @@ A local `dinput8.dll` may handle controller input or load another mod. Its name 
 
 This feature requires a separately installed copy of [Lossless Scaling](https://store.steampowered.com/app/993090/Lossless_Scaling/) with the 3.2.2-style profile schema. Check the mode and shortcut shown. Use a windowed or borderless game and turn off any other frame generation first.
 
-For automatic activation, fully exit the game and Lossless Scaling including the tray icon. Select **Save profile** and confirm the rendering executable. This creates a per-game adaptive LSFG 3 profile using the selected target and no additional spatial upscaling. It switches managed FG to Off. Restart Lossless Scaling and focus the game. Check its overlay. Auto Scale relies on Lossless Scaling's own filters. Each target stays fixed until updated here. Actual performance depends on hardware and the game.
+For automatic activation, fully exit the game and Lossless Scaling including the tray icon. Select **Save profile** and confirm the rendering executable. This uses the selected Adaptive target and preserves the configured LSFG 3 or 4 model. It switches managed FG to Off. Restart Lossless Scaling and focus the game. Check its overlay. Auto Scale relies on Lossless Scaling's own filters. Each target stays fixed until updated here. Actual performance depends on hardware and the game.
 
 FrameDeck backs up `settings.xml` beside the original before replacing it. **Remove profile** deletes that FrameDeck entry and pauses automatic setup for the game. Other profiles are preserved. Restart Lossless Scaling after changes. Recognized matching Auto Scale rules block enabling managed FG. Custom filters, manual toggles and in-game FG cannot all be detected. Avoid stacking generators. FrameDeck never force-quits a game or utility.
 

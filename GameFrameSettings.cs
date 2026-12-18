@@ -7,9 +7,31 @@ using System.Text.RegularExpressions;
 // Game-specific settings are opt-in through the corresponding setup action.
 // Never guess at an enum or rewrite a whole JSON file using a serializer.
 static class GameFrameSettings {
+    const string Native="native-game-fg.txt",OptIn="Enable signed native DLSS FG settings v1";
+    const string Pause="pause-game-fg.txt",OptOut="Keep automatic game preferences off v1";
+    internal static bool Automatic(string home){
+        var preference=AutoInstall.Load(home);
+        return preference.Full&&(preference.External?
+            Hardware.Current.Native&&ScalingApp.Enabled(home,Native,OptIn):
+            !Game.Exists(Path.Combine(home,Pause)));
+    }
+    internal static void SetAutomatic(string home,bool enable){
+        if(AutoInstall.ExternalOnly(home)){
+            if(!Hardware.Current.Native)throw new IOException("Native DLSS FG is unavailable on this GPU.");
+            ScalingApp.Set(home,enable,Native,OptIn);
+        }else ScalingApp.Set(home,!enable,Pause,OptOut);
+    }
     internal static string ControlFile=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         @"Remedy\CONTROLResonant\renderer.ini");
     internal static bool Known(Game g){
+        if(g==null||g.AppId=="3669870")return Control(g);
+        return g.Install!=null&&g.Install.Id==g.AppId&&g.AppId==g.Info.Id&&g.Info.Eligible&&
+            g.Exe!=null&&g.Dir!=null&&g.Plugin!=null&&g.Root!=null&&g.FGPair&&(g.Identified||g.LayoutMatched)&&
+            !g.Learned&&!g.Desktop&&!g.Recomp&&!g.Deferred&&!g.BrowseOnly&&!g.Incomplete&&!g.Blocked&&
+            !g.Ambiguous&&!g.Info.Protected&&!g.Info.Multiplayer&&!g.Info.NeedsNetwork&&
+            (g.Launcher==null||g.Launcher.Store!="Xbox");
+    }
+    static bool Control(Game g){
         return g!=null&&g.AppId=="3669870"&&g.Install!=null&&g.Install.Id==g.AppId&&g.Install.Build=="27132321"&&
             g.Launcher==null&&g.Info.Id==g.AppId&&!g.Deferred&&!g.BrowseOnly&&!g.Ambiguous&&!g.Incomplete&&
             !g.Blocked&&g.Info.Eligible&&RuntimeSet.Trial(g);
@@ -72,6 +94,7 @@ static class GameFrameSettings {
     }
     internal static string ReadSetting(Game g){
         if(!Known(g))return "";
+        if(!Control(g))return GraphicsSwitch.Status(GraphicsSwitch.Find(g));
         if(!File.Exists(ControlFile))return "Waiting for the game's first graphics settings file.";
         string input=Read(Bytes(ControlFile));
         Edit(input,240);
@@ -89,41 +112,76 @@ static class GameFrameSettings {
         return rate;
     }
     internal static bool Pending(Game g){
-        return Known(g)&&File.Exists(ControlFile)&&BackupRate()==0&&Value(Read(Bytes(ControlFile)),"m_eDLSSFGMode")=="0";
+        if(!Known(g))return false;
+        if(!Control(g))return GraphicsSwitch.Pending(GraphicsSwitch.Find(g),g.AppId);
+        return File.Exists(ControlFile)&&BackupRate()==0&&Value(Read(Bytes(ControlFile)),"m_eDLSSFGMode")=="0";
     }
-    internal static string Configure(Game g){
+    internal static string Configure(Game g,string autoHome=null){
         try{
             if(!Known(g))return "";
-            if(Pending(g)){
+            if(autoHome!=null&&!Automatic(autoHome))return "Automatic graphics preferences are off.";
+            if(!Control(g)){
+                var entry=GraphicsSwitch.Find(g);
+                if(!GraphicsSwitch.Pending(entry,g.AppId))return GraphicsSwitch.Status(entry);
+                Change(g,entry,false,autoHome);
+            }else if(Pending(g)){
                 var display=DisplayTarget.Primary(false);
                 if(!display.Known)return "Check the display refresh rate first.";
-                Apply(g,display.Target);
+                Apply(g,display.Target,false,autoHome);
             }
             return ReadSetting(g);
         }catch(Exception ex){if(Game.DiskFault(ex))throw;return "Check the in-game DLSS FG setting. "+ex.Message;}
     }
     internal static void Restore(Game g,bool fallback){
         try{
+            if(!Control(g)){
+                if(!Known(g))return;
+                var entry=GraphicsSwitch.Find(g);
+                if(entry.Key!=null&&entry.Enabled){
+                    bool restored=Change(g,entry,true,null);
+                    if(!restored&&fallback)throw new IOException("Check in-game DLSS FG before switching to LSFG. Your own setting was preserved.");
+                }
+                if(fallback&&entry.Key!=null&&entry.Problem!="")throw new IOException(entry.Problem);
+                return;
+            }
             int rate=BackupRate();
             if(rate!=0&&File.Exists(ControlFile))Apply(g,rate,true);
             if(fallback&&File.Exists(ControlFile)&&Value(Read(Bytes(ControlFile)),"m_eDLSSFGMode")!="0")
                 throw new IOException("Turn off DLSS FG before switching to LSFG.");
         }catch(Exception ex){if(fallback||Game.DiskFault(ex))throw;}
     }
-    internal static bool Apply(Game g,int target,bool restore=false){
-        if(!Known(g)||!File.Exists(ControlFile))return false;
+    static void Check(Game g,bool restore,string autoHome){
+        g.Install.RequireCurrent(g);
+        Lossless.CheckExe(g,g.Exe);
+        if(restore)return;
+        if(autoHome!=null&&(!Automatic(autoHome)||
+            !InstallWatch.Allowed(autoHome,g)||AutoInstall.Held(autoHome,g)||g.TuningPaused))
+            throw new IOException("Automatic setup is paused or excluded.");
+        InstallWatch.RequireEvidence(g);
+        string exe=g.Exe,plugin=g.Plugin;
+        g.RequireOffline();
+        if(!Known(g)||exe!=g.Exe||plugin!=g.Plugin||!g.SignedPair())
+            throw new IOException("The game or its NVIDIA files changed. Scan again.");
+        bool native=Hardware.Current.Native&&!g.HasEncore&&!g.OtherGenerator&&!g.HasLoader(g.Dir)&&!RuntimeSet.Active(g);
+        if(!native&&(!g.HasEncore||!Hardware.Current.Legacy||!g.VerifiedPlugins()||!g.OnlyEncoreConfig))
+            throw new IOException("Verify the configured generator before editing graphics settings.");
+        if(!native){Encore.Verify(g);if(RuntimeSet.Active(g))RuntimeSet.CheckRestore(g);}
+        Lossless.CheckConflict(g);
+        Lossless.CheckExe(g,g.Exe);
+    }
+    static bool Change(Game g,GraphicsSwitch.MatchFile entry,bool restore,string autoHome){
+        return GraphicsSwitch.Write(entry,g.AppId,restore,delegate{
+            Check(g,restore,autoHome);
+            var current=GraphicsSwitch.Find(g);
+            if(current.Path!=entry.Path||current.Key!=entry.Key||current.Problem!="")
+                throw new IOException("The active graphics settings file changed.");
+        });
+    }
+    internal static bool Apply(Game g,int target,bool restore=false,string autoHome=null){
+        if(!Control(g)||!File.Exists(ControlFile))return false;
         Action check=delegate{
-            g.Install.RequireCurrent(g);
-            Lossless.CheckExe(g,g.Exe);
-            if(!restore){
-                bool native=Hardware.Current.Native&&!g.HasEncore&&g.FoundFG&&!g.OtherGenerator&&
-                    !g.HasLoader(g.Dir)&&g.SignedPair()&&!RuntimeSet.Active(g);
-                if(!native&&(!g.HasEncore||!Hardware.Current.Legacy||!g.VerifiedPlugins()||!g.OnlyEncoreConfig))
-                    throw new IOException("Verify the configured generator before editing graphics settings.");
-                if(!native){Encore.Verify(g);if(RuntimeSet.Active(g))RuntimeSet.CheckRestore(g);}
-                if(BackupRate()!=0)throw new IOException("Existing preference preserved.");
-                Lossless.CheckConflict(g);
-            }
+            Check(g,restore,autoHome);
+            if(!restore&&BackupRate()!=0)throw new IOException("Existing preference preserved.");
         };
         check();
         return Write(ControlFile,target,restore,check);

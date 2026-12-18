@@ -129,7 +129,7 @@ static class Router {
             throw new IOException("Automatic setup changed. Existing game files will be preserved.");
         InstallWatch.RequireEvidence(g);
     }
-    static void ToEncore(Game g,string zip,string sdk,Action recheck){
+    static void ToEncore(Game g,string zip,string sdk,Action recheck,string autoHome=null){
         bool upgrade=sdk!=null;
         Hardware.RequireLegacy();
         if(upgrade)RuntimeSet.Preflight(g);
@@ -156,7 +156,7 @@ static class Router {
         }
         g.Inspect(true);g.ReadProfile(Read());
         g.Decision=upgrade?"Encore Dynamic with upgraded NVIDIA files. Use Restore originals to undo.":"Encore Dynamic installed.";
-        if(GameFrameSettings.Known(g))g.Decision+=" "+GameFrameSettings.Configure(g);
+        if(GameFrameSettings.Known(g))g.Decision+=" "+GameFrameSettings.Configure(g,autoHome);
     }
     internal static void CheckFallback(Game g,string exe,Lossless settings,int rate){
         if(settings==null||g.Install==null||String.IsNullOrEmpty(g.AppId)||!g.AppId.All(Char.IsDigit)||g.Install.Id!=g.AppId||!String.Equals(g.Install.Root,g.Root,StringComparison.OrdinalIgnoreCase)||
@@ -265,7 +265,7 @@ static class Router {
                         if(background)InstallWatch.CheckExternal(g,preference.External);
                         SaveExternal(home,g,RenderExe(g),rate);
                         g.Decision="Auto Scale enabled.";
-                    }else ToEncore(g,zip,p.Item2==Route.Upgrade?sdk:null,delegate{EnsureConsent(home,g,preference,background);});
+                    }else ToEncore(g,zip,p.Item2==Route.Upgrade?sdk:null,delegate{EnsureConsent(home,g,preference,background);},home);
                     count++;
                 }catch(Exception ex){
                     if(Game.DiskFault(ex))throw;

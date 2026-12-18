@@ -63,6 +63,47 @@ static class DiscoveryTests {
         Console.WriteLine("PASS unlisted Streamline inventories, sibling paths, version ceilings and component identity");
     }
     static void Generation(string home){
+        var folder=Directory.CreateDirectory(Path.Combine(home,"GraphicsFixture")).FullName;
+        string ini=Path.Combine(folder,"GameUserSettings.ini"),json=Path.Combine(folder,"graphics.json");
+        Func<GraphicsSwitch.MatchFile> find=()=>GraphicsSwitch.Find(GraphicsSwitch.Files(new[]{folder}));
+        Check(find().Path==null,"wait for first run");
+        string baseText="[Graphics]\r\nbEnableDLSSFrameGeneration = False ; original\r\nOther=7\r\nbUseFSR3FrameGeneration=False\r\n";
+        File.WriteAllText(ini,baseText,new UTF8Encoding(true));
+        Check(GraphicsSwitch.Pending(find(),"101"),"recognize late file");
+        Reject(()=>GraphicsSwitch.Write(find(),"101",false,()=>File.AppendAllText(ini,"User=3\r\n")),"concurrent edit");
+        Check(GraphicsSwitch.Write(find(),"101",false,delegate{})&&find().Enabled&&
+            File.ReadAllText(ini)==baseText.Replace(" = False"," = True")+"User=3\r\n"&&File.ReadAllBytes(ini).Take(3).SequenceEqual(Encoding.UTF8.GetPreamble()),"selective INI switch with BOM");
+        File.WriteAllText(ini,File.ReadAllText(ini).Replace("Other=7","Other=8"));
+        Check(GraphicsSwitch.Write(find(),"101",true,delegate{})&&File.ReadAllText(ini).Contains("Other=8")&&!find().Enabled,"restore only FG");
+        File.WriteAllText(json,"{\"graphics\":{\"DLSS_Frame_Generation\":false},\"volume\":1}");
+        Reject(()=>find(),"ambiguous files");
+        File.Delete(ini);
+        Check(GraphicsSwitch.Write(find(),"101",false,delegate{})&&find().Enabled&&File.ReadAllText(json).Contains("\"volume\":1"),"JSON switch");
+        File.WriteAllText(json,File.ReadAllText(json).Replace("true","false"));
+        Check(!GraphicsSwitch.Pending(find(),"101"),"keep later manual change");
+        Check(GraphicsSwitch.Parse(ini,"r.Streamline.DLSSG.Enable=0").On=="1","explicit console variable");
+        Check(GraphicsSwitch.Parse(ini,"bEnableDLSSFrameGeneration=False\nbEnableFSR3FrameGeneration=True").Problem!="","competing generator");
+        Check(GraphicsSwitch.Parse(ini,"bEnableDLSSFrameGeneration=False\nbEnableDLSS=false").Problem!="","manual upscaler choice");
+        Check(GraphicsSwitch.Parse(ini,"DLSSQuality=3\nFrameGeneration=Off\n; DLSSFG=false")==null,"no ambiguous switch");
+        Reject(()=>GraphicsSwitch.Parse(ini,"DLSSFG=2"),"unknown numeric mode");
+        Reject(()=>GraphicsSwitch.Parse(json,"{\"DLSSFG\":false,\"DLSSFG\":true}"),"duplicate switch");
+        Check(GraphicsSwitch.Parse("video.xml","<Video><DLSSFrameGeneration value=\"false\" /></Video>").On=="true","XML attribute");
+        Check(GraphicsSwitch.Parse("video.xml","<Video><DLSSFG>Off</DLSSFG></Video>").On=="On","XML text");
+        Reject(()=>GraphicsSwitch.Parse("video.xml","<!DOCTYPE x><x><DLSSFG>Off</DLSSFG></x>"),"XML DTD");
+        File.WriteAllText(ini,"bEnableFSR3FrameGeneration=True");
+        Check(find().Problem!="","cross-file generator conflict");
+        var gpu=Hardware.Current;
+        string native=Directory.CreateDirectory(Path.Combine(home,"Native")).FullName;
+        try{
+            Hardware.Current=Hardware.Classify("NVIDIA GeForce RTX 5060");
+            AutoInstall.External(native);
+            Check(!GameFrameSettings.Automatic(native),"external only has no preference access");
+            GameFrameSettings.SetAutomatic(native,true);
+            Check(GameFrameSettings.Automatic(native)&&AutoInstall.ExternalOnly(native),"native graphics only");
+            GameFrameSettings.SetAutomatic(native,false);
+            Check(!GameFrameSettings.Automatic(native),"native consent revoked");
+        }finally{Hardware.Current=gpu;}
+        Console.WriteLine("PASS graphics file discovery, late INI, JSON, rollback, concurrent writes and conflicts");
         string sample="[GPU-PERF] fg_on=1 fg_actual_multiplier=2 fg_requested_multiplier=4";
         Check(Game.Evidence(sample)==2&&Game.Evidence(sample.Replace("fg_on=1","fg_on=0"))==0&&
             Game.Evidence(sample.Replace("fg_actual_multiplier","fg_applied_multiplier"))==0,"actual generation evidence");

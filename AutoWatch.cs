@@ -41,7 +41,7 @@ partial class Deck {
     string WatchConsent(){
         return Hardware.Current.Legacy&&!AutoInstall.ExternalOnly(Home)?
             "FrameDeck can install the verified third-party Encore DLL in eligible offline single-player games, including missed installs on shared LSFG. Supported graphics settings can be backed up and enabled automatically.":
-            Hardware.Current.Native&&!AutoInstall.ExternalOnly(Home)?"FrameDeck can enable built-in DLSS FG on supported builds with a backup. Game DLLs stay unchanged.":"Only eligible external LSFG profiles can be added. Game DLLs stay unchanged.";
+            Hardware.Current.Native&&GameFrameSettings.Automatic(Home)?"FrameDeck can enable built-in DLSS FG on supported builds with a backup. Game DLLs stay unchanged.":"Only eligible external LSFG profiles can be added. Game DLLs stay unchanged.";
     }
     void ToggleWatch(){
         if(busy)return;

@@ -54,7 +54,7 @@ partial class Deck {
     void ChooseInGame(Game g){
         bool native=Hardware.Current.Native&&GameFrameSettings.Known(g)&&g.FGPair;
         if(!Confirm(g,"Use the game’s own frame generation? This removes only its matching FrameDeck Auto Scale rule and pauses automatic setup for this game. Lossless Scaling may briefly restart. "+
-            (native?"FrameDeck will back up compatible settings before enabling DLSS FG at the display target.":"Select a supported generator in the game’s graphics menu.")+" No mod is installed."))return;
+            (native?"FrameDeck will back up compatible settings before enabling an existing DLSS FG switch.":"Select a supported generator in the game’s graphics menu.")+" No mod is installed."))return;
         Execute(g,delegate{
             AutoInstall.UseGame(Home,g);
             if(native)return "In-game controls selected. "+GameFrameSettings.Configure(g);

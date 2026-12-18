@@ -196,7 +196,7 @@ partial class Deck : Form {
             AutoInstall.External(Home);UpdateAuto();return true;
         }
         if(!SelectEncore())return false;
-        string note="Automatically choose the frame generator on each scan?\n\n• Use Encore Dynamic in verified offline games, including new titles.\n• On watched drives, back up and update older NVIDIA plugins from the verified SDK when needed.\n• Add LSFG Adaptive profiles for eligible fallback games. Lossless Scaling may restart to load changes.\n\nOnly proceed if you trust this release and the games permit mods. Protected titles, custom profiles and excluded drives are skipped.\n\n"+encoreZip;
+        string note="Automatically choose the frame generator on each scan?\n\n• Use Encore Dynamic in verified offline games, including new titles.\n• On watched drives, back up and update older NVIDIA plugins when needed and enable recognized DLSS FG settings with a backup.\n• Add LSFG Adaptive profiles for eligible fallback games. Lossless Scaling may restart to load changes.\n\nOnly proceed if you trust this release and the games permit mods. Protected titles, custom profiles and excluded drives are skipped.\n\n"+encoreZip;
         if(!FlowDialog.Confirm(this,"Enable Auto setup",note,"Enable Auto setup"))return false;
         AutoInstall.Save(Home,encoreZip,true,true);UpdateAuto();return true;
     }

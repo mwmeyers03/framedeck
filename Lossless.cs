@@ -14,9 +14,24 @@ partial class Lossless {
     readonly byte[] initial;
     string previous;byte[] written;
     internal bool Saved {get{return previous!=null;}}
+    // LSFG 4 keeps the LSFG3Mode1 and LSFG3Target field names. The generator
+    // belongs to the profile, so a target edit must never change its version.
+    static bool SupportedFG(XElement p){
+        string fg=Value(p,"FrameGeneration");
+        return fg=="LSFG3"||fg=="LSFG4";
+    }
+    static string Model(XElement p){return Value(p,"FrameGeneration")=="LSFG4"?"LSFG 4":"LSFG 3";}
+    static string AdaptiveLabel(XElement p,int fps){return (Value(p,"FrameGeneration")=="LSFG4"?"LSFG 4":"LSFG")+" Adaptive "+fps;}
+    static void SelectFG(XElement p){
+        string mode=Value(p,"FrameGeneration");
+        if(SupportedFG(p))return;
+        if(mode.StartsWith("LSFG",StringComparison.Ordinal)&&mode!="LSFG2"&&mode!="LSFG1")
+            throw new IOException("Unknown Lossless Scaling version. Profile preserved.");
+        p.SetElementValue("FrameGeneration","LSFG3");
+    }
     public bool Custom(Game g){
         var owned=Own(g);
-        return Auto(defaults)||profiles.Elements("Profile").Skip(1).Any(x=>(Match(x,g)||Value(x,"Title")==Title(g))&&(x!=owned||!Auto(x)||Value(x,"FrameGeneration")!="LSFG3"||Value(x,"LSFG3Mode1")!="ADAPTIVE"||Value(x,"Path").Contains(";")));
+        return Auto(defaults)||profiles.Elements("Profile").Skip(1).Any(x=>(Match(x,g)||Value(x,"Title")==Title(g))&&(x!=owned||!Auto(x)||!SupportedFG(x)||Value(x,"LSFG3Mode1")!="ADAPTIVE"||Value(x,"Path").Contains(";")));
     }
     public void RevertLastSave(){
         if(previous==null||Running("LosslessScaling")||!written.SequenceEqual(Snapshot(path))||!initial.SequenceEqual(File.ReadAllBytes(previous)))
@@ -108,7 +123,7 @@ partial class Lossless {
     public string OwnedPath(Game g){var p=Own(g);return p==null?null:Value(p,"Path");}
     internal int? OwnedTarget(Game g){
         var p=Own(g);int fps;
-        if(p==null||Value(p,"FrameGeneration")!="LSFG3"||Value(p,"LSFG3Mode1")!="ADAPTIVE"||
+        if(p==null||!SupportedFG(p)||Value(p,"LSFG3Mode1")!="ADAPTIVE"||
             !int.TryParse(Value(p,"LSFG3Target"),out fps)||fps<30||fps>600)return null;
         return fps;
     }
@@ -121,26 +136,26 @@ partial class Lossless {
             if(!name.Success||!Auto(p)||!System.Text.RegularExpressions.Regex.IsMatch(file,@"^[A-Za-z]:\\[^:*?""<>|;]+\.exe$",System.Text.RegularExpressions.RegexOptions.IgnoreCase)||
                 file.Contains("..")||file.Length>256||entries.Any(g=>!string.IsNullOrEmpty(g.Root)&&file.StartsWith(g.Root.TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase)))continue;
             int fps;
-            if(!int.TryParse(Value(p,"LSFG3Target"),out fps)||Value(p,"LSFG3Mode1")!="ADAPTIVE"||Value(p,"FrameGeneration")!="LSFG3")continue;
+            if(!int.TryParse(Value(p,"LSFG3Target"),out fps)||Value(p,"LSFG3Mode1")!="ADAPTIVE"||!SupportedFG(p))continue;
             string root=Path.GetDirectoryName(file);
-            entries.Add(new Game{Desktop=name.Groups[1].Value=="Desktop",Name=name.Groups[2].Value,Root=root,Library=root,Deferred=true,External="LSFG Adaptive "+fps,
+            entries.Add(new Game{Desktop=name.Groups[1].Value=="Desktop",Name=name.Groups[2].Value,Root=root,Library=root,Deferred=true,External=AdaptiveLabel(p,fps),
                 Features=name.Groups[1].Value+" profile",Reason="Listed from Lossless Scaling. Manage this external launcher profile in Lossless Scaling."});
         }
     }
     public string ProfileLabel(Game g){
         foreach(var p in profiles.Elements("Profile").Skip(1)){
             string path=Value(p,"Path");
-            if(!Auto(p)||Value(p,"FrameGeneration")!="LSFG3")continue;
+            if(!Auto(p)||!SupportedFG(p))continue;
             if(g.Deferred){
                 if(string.IsNullOrEmpty(g.AppId)||string.IsNullOrEmpty(g.Library)||
                    !Value(p,"Title").StartsWith("FrameDeck "+g.AppId+" - ",StringComparison.Ordinal)||
                    !path.StartsWith(g.Library.TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase))continue;
             }else if(g.Root==null||!Match(p,g))continue;
             int fps;
-            if(Value(p,"LSFG3Mode1")=="ADAPTIVE"&&int.TryParse(Value(p,"LSFG3Target"),out fps))return "LSFG Adaptive "+fps;
-            return "LSFG 3";
+            if(Value(p,"LSFG3Mode1")=="ADAPTIVE"&&int.TryParse(Value(p,"LSFG3Target"),out fps))return AdaptiveLabel(p,fps);
+            return Model(p);
         }
-        if(!g.Deferred&&g.Install!=null&&profiles.Elements("Profile").Skip(1).Any(p=>Auto(p)&&Value(p,"FrameGeneration")=="LSFG3"&&Value(p,"Title")==Title(g)))
+        if(!g.Deferred&&g.Install!=null&&profiles.Elements("Profile").Skip(1).Any(p=>Auto(p)&&SupportedFG(p)&&Value(p,"Title")==Title(g)))
             return "LSFG path changed";
         return "";
     }
@@ -153,8 +168,8 @@ partial class Lossless {
         var matched=profiles.Elements("Profile").Skip(1).Where(x=>Match(x,g)).ToList();
         if(matched.Count>1)return "Multiple filters match. Check the profiles in Lossless Scaling.";
         var p=matched.FirstOrDefault()??defaults;
-        bool adaptive=Value(p,"FrameGeneration")=="LSFG3"&&Value(p,"LSFG3Mode1")=="ADAPTIVE";
-        return (p==defaults?"Default profile":Shared(p)?"Shared games profile":"Game profile")+"   ·   "+(adaptive?"LSFG 3 Adaptive   ·   "+Value(p,"LSFG3Target")+" FPS":"Check mode in Lossless Scaling")+"   ·   Auto Scale "+(Auto(p)?"on":"off");
+        bool adaptive=SupportedFG(p)&&Value(p,"LSFG3Mode1")=="ADAPTIVE";
+        return (p==defaults?"Default profile":Shared(p)?"Shared games profile":"Game profile")+"   ·   "+(adaptive?Model(p)+" Adaptive   ·   "+Value(p,"LSFG3Target")+" FPS":"Check mode in Lossless Scaling")+"   ·   Auto Scale "+(Auto(p)?"on":"off");
     }
     // A filter can name a window or a process. A basename match is enough
     // to defer a restart. Never inspect another process to resolve its path.
@@ -263,7 +278,7 @@ partial class Lossless {
         else profile.SetElementValue("Path",exe);
         profile.SetElementValue("AutoScale",true);
         if(old==null&&(shared==null||g.Desktop))profile.SetElementValue("ScalingType","Off");
-        profile.SetElementValue("FrameGeneration","LSFG3");
+        SelectFG(profile);
         profile.SetElementValue("LSFG3Mode1","ADAPTIVE");
         profile.SetElementValue("LSFG3Target",target);
         if(old==null&&(shared==null||g.Desktop))profile.SetElementValue("DrawFps",true);
