@@ -43,7 +43,7 @@ static class Router {
         if(!GameType(g)||g.AppId==null||g.AppId!=g.Info.Id)return Decide(g,Route.Skip,"No verified game launch record.");
         if(AutoInstall.Held(home,g))return Decide(g,Route.Keep,"Manual choice preserved.");
         if(g.TuningPaused)return Decide(g,Route.Keep,"Tuning paused. No automatic setup changes.");
-        if(ls!=null&&ls.Custom(g))return Decide(g,Route.Keep,"Custom Lossless Scaling profile preserved.");
+        if(ls!=null&&(ls.Custom(g)||ls.StaleShared(g)||ls.SharedBlocked||ls.OwnedPath(g)!=null&&!ls.Enabled(g)))return Decide(g,Route.Keep,"Custom Lossless Scaling profile preserved.");
         if(g.OtherGenerator)return Decide(g,Route.Skip,"Another frame generator is already present.");
         var gpu=Hardware.Current;
         if(gpu.AvoidExternal(g))return Decide(g,Route.Keep,gpu.Guide(g));
@@ -102,19 +102,39 @@ static class Router {
         else AutoInstall.SaveManual(home,g,ls,exe,false,ls.Save);
         g.ReadProfile(Read());
     }
-    static void ToEncore(Game g,string zip,bool upgrade){
+    internal static void ManualEncore(string home,Game g,string zip,bool trial){
         Hardware.RequireLegacy();
-        g.GuardEncore();
+        if(g.BrowseOnly||g.Deferred||g.Ambiguous||g.Blocked||g.Incomplete||g.HasEncore||!g.Info.Eligible||
+            g.Install==null||g.Recomp||g.OtherGenerator||g.TuningPaused||RuntimeSet.Active(g)||Package.Managed(g))
+            throw new IOException("Review the game and existing graphics settings before switching.");
+        InstallWatch.RequireEvidence(g);
+        if(trial)RuntimeSet.CheckTrial(g);else {g.GuardEncore();if(!g.VerifiedPlugins())throw new IOException("Verify the NVIDIA plugins first.");}
+        Encore.CheckZip(zip);
+        var ls=Read();
+        if(ls!=null&&(ls.Custom(g)||ls.StaleShared(g)||ls.SharedBlocked||ls.Enabled(g)&&!String.Equals(ls.OwnedPath(g),g.Exe,StringComparison.OrdinalIgnoreCase)))
+            throw new IOException("Review the saved filters in Lossless Scaling. Only this game's exact rule can be replaced.");
+        using(var session=new Session()){
+            if(ls!=null&&ls.Enabled(g))session.Pause();
+            ToEncore(g,zip,trial,trial);
+            AutoInstall.Hold(home,g,false);
+        }
+    }
+    static void ToEncore(Game g,string zip,bool upgrade,bool trial=false){
+        Hardware.RequireLegacy();
+        if(trial)RuntimeSet.CheckTrial(g);
+        else if(upgrade)g.Guard(false);
+        else g.GuardEncore();
         string sdk=upgrade?RuntimeSet.Acquire():null;
         Encore.CheckZip(zip);
         var ls=Read();string old=null;
+        if(ls!=null&&ls.Custom(g))throw new IOException("Custom Lossless Scaling settings changed.");
         if(ls!=null&&ls.Enabled(g)){
             old=ls.OwnedPath(g);
-            if(old==null||ls.Custom(g))throw new IOException("Existing profile belongs to the user.");
+            if(old==null||!String.Equals(old,g.Exe,StringComparison.OrdinalIgnoreCase))throw new IOException("Existing profile targets a different executable.");
             ls.Edit(g,old,0,true);ls.Save();
         }
         try{
-            if(upgrade)RuntimeSet.Apply(g,sdk);
+            if(upgrade)RuntimeSet.Apply(g,sdk,trial);
             Encore.Install(g,zip);
         }catch{
             if(!Encore.Managed(g)){
@@ -125,6 +145,7 @@ static class Router {
         }
         g.Inspect(true);g.ReadProfile(Read());
         g.Decision=upgrade?"Encore Dynamic with upgraded NVIDIA files. Use Restore originals to undo.":"Encore Dynamic installed.";
+        if(GameFrameSettings.Known(g))g.Decision+=" "+GameFrameSettings.Configure(g);
     }
     internal static void CheckFallback(Game g,string exe,Lossless settings,int rate){
         if(settings==null||g.Install==null||String.IsNullOrEmpty(g.AppId)||!g.AppId.All(Char.IsDigit)||g.Install.Id!=g.AppId||!String.Equals(g.Install.Root,g.Root,StringComparison.OrdinalIgnoreCase)||
@@ -170,6 +191,8 @@ static class Router {
                 if(ScalingApp.Pending||Lossless.Running("LosslessScaling"))
                     throw new IOException("Exit Lossless Scaling from the tray before switching generators.");
             }
+            if(GameFrameSettings.Known(g))GameFrameSettings.Restore(g,fallback);
+            else if(fallback&&g.AppId=="3669870")throw new IOException("This CONTROL build changed. Restore originals and check in-game FG first.");
             AutoInstall.Hold(home,g,true);
             string backup=g.HasEncore?Encore.Remove(g,false):null;
             try{

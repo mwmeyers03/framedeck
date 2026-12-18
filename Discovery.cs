@@ -160,6 +160,18 @@ partial class Game {
     internal bool Discovered,EncoreReady,Ambiguous,Inferred;
     internal string DiscoveryNote="",SrFile;
     readonly List<string> fgFiles=new List<string>(),slFiles=new List<string>(),srFiles=new List<string>(),markers=new List<string>();
+    internal bool FGPair {get{return fgFiles.Count==1&&slFiles.Count==1&&
+        SamePath(Path.GetDirectoryName(fgFiles[0]),Path.GetDirectoryName(slFiles[0]));}}
+    internal bool SignedPair(){
+        return FGPair&&fgFiles.Concat(slFiles).All(f=>SteamInstall.Regular(f)&&X64(f,true)&&NvidiaFile.Trusted(f));
+    }
+    internal string FGDescription {get{
+        if(Deferred||Incomplete||Ambiguous)return "";
+        if(FoundFG)return FGPair?"DLSS Frame Generation and Streamline files found.":"DLSS FG library found. No unique matching Streamline pair.";
+        if(FoundSR&&AppId=="2627260"&&Install!=null&&Install.Build=="22187166")
+            return "DLSS upscaling only. Encore cannot add FG to this Streamline build. Use LSFG Adaptive.";
+        return FoundSR?"DLSS upscaling found. No DLSS FG library detected.":"";
+    }}
     internal bool ListedTitle {get{string id;return !Inferred&&Exe!=null&&Reviewed.TryGetValue(Path.GetFileName(Exe),out id)&&id==AppId;}}
     internal bool Identified {get{return ListedTitle||Discovered;}}
     void StartProbe(){
@@ -197,6 +209,10 @@ partial class Game {
             if(!name.EndsWith(".exe")||new[]{"server","launch","editor","setup","uninstall","config","tool","crash","update","redist","benchmark","helper","anticheat","shipping_cmd","protected","bootstrap","diagnostic","cmd.exe","powershell"}.Any(name.Contains))return null;
             var path=Path.Combine(Root,rel);
             if(!Catalog.Under(path,Root))return null;
+            // Steam can list absent internal profiling builds next to the retail EXE.
+            // Unknown alternatives and installed debug builds still require review.
+            if((SamePath(rel,@"profile\Game_x64_prof.exe")||SamePath(rel,@"development\Game_x64_dev.exe"))&&
+                !Exists(Path.GetDirectoryName(path)))continue;
             files.Add(path);
         }
         if(files.Count!=1||Shipping.Count>1)return null;

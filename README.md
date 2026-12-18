@@ -12,6 +12,16 @@ Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
 
+## Version 39 · Check frame generation without launching a game
+
+Open **Game setup → Check files**. FrameDeck shows DLSS upscaling, the DLSS FG library and its matching Streamline plugin separately from any Lossless Scaling profile. For eligible installations it checks local NVIDIA signatures, verified Encore files and supported saved graphics settings. Recent Encore logs can show whether actual generation was observed. A saved target, requested multiplier or inactive menu alone cannot tell you the gameplay frame rate.
+
+- **Auto setup and Game watch** prioritize compatible Encore installations on RTX 30 series before adding LSFG. After two stable observations the full watch also rechecks missed eligible games, including matches on the shared profile. It respects manual choices, exclusions, conflicting loaders, disabled filters and custom rules. External-only mode grants no mod permission.
+- **Use in-game FG** lets you select the game's own controls, including on multiplayer titles. It pauses automatic setup for that game and removes only the matching managed LSFG path. Use **Resume auto** to clear the preference. Online and protected games never get an Encore override. A game and GPU must support the selected feature.
+- **CONTROL Resonant** has an optional reviewed update for Steam build 27132321. **Update & enable** checks original hashes and NVIDIA signatures, saves the original files and sets DLSS FG on the compatible version 58 graphics profile when DLSS upscaling is selected and FSR FG is off. If the game has yet to write its profile, the full watch checks again after exit. Restore originals backs out the matching edit and preserves unrelated settings. On RTX 40 and 50 series the supported native option needs no mod.
+- **Ninja Gaiden 4** Steam build 22187166 has DLSS upscaling. Its existing Streamline integration prevents Encore's experimental added generation path. Use Adaptive LSFG with a windowed or borderless game and keep other generators off.
+- **Library artwork** supports modern Steam capsules, Epic portraits, RecompLauncher grids, Xbox assets and local icons. **Choose image** stores a copy under the local FrameDeck artwork folder. **Use automatic** removes the copy. Artwork lookup stays local.
+
 ## Version 38 · Keep LSFG for a game
 
 Saving an Adaptive profile in FrameDeck or switching from Encore to LSFG now saves a preference for that game. To keep an existing verified profile, choose **Game setup → Keep LSFG**. This changes only the local preference. Lossless Scaling can stay open. FrameDeck preserves the choice through updates when the store, installation and rendering executable still match.

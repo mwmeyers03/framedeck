@@ -33,6 +33,29 @@ static class DiscoveryTests {
             }
         }
     }
+    static void Generation(string home){
+        string sample="[GPU-PERF] fg_on=1 fg_actual_multiplier=2 fg_requested_multiplier=4";
+        Check(Game.Evidence(sample)==2&&Game.Evidence(sample.Replace("fg_on=1","fg_on=0"))==0&&
+            Game.Evidence(sample.Replace("fg_actual_multiplier","fg_applied_multiplier"))==0,"actual generation evidence");
+        string path=Path.Combine(home,"renderer.ini");
+        string input="{\r\n\"objectType\": \"rend::UserRendererSettings\",\r\n\"objectVersion\": 58,\r\n"+
+            "\"m_eSSAAMethod\": 2,\r\n\"m_eFSRFGMode\": 0,\r\n\"m_eDLSSFGMode\": 0,\r\n"+
+            "\"m_fDLSSFGTargetFrameRate\": 360.0,\r\n\"other\": 77\r\n}";
+        string expected=input.Replace("DLSSFGMode\": 0","DLSSFGMode\": 1").Replace("360.0","240.0");
+        Check(GameFrameSettings.Edit(input,240)==expected,"preserve unrelated settings");
+        Reject(()=>GameFrameSettings.Edit(input.Replace("FSRFGMode\": 0","FSRFGMode\": 1"),240),"stacking FG");
+        Reject(()=>GameFrameSettings.Edit(input.Replace("58","59"),240),"unknown renderer version");
+        Reject(()=>GameFrameSettings.Edit(input.Replace("other","m_eDLSSFGMode"),240),"duplicate graphics key");
+        File.WriteAllText(path,input,Encoding.UTF8);
+        Reject(()=>GameFrameSettings.Write(path,240,false,()=>File.AppendAllText(path," ")),"concurrent settings save");
+        File.WriteAllText(path,input,Encoding.UTF8);
+        Check(GameFrameSettings.Write(path,240,false,delegate{})&&File.ReadAllText(path)==expected&&
+            File.ReadAllText(path+".FrameDeck-DLSS-240.bak")==input,"graphics write and backup");
+        Check(!GameFrameSettings.Write(path,240,false,delegate{}),"no second edit");
+        File.WriteAllText(path,expected.Replace("77","78"));
+        Check(GameFrameSettings.Write(path,240,true,delegate{})&&File.ReadAllText(path)==input.Replace("77","78"),"selective rollback");
+        Console.WriteLine("PASS DLSS settings, rollback, stale writes and actual frame generation evidence");
+    }
     internal static void Run(){
         string old=RuntimeSet.Home;
         string home=Path.Combine(Path.GetTempPath(),"FrameDeck-"+Guid.NewGuid().ToString("N"));
@@ -41,6 +64,7 @@ static class DiscoveryTests {
         Directory.CreateDirectory(root);
         try{
             RuntimeSet.Home=home;
+            Generation(home);
             string drive=Path.GetPathRoot(home);
             var watch=new InstallWatch{Drives=new[]{drive}};
             var index=Path.Combine(apps,"libraryfolders.vdf");
@@ -61,6 +85,13 @@ static class DiscoveryTests {
             Cache(home,"Future.exe");
             g.Info=SteamInfo.Load(home,new HashSet<string>{entry.Id})[entry.Id];
             Check(g.Info.Eligible&&g.LaunchTarget()==exe,"new x64 title");InstallWatch.RequireEvidence(g);
+            g.Info.LaunchFiles.Add(@"profile\Game_x64_prof.exe");
+            g.Info.LaunchFiles.Add(@"development\Game_x64_dev.exe");
+            Check(g.LaunchTarget()==exe,"absent development builds do not hide the retail game");
+            Directory.CreateDirectory(Path.Combine(root,"profile"));
+            File.Copy(exe,Path.Combine(root,g.Info.LaunchFiles[1]));
+            Check(g.LaunchTarget()==null,"installed alternate executable is ambiguous");
+            g.Info.LaunchFiles.Clear();g.Info.LaunchFiles.Add("Future.exe");
             g.Info.LaunchFiles.Add("Other.exe");Check(g.LaunchTarget()==null,"ambiguous");
             Reject(()=>InstallWatch.RequireEvidence(g),"changed Steam metadata");
             g.Info.LaunchFiles.Clear();g.Info.LaunchFiles.Add(@"..\Future.exe");Check(g.LaunchTarget()==null,"escape");
@@ -98,6 +129,18 @@ static class DiscoveryTests {
             Check(!g.Blocked&&g.HasEncore,"launch check leaves inventory untouched");
             File.Delete(Path.Combine(root,"EasyAntiCheat.exe"));g.Inspect(true);
             g.EncoreReady=true;
+            Check(g.FGPair&&g.FGDescription.Contains("Streamline"),"independent plugin inventory");
+            var inventory=new List<Game>{g};
+            watch.Done.Add(entry.Key);
+            string auto=Path.Combine(home,"auto.txt");
+            File.WriteAllLines(auto,new[]{Router.Consent,Path.Combine(home,"Encore.zip")});
+            Check(watch.Changes(next,inventory,home).Count==1,"missed FG revisited");
+            AutoInstall.Hold(home,g,true);
+            Check(watch.Changes(next,inventory,home).Count==0,"hold prevents revisit");
+            AutoInstall.Hold(home,g,false);
+            AutoInstall.External(home);
+            Check(watch.Changes(next,inventory,home).Count==0,"external-only install never promotes");
+            File.Delete(auto);
             Check(Router.Choose(home,g,null)==Route.Skip,"bulk rescan cannot promote baseline");
             g.Watched=true;Check(Router.Choose(home,g,null)==Route.Encore,"verified queue route");
             AutoInstall.Hold(home,g,true);Check(Router.Choose(home,g,null)==Route.Keep,"manual hold");AutoInstall.Hold(home,g,false);

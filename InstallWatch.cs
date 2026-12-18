@@ -7,7 +7,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 
 // The first snapshot is inventory, never an install request. Only a completed,
-// stable, previously unseen build can enter the background queue.
+// stable build or a previously missed, opted-in FG candidate can enter the queue.
 sealed class InstallWatch {
     const string Consent="FrameDeck 14 / new Steam builds / offline Encore or external LSFG";
     const string All="FrameDeck 15 / Steam plus verified external games / offline Encore or external LSFG";
@@ -129,14 +129,34 @@ sealed class InstallWatch {
         if(Other)result.AddRange(OtherStores.Read(common,Drives,notices));
         return result;
     }
-    internal List<SteamInstall> Changes(List<SteamInstall> entries,List<Game> inventory=null){
+    readonly HashSet<string> checkedFG=new HashSet<string>(),checkedSettings=new HashSet<string>();
+    internal bool Revisit(string home,Game g){
+        if(!g.FoundFG||!Includes(g)||g.Deferred||!g.Info.Eligible||g.Ambiguous||g.Blocked||g.Incomplete||
+            g.TuningPaused||AutoInstall.Held(home,g)||g.Install.Id!=g.AppId||g.Info.Id!=g.AppId)return false;
+        if(GameFrameSettings.Known(g)&&(g.HasEncore||Hardware.Current.Native)&&g.External==""){
+            if(checkedFG.Contains(g.Install.Key)&&File.Exists(GameFrameSettings.ControlFile)&&
+                checkedSettings.Contains(g.Install.Key))return false;
+            try{return GameFrameSettings.Pending(g);}
+            catch(Exception ex){if(Game.DiskFault(ex))throw;return false;}
+        }
+        return !checkedFG.Contains(g.Install.Key)&&Hardware.Current.Legacy&&!g.HasEncore&&!g.ListedManaged&&
+            !g.OtherGenerator&&!g.UnresolvedLoader&&(g.EncoreReady||g.Ready&&Encore.Candidate(g))&&
+            (g.External==""||g.Scaling!=null&&g.Scaling.Shared&&g.Scaling.Issue==""&&
+                String.Equals(g.Exe,g.Scaling.File,StringComparison.OrdinalIgnoreCase));
+    }
+    internal List<SteamInstall> Changes(List<SteamInstall> entries,List<Game> inventory=null,string home=null){
         var duplicates=new HashSet<string>(entries.GroupBy(x=>x.Id).Where(set=>set.Count()>1).Select(set=>set.Key));
         var ambiguous=new HashSet<string>(entries.GroupBy(x=>x.Root,StringComparer.OrdinalIgnoreCase).Where(set=>set.Count()>1).Select(set=>set.Key),StringComparer.OrdinalIgnoreCase);
         var valid=entries.Where(x=>!duplicates.Contains(x.Id)&&!ambiguous.Contains(x.Root)).ToArray();
         foreach(var key in backoff.Keys.Where(k=>backoff[k]<=DateTime.UtcNow||!valid.Any(e=>e.Key==k)).ToList())backoff.Remove(key);
         // A renderer can be generated after setup or return to a previous FG mode.
         // Reconcile that listing even if this exact build was seen on a prior launch.
-        var due=valid.Where(x=>prior.Contains(x.Key)&&!backoff.ContainsKey(x.Key)&&(!Done.Contains(x.Key)||
+        var missed=new HashSet<string>();
+        var consent=home==null?null:AutoInstall.Load(home);
+        if(consent!=null&&inventory!=null&&consent.Full&&!consent.External)
+            foreach(var g in inventory.Where(g=>g.Install!=null&&Done.Contains(g.Install.Key)&&prior.Contains(g.Install.Key)))
+                if(Revisit(home,g))missed.Add(g.Install.Key);
+        var due=valid.Where(x=>prior.Contains(x.Key)&&!backoff.ContainsKey(x.Key)&&(!Done.Contains(x.Key)||missed.Contains(x.Key)||
             inventory!=null&&x.Launcher!=null&&x.Launcher.Store=="RecompLauncher"&&
             !inventory.Any(g=>g.Recomp&&g.Install.Key==x.Key))).ToList();
         prior.Clear();foreach(var entry in valid)prior.Add(entry.Key);
@@ -159,7 +179,7 @@ sealed class InstallWatch {
         if(!AutoInstall.Full(home)||!Allowed(home,g)||g.TuningPaused||AutoInstall.Held(home,g))
             throw new IOException("Automatic setup paused or excluded.");
         g.Install.RequireCurrent(g);
-        if(g.Ready||g.EncoreReady){
+        if(g.EncoreReady||g.Ready&&Encore.Candidate(g)){
             RequireEvidence(g);
             if(!g.VerifiedPlugins())throw new IOException("The NVIDIA plugin pair changed or is unsigned.");
         }
@@ -233,8 +253,18 @@ sealed class InstallWatch {
                 var g=Inspect(common,entry,info);
                 if(ActiveGame(new[]{g}))return "Waiting for "+g.Name+" to close.";
                 update=g;
-                if(AdaptiveCoverage.Apply(home,this,new[]{g},inventory,notes,true)>0)message=g.Decision;
-                else if(g.Scaling!=null&&g.Scaling.ExternalOnly)message="LSFG Adaptive already configured.";
+                var settings=File.Exists(Lossless.FileName)?new Lossless(Lossless.FileName):null;
+                bool promote=(g.EncoreReady||g.Ready)&&Router.Choose(home,g,settings)==Route.Encore;
+                if(Done.Contains(key)&&(entry.Launcher==null||entry.Launcher.Store!="RecompLauncher")&&!Revisit(home,g)){
+                    // The choice or capabilities changed between the two snapshots.
+                    message="Existing setup preserved.";
+                }else if(GameFrameSettings.Known(g)&&!AutoInstall.ExternalOnly(home)&&!g.TuningPaused&&
+                    !AutoInstall.Held(home,g)&&g.External==""&&(g.HasEncore||Hardware.Current.Native)){
+                    RequireEvidence(g);
+                    message=GameFrameSettings.Configure(g);
+                    if(File.Exists(GameFrameSettings.ControlFile))checkedSettings.Add(key);
+                }else if(!promote&&AdaptiveCoverage.Apply(home,this,new[]{g},inventory,notes,true)>0)message=g.Decision;
+                else if(!promote&&g.Scaling!=null&&g.Scaling.ExternalOnly)message="LSFG Adaptive already configured.";
                 else if(g.Incomplete||g.Blocked||g.Info.Protected)message=g.Reason;
                 else if(g.Info.Id!=entry.Id||entry.Id=="993090")message="Not an eligible Steam game.";
                 else if(g.TuningPaused||AutoInstall.Held(home,g))message="Paused. Existing settings preserved.";
@@ -255,7 +285,7 @@ sealed class InstallWatch {
                         int changed=Router.Run(home,AutoInstall.Read(home),new List<Game>{g},notes,true);
                         if(changed==1&&g.HasEncore){
                             Neural.Run(home,new[]{g},notes);
-                            message="Encore Dynamic installed. Verify generation in game.";
+                            message=g.Decision;
                             if(notes.Count>1)message+=" Check Neural Rendering in Performance.";
                         }else if(changed==1)message="LSFG Adaptive configured.";
                         else{retry=true;message=notes.FirstOrDefault()??g.Decision;}
@@ -273,6 +303,7 @@ sealed class InstallWatch {
         }
         attempts.Remove(key);
         Status=DateTime.Now.ToString("g")+" · "+entry.Name+" · "+message;
+        checkedFG.Add(key);
         Done.Add(key);try{Save(home);}catch{Done.Remove(key);throw;}
         return Status;
     }

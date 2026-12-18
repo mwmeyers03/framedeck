@@ -35,6 +35,41 @@ partial class Deck {
             else Notify("Couldn’t keep LSFG. "+ex.Message);
         }
     }
+    bool HasArtwork(Game g){
+        try{return GameArt.HasCustom(g);}
+        catch(Exception ex){if(Game.DiskFault(ex))HaltMonitoring();return false;}
+    }
+    void PickArtwork(Game g,bool reset){
+        try{
+            string source=null;
+            if(!reset)using(var file=new System.Windows.Forms.OpenFileDialog{Title="Choose artwork for "+g.Name,
+                Filter="Local artwork|*.jpg;*.jpeg;*.png;*.bmp;*.webp",RestoreDirectory=true}){
+                if(file.ShowDialog(this)!=System.Windows.Forms.DialogResult.OK||Selected!=g||busy)return;
+                source=file.FileName;
+            }
+            GameArt.Choose(g,source);
+            Section(SetupTab,false);
+        }catch(Exception ex){if(Game.DiskFault(ex))HaltMonitoring();else Notify("Could not update artwork. "+ex.Message);}
+    }
+    void ChooseInGame(Game g){
+        bool native=Hardware.Current.Native&&GameFrameSettings.Known(g)&&g.FGPair;
+        if(!Confirm(g,"Use the game’s own frame generation? This removes only its matching FrameDeck Auto Scale rule and pauses automatic setup for this game. Lossless Scaling may briefly restart. "+
+            (native?"FrameDeck will back up compatible settings before enabling DLSS FG at the display target.":"Select a supported generator in the game’s graphics menu.")+" No mod is installed."))return;
+        Execute(g,delegate{
+            AutoInstall.UseGame(Home,g);
+            if(native)return "In-game controls selected. "+GameFrameSettings.Configure(g);
+            return "In-game controls selected. Enable your preferred supported generator in Graphics. Use Resume auto to let FrameDeck choose again.";
+        });
+    }
+    void ChooseEncore(Game g,bool update){
+        if(!Confirm(g,(update?"Back up and update the reviewed NVIDIA files, then enable DLSS FG at the display target when the graphics file is available? ":"Use Encore Dynamic for this game? ")+
+            "This third-party mod runs inside the game and may cause crashes or artifacts. Use only for permitted offline play. FrameDeck removes the matching LSFG rule and may restart Lossless Scaling. Close the game first."))return;
+        Execute(g,delegate{
+            if(!SelectEncore())return null;
+            Router.ManualEncore(Home,g,encoreZip,update);
+            return g.Decision+(update?"":" Turn on DLSS FG in the game’s graphics menu if it is off.");
+        });
+    }
     void GameSetup(Game g){
         var options=Stack();
         var current=Stack();Put(below,Box(current,19));
@@ -44,6 +79,8 @@ partial class Deck {
         Put(current,Pair(summary,Chip(display.Known?display.Target+" FPS display target":"Check display",Purple,InkBrush("#292541"))));
         Gap(current,6);
         Put(current,Txt(gpu.Name+"   ·   "+g.Platform+"   ·   "+Drive(g),13,Muted));
+        if(g.FGDescription!=""){Gap(current,10);Put(current,Txt(g.FGDescription,14,White));}
+        if(g.GenerationReport!=""){Gap(current,6);Put(current,Txt(g.GenerationReport,13,Muted));}
         string caution=LoaderHelp(g);
         if(caution!=""){Gap(current,12);Put(current,Txt(caution,14,Amber));}
         if(g.ReviewScaling){Gap(current,9);Put(current,Txt(g.Scaling.Issue,14,Amber));}
@@ -61,6 +98,19 @@ partial class Deck {
             else SetupRow(options,"Check the installation","Select the drive holding the game. Cached entries cannot be changed.","Manage libraries",ChooseDrives,true);
             return;
         }
+        bool gameChoice=AutoInstall.CanUseGame(g)&&AutoInstall.Choice(Home,g,g.Exe)==ScalingChoice.PreferGame;
+        bool update=GameFrameSettings.Known(g)&&!Encore.Candidate(g);
+        if(gpu.Legacy&&!managed&&!restore&&!g.HasEncore&&!g.ReviewLaunch&&!g.BrowseOnly&&!g.Blocked&&!g.Incomplete&&
+            !g.Ambiguous&&g.Info.Eligible&&!g.TuningPaused&&g.Install!=null&&!g.OtherGenerator&&
+            (update||g.External!=""&&(g.Ready||g.EncoreReady)&&Encore.Candidate(g)))
+            SetupRow(options,update?"Update for DLSS FG":"Use DLSS FG with Encore",
+                update?"Verify the exact game build, back up NVIDIA files and install Encore Dynamic. Restore originals undoes this change.":
+                "Replace this game's LSFG rule with Encore Dynamic for offline play.",update?"Update & enable":"Use Encore",()=>ChooseEncore(g,update),true);
+        if(AutoInstall.CanUseGame(g)&&!gameChoice&&!managed&&!restore)
+            SetupRow(options,"Use in-game frame generation",gpu.Native&&g.FoundFG?
+                "Keep LSFG off for this title and use the game’s DLSS FG control. Also available for multiplayer.":
+                "Keep LSFG off and choose a supported option in the game’s graphics menu. No mod is installed."+(gpu.Legacy?" RTX 30 cards lack official DLSS FG support.":""),
+                "Use in-game FG",()=>ChooseInGame(g));
         if(restore&&!g.HasEncore)SetupRow(options,"Interrupted graphics update","Close the game first. Restore the saved NVIDIA files before playing.","Restore originals",()=>RestoreRuntime(false),true);
         else if(managed&&g.Current<0)SetupRow(options,"Interrupted benchmark","Close the game, then restore the settings saved before the test.","Recover trial",()=>RunBenchmark(null,null),true);
         else if(g.ReviewLaunch||g.RecompCrash||g.Incomplete||g.Ambiguous){
@@ -93,6 +143,8 @@ partial class Deck {
             SetupRow(options,"Generator preference","Keep this game on LSFG through updates. Your startup settings still apply.","Keep LSFG",()=>KeepScaling(g));
         if(g.External==""&&!g.HasEncore&&!managed&&g.OtherGenerator)
             SetupRow(options,"Other frame generator detected","Disable the other generator and rescan before adding Lossless Scaling. Running two at once can cause stutter.","Rescan",Scan);
+        if(!g.BrowseOnly&&!g.Deferred&&!g.Ambiguous&&!g.RecompListing)
+            SetupRow(options,"Check without launching","Refresh installed features, saved profiles and available Encore evidence for this game. This check makes no changes.","Check files",()=>{RefreshGame(g);if(Selected==g&&!diskStopped){Section(SetupTab,false);Notify("Refreshed "+g.Name+" from local files.");}});
         SetupRow(options,"Benchmark report","Read existing frame timings from a CSV without installing a mod or changing the game.","Analyze CSV",()=>AnalyzeFrames(g));
         if(g.BrowseOnly){
             SetupRow(options,"Library only","This entry lasts for this session. An external profile you save separately in Lossless Scaling persists.","Game watch",()=>OpenSettings(0));
@@ -101,14 +153,19 @@ partial class Deck {
             Gap(below);var changes=Stack();Put(below,Box(changes,19));
             if(CanResume(g)){
                 var choice=AutoInstall.Choice(Home,g,g.Scaling==null?null:g.Scaling.File);
-                string title=choice==ScalingChoice.PreferExternal?"Keeping LSFG":choice==ScalingChoice.PathChanged?"Check saved LSFG choice":"Automatic setup paused";
-                string detail=choice==ScalingChoice.PreferExternal?"FrameDeck keeps this generator through updates. Resume auto lets it choose again.":
+                string title=choice==ScalingChoice.PreferGame?"Using in-game controls":choice==ScalingChoice.PreferExternal?"Keeping LSFG":choice==ScalingChoice.PathChanged?"Check saved LSFG choice":"Automatic setup paused";
+                string detail=choice==ScalingChoice.PreferGame?"FrameDeck will leave this game’s frame generation to its graphics menu.":choice==ScalingChoice.PreferExternal?"FrameDeck keeps this generator through updates. Resume auto lets it choose again.":
                     choice==ScalingChoice.PathChanged?"The saved choice no longer matches. Review the profile and save it again, or let FrameDeck choose.":
                     "Resume auto lets FrameDeck choose a generator on the next scan.";
                 if(!AutoInstall.Enabled(Home))detail="Clear this preference to let FrameDeck choose again if you enable Auto setup.";
                 SetupRow(changes,title,detail,undo.Text,ResumeAuto);
             }else if(undo.Enabled)SetupRow(changes,"Previous settings","Review the change before applying it.",undo.Text,()=>UndoProfile(g));
             if(remove.Enabled)SetupRow(changes,"Remove installed mod","Move managed files into a backup after closing the game.","Remove mod",()=>Remove(null,null));
+        }
+        if(GameArt.CanChoose(g)){
+            var pictures=Stack();Gap(below);Put(below,Box(pictures,17));
+            SetupRow(pictures,"Library artwork","Use a local cover or banner up to 5 MB. FrameDeck keeps a copy outside the game folder.","Choose image",()=>PickArtwork(g,false));
+            if(HasArtwork(g))SetupRow(pictures,"Automatic artwork","Remove the FrameDeck copy and use launcher artwork again.","Use automatic",()=>PickArtwork(g,true));
         }
         if(open.Enabled){Gap(below);var folder=Stack();Put(below,Box(folder,17));
             SetupRow(folder,"Installation",location.Text,"Open folder",()=>OpenFolder(null,null));}

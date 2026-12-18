@@ -13,7 +13,7 @@ using Microsoft.Win32;
 
 // Launcher evidence is inventory only. It confers no permission to modify a title.
 sealed class LauncherEntry {
-    internal string Store,Id,Name,Root,Exe,Build,Expected,Repo,Release,EpicInstall,EpicImage;
+    internal string Store,Id,Name,Root,Exe,Build,Expected,Repo,Release,EpicInstall,EpicImage,EpicCover;
 }
 
 internal static partial class LauncherIndex {

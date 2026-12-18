@@ -1,0 +1,131 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+
+// Game-specific settings are opt-in through the corresponding setup action.
+// Never guess at an enum or rewrite a whole JSON file using a serializer.
+static class GameFrameSettings {
+    internal static string ControlFile=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        @"Remedy\CONTROLResonant\renderer.ini");
+    internal static bool Known(Game g){
+        return g!=null&&g.AppId=="3669870"&&g.Install!=null&&g.Install.Id==g.AppId&&g.Install.Build=="27132321"&&
+            g.Launcher==null&&g.Info.Id==g.AppId&&!g.Deferred&&!g.BrowseOnly&&!g.Ambiguous&&!g.Incomplete&&
+            !g.Blocked&&g.Info.Eligible&&RuntimeSet.Trial(g);
+    }
+    static string Value(string input,string name){
+        string key="\""+name+"\"";
+        var matches=Regex.Matches(input,"(?m)^[ \\t]*"+key+"[ \\t]*:[ \\t]*(\"[a-zA-Z:]+\"|[0-9]+(?:\\.[0-9]+)?)[ \\t]*,?[ \\t]*\\r?$");
+        if(matches.Count!=1||input.IndexOf(key,StringComparison.Ordinal)!=input.LastIndexOf(key,StringComparison.Ordinal))
+            throw new IOException("Graphics settings changed. Check DLSS Frame Generation in the game.");
+        return matches[0].Groups[1].Value;
+    }
+    static string Set(string input,string key,string value){
+        string old=Value(input,key);
+        int at=input.IndexOf(old,input.IndexOf("\""+key+"\"",StringComparison.Ordinal)+key.Length+2,StringComparison.Ordinal);
+        return input.Remove(at,old.Length).Insert(at,value);
+    }
+    internal static string Edit(string input,int target,string original=null){
+        if(input.Length>65536||!input.Trim().StartsWith("{")||!input.Trim().EndsWith("}")||
+            Value(input,"objectType")!="\"rend::UserRendererSettings\""||Value(input,"objectVersion")!="58"||
+            Value(input,"m_eSSAAMethod")!="2"||Value(input,"m_eFSRFGMode")!="0"||target<60||target>600)
+            throw new IOException("Use DLSS upscaling and turn off FSR generation first. Other settings are preserved.");
+        string mode=Value(input,"m_eDLSSFGMode");
+        string rate=target.ToString(System.Globalization.CultureInfo.InvariantCulture)+".0";
+        if(original==null){
+            if(mode!="0")return input;
+            return Set(Set(input,"m_eDLSSFGMode","1"),"m_fDLSSFGTargetFrameRate",rate);
+        }
+        if(mode!="1"||Value(input,"m_fDLSSFGTargetFrameRate")!=rate||
+            Value(original,"m_eDLSSFGMode")!="0")return input;
+        return Set(Set(input,"m_eDLSSFGMode","0"),"m_fDLSSFGTargetFrameRate",Value(original,"m_fDLSSFGTargetFrameRate"));
+    }
+    static byte[] Bytes(string file){
+        Game.CheckPath(Path.GetDirectoryName(file));
+        if(!SteamInstall.Regular(file)||new FileInfo(file).Length>65536)throw new IOException("Unexpected graphics settings file.");
+        return File.ReadAllBytes(file);
+    }
+    static string Read(byte[] data){
+        return new UTF8Encoding(false,true).GetString(data).TrimStart('\uFEFF');
+    }
+    internal static bool Write(string path,int target,bool restore,Action recheck){
+        string backup=path+".FrameDeck-DLSS-"+target+".bak";
+        if(restore!=File.Exists(backup))return false;
+        byte[] before=Bytes(path);
+        string input=Read(before);
+        string result=Edit(input,target,restore?Read(Bytes(backup)):null);
+        if(input==result)return false;
+        if(!restore&&Game.Exists(backup))return false;
+        string tmp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try{
+            bool bom=before.Take(3).SequenceEqual(Encoding.UTF8.GetPreamble());
+            using(var stream=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write))
+            using(var writer=new StreamWriter(stream,new UTF8Encoding(bom,true)))writer.Write(result);
+            recheck();
+            if(!before.SequenceEqual(Bytes(path))||!restore&&Game.Exists(backup))throw new IOException("Settings changed. Retry after exit.");
+            File.Replace(tmp,path,restore?tmp+".bak":backup);
+            if(Read(Bytes(path))!=result)throw new IOException("Could not verify the graphics setting. Check the saved backup.");
+            if(restore)File.Move(backup,backup+"."+Guid.NewGuid().ToString("N"));
+            return true;
+        }finally{if(File.Exists(tmp))File.Delete(tmp);}
+    }
+    internal static string ReadSetting(Game g){
+        if(!Known(g))return "";
+        if(!File.Exists(ControlFile))return "Waiting for the game's first graphics settings file.";
+        string input=Read(Bytes(ControlFile));
+        Edit(input,240);
+        var mode=Value(input,"m_eDLSSFGMode");
+        return mode=="1"?"Saved in game · DLSS FG on · "+Value(input,"m_fDLSSFGTargetFrameRate").Replace(".0","")+" FPS target":
+            mode=="0"?"Saved in game · DLSS FG off":"Check the generation mode in game.";
+    }
+    static int BackupRate(){
+        Game.CheckPath(Path.GetDirectoryName(ControlFile));
+        var files=Directory.GetFiles(Path.GetDirectoryName(ControlFile),Path.GetFileName(ControlFile)+".FrameDeck-DLSS-*.bak");
+        if(files.Length==0)return 0;
+        int rate;
+        if(files.Length!=1||!Int32.TryParse(Regex.Match(files[0],@"-DLSS-(\d{2,3})\.bak$").Groups[1].Value,out rate)||rate<60||rate>600)
+            throw new IOException("Review the existing DLSS settings backups.");
+        return rate;
+    }
+    internal static bool Pending(Game g){
+        return Known(g)&&File.Exists(ControlFile)&&BackupRate()==0&&Value(Read(Bytes(ControlFile)),"m_eDLSSFGMode")=="0";
+    }
+    internal static string Configure(Game g){
+        try{
+            if(!Known(g))return "";
+            if(Pending(g)){
+                var display=DisplayTarget.Primary(false);
+                if(!display.Known)return "Check the display refresh rate first.";
+                Apply(g,display.Target);
+            }
+            return ReadSetting(g);
+        }catch(Exception ex){if(Game.DiskFault(ex))throw;return "Check the in-game DLSS FG setting. "+ex.Message;}
+    }
+    internal static void Restore(Game g,bool fallback){
+        try{
+            int rate=BackupRate();
+            if(rate!=0&&File.Exists(ControlFile))Apply(g,rate,true);
+            if(fallback&&File.Exists(ControlFile)&&Value(Read(Bytes(ControlFile)),"m_eDLSSFGMode")!="0")
+                throw new IOException("Turn off DLSS FG before switching to LSFG.");
+        }catch(Exception ex){if(fallback||Game.DiskFault(ex))throw;}
+    }
+    internal static bool Apply(Game g,int target,bool restore=false){
+        if(!Known(g)||!File.Exists(ControlFile))return false;
+        Action check=delegate{
+            g.Install.RequireCurrent(g);
+            Lossless.CheckExe(g,g.Exe);
+            if(!restore){
+                bool native=Hardware.Current.Native&&!g.HasEncore&&g.FoundFG&&!g.OtherGenerator&&
+                    !g.HasLoader(g.Dir)&&g.SignedPair()&&!RuntimeSet.Active(g);
+                if(!native&&(!g.HasEncore||!Hardware.Current.Legacy||!g.VerifiedPlugins()||!g.OnlyEncoreConfig))
+                    throw new IOException("Verify the configured generator before editing graphics settings.");
+                if(!native){Encore.Verify(g);if(RuntimeSet.Active(g))RuntimeSet.CheckRestore(g);}
+                if(BackupRate()!=0)throw new IOException("Existing preference preserved.");
+                Lossless.CheckConflict(g);
+            }
+        };
+        check();
+        return Write(ControlFile,target,restore,check);
+    }
+}

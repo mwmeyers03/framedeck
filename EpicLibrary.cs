@@ -46,6 +46,7 @@ internal static partial class LauncherIndex {
     [DataContract] sealed class Picture {
         [DataMember] public string type {get;set;}
         [DataMember] public string url {get;set;}
+        [DataMember] public string md5 {get;set;}
     }
     static T ParseLine<T>(string text,DataContractJsonSerializer parser){
         using(var stream=new MemoryStream(Encoding.UTF8.GetBytes(text)))return (T)parser.ReadObject(stream);
@@ -95,6 +96,11 @@ internal static partial class LauncherIndex {
                 if(!entries.TryGetValue(root,out entry))continue;
                 entry.EpicInstall=row.installationId;
                 if(info!=null&&info.keyImages!=null){
+                    // The portrait cache uses the catalog's image digest as its
+                    // local filename. Never follow a supplied URL or path.
+                    entry.EpicCover=info.keyImages.Where(p=>p!=null&&(p.type=="DieselGameBoxTall"||p.type=="OfferImageTall")&&
+                        Regex.IsMatch(p.md5??"",@"\A[a-fA-F0-9]{32}\z")).OrderBy(p=>p.type=="DieselGameBoxTall"?0:1)
+                        .Select(p=>p.md5.ToLowerInvariant()).FirstOrDefault();
                     var art=info.keyImages.FirstOrDefault(p=>p!=null&&p.type=="DieselGameBox"&&Plain(p.url)&&p.url.StartsWith("https://",StringComparison.Ordinal));
                     // This digest is a local filename in EGL's image cache.
                     if(art!=null)using(var sha=System.Security.Cryptography.SHA1.Create())

@@ -9,6 +9,8 @@ partial class Game {
     public string CardStatus {get{
         if(RecompListing)return "Check game location";
         string label=ReviewLaunch||ManualScaling?Deck.Badge(this):ReviewScaling?"Check LSFG":External!=""?External.Replace(" Adaptive",""):Deferred?"Library":Deck.DisplayBadge(this);
+        if(External!=""&&!ReviewLaunch&&!ManualScaling&&!ReviewScaling&&!Deferred&&!Incomplete&&FoundFG)
+            return (FGPair?"DLSS FG":"FG file")+"  ·  "+label;
         if(Deferred)return "Cached  ·  "+label;
         if(Desktop||String.IsNullOrEmpty(Platform)||label==Platform)return label;
         return Platform+"  ·  "+label;
@@ -20,6 +22,9 @@ partial class Deck {
         string badge=Badge(g);
         if(!g.ReviewLaunch&&!g.ReviewScaling&&!g.RecompListing&&!g.RecompCrash&&!g.Deferred&&g.Incomplete)return "Check game files";
         if(g.BrowseOnly&&(badge==g.Platform+"  ·  Play"||badge==LaunchPadApps.Picker(g)))return "Library only";
+        if(!g.Deferred&&!g.ReviewLaunch&&!g.ReviewScaling&&!g.ManualScaling&&g.External!=""&&g.FoundFG)
+            return (g.FGPair?"DLSS FG found":"FG file found")+"  ·  "+g.External.Replace(" Adaptive","");
+        if(badge=="RTX Encore"&&g.FGPair)return "DLSS FG  ·  Encore";
         switch(badge){
             case "No FG":return "No DLSS FG found";
             case "FG blocked":return "Mod unavailable";

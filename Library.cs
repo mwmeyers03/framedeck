@@ -395,6 +395,7 @@ partial class Deck : Form {
     // This snapshot is presentation-only. Mutating actions always check the
     // actual files and game identity through Package and Encore again.
     internal static void SnapshotMod(Game g){
+        g.CheckGeneration();
         g.RestoreOriginals=!g.HasEncore&&RuntimeSet.Active(g);
         g.ListedManaged=!g.Deferred&&!g.HasEncore&&g.Dir!=null&&
             (g.Current!=0||g.CanChange||Package.Managed(g));

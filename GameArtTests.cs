@@ -28,11 +28,15 @@ static class GameArtTests {
         Check(GameArt.Read(game,false,ready)==null,"unconfigured reader stays idle");
         GameArt.Configure(drives,()=>{throw new Exception("Unexpected disk stop");});
         Check(GameArt.Read(game,false,ready)==null&&GameArt.Read(game,false,ready)==null,"cache misses never block");
+        var visible=new System.Windows.Controls.Image{DataContext=game};
+        visible.SetBinding(System.Windows.Controls.Image.SourceProperty,new System.Windows.Data.Binding("Artwork"));
         var deadline=new DispatcherTimer{Interval=TimeSpan.FromSeconds(5)};
         deadline.Tick+=delegate{loop.Continue=false;};
         try{deadline.Start();Dispatcher.PushFrame(loop);}
         finally{deadline.Stop();}
         Check(count==2&&GameArt.Read(game,false)!=null,"coalesced read reaches both subscribers and populates cache");
+        Dispatcher.CurrentDispatcher.Invoke(DispatcherPriority.ContextIdle,new Action(delegate{}));
+        Check(visible.Source!=null&&visible.Source.IsFrozen,"library row receives asynchronous artwork");
         GameArt.Stop();
         Check(GameArt.Read(game,false)==null,"stopped queue cannot reuse an earlier scan");
     }
@@ -61,9 +65,73 @@ static class GameArtTests {
         File.Copy(typeof(GameArtTests).Assembly.Location,game.Exe,true);
         var icon=art.Load(game,false);
         Check(icon==null||icon.IsFrozen&&icon.PixelWidth>0,"icon pixels detached from native handle");
+        var steam=new Game{Root=folder,AppId="123",Name="Space Race",Install=new SteamInstall{Id="123",Root=folder},
+            Info=new SteamInfo{Id="123",Type="Game"}};
+        steam.Info.LaunchFiles.Add("SpaceRace.exe");
+        steam.Inspect(true);
+        Check(steam.Exe==null&&art.IconTarget(steam,game.Exe),"one scanned Steam renderer can supply art without a mod route");
+        steam.Info.LaunchFiles.Add("Tool.exe");
+        Check(!art.IconTarget(steam,game.Exe),"ambiguous Steam launch record");
         File.Delete(game.Exe);
         Picture(Path.Combine(folder,"icon.png"),64,64);
         Check(art.Load(game,true)==null&&art.Load(game,false).PixelWidth==64,"small icons stay off banners");
+    }
+    static void ModernCaches(string temp,string[] drives){
+        string root=Directory.CreateDirectory(Path.Combine(temp,"StoreArt")).FullName;
+        string cache=Directory.CreateDirectory(Path.Combine(temp,"RecompArt")).FullName;
+        string epic=Directory.CreateDirectory(Path.Combine(temp,"EpicArt")).FullName;
+        var art=new GameArt.Sources(drives,cache){EpicRoot=epic};
+        var game=new Game{Root=root,SteamBase=temp,AppId="723"};
+        string folder=Path.Combine(temp,@"appcache\librarycache\723");
+        Picture(Path.Combine(folder,new string('4',40),"library_header.jpg"),460,215);
+        Picture(Path.Combine(folder,new string('b',40),"library_capsule.jpg"),600,900);
+        var cover=art.Load(game,false);
+        Check(cover.PixelWidth==144&&cover.PixelHeight==216,"modern Steam capsule beats cropped header");
+        Check(art.Load(game,true).PixelWidth==460,"Steam header beats portrait");
+        var listing=new Game{AppId=game.AppId,Deferred=true,SteamBase=temp,Library=@"Z:\Games\steamapps\common"};
+        Check(art.Load(listing,false).PixelHeight==216&&art.Load(listing,true).PixelWidth==460,"cache-only listing with no install root");
+        Check(new GameArt.Sources(new string[0],cache).Load(listing,true)==null,"excluded cache stays out of scope");
+        listing.Root=root;
+        Check(art.Load(listing,true)==null,"untrusted profile listing does not qualify");
+        game.AppId="724";
+        Picture(Path.Combine(temp,@"appcache\librarycache\724_library_capsule.png"),260,390);
+        Check(art.Load(game,false).PixelHeight==216,"legacy flat modern capsule");
+        var banner=art.Load(game,true);
+        Check(banner.IsFrozen&&banner.PixelWidth>=3*banner.PixelHeight,"portrait-only banner composition");
+        game.AppId="../724";
+        Check(art.Load(game,true)==null,"invalid Steam ID");
+        Console.WriteLine("PASS modern hashed Steam capsules, flat PNG art, header priority and portrait-only banners");
+
+        string key=new string('a',32),id=new string('2',32);
+        Directory.CreateDirectory(Path.Combine(root,".egstore"));
+        File.WriteAllText(Path.Combine(root,"Fixture.exe"),"fixture");
+        string row="{\"installationId\":\"sample\",\"dir\":\""+root.Replace("\\","/")+"\",\"platform\":\"Windows\",\"itemId\":\""+id+
+            "\",\"artifactId\":\"Sample\",\"version\":\"1\",\"launchExecutable\":\"Fixture.exe\",\"complete\":true}";
+        File.WriteAllLines(Path.Combine(epic,"installations.jsonl"),new[]{"{\"version\":1,\"entries\":1}",row});
+        string catalog=Path.Combine(Directory.CreateDirectory(Path.Combine(epic,@"cache\prod")).FullName,"catalog-cache.json");
+        File.WriteAllText(catalog,"{\"items\":{\""+id+"\":{\"item\":{\"id\":\""+id+"\",\"title\":\"Sample\",\"keyImages\":["+
+            "{\"type\":\"DieselGameBoxTall\",\"md5\":\"../bad\"},{\"type\":\"DieselGameBoxTall\",\"md5\":\""+key.ToUpperInvariant()+"\"},"+
+            "{\"type\":\"DieselGameBox\",\"url\":\"https://example.com/sample.jpg\"}]}}}}");
+        var index=new LauncherIndex.Index(drives);index.EpicLibrary(epic);
+        var entry=index.Results()[0];
+        Check(entry.EpicCover==key&&entry.EpicImage.Length==40,"Epic lookup keeps portrait and hero identities separate");
+        var local=Title(root,"Epic","Sample");local.Install.Launcher=entry;local.Blocked=true;
+        Picture(Path.Combine(epic,"images",key+".jpg"),240,320);
+        Picture(Path.Combine(epic,@"images\heroes",entry.EpicImage+".jpg"),640,320);
+        Check(art.Load(local,false).PixelHeight==192&&art.Load(local,true).PixelWidth==640,"Epic cache orientation on protected title");
+        File.WriteAllText(Path.Combine(epic,@"images\heroes",entry.EpicImage+".jpg"),"broken");
+        Check(art.Load(local,true).PixelWidth==1120,"unsupported hero falls back to cached portrait");
+        entry.EpicCover=@"..\bad";
+        Check(art.Load(local,false)==null,"invalid Epic cache ID");
+        var recomp=Title(root,"RecompLauncher","example");
+        Check(art.Load(recomp,false)==null,"missing Recomp cache");
+        string url="https://example.com/project.jpg";
+        Picture(Path.Combine(cache,@"cache\img",GameArt.Sources.CacheKey(url)),100,130);
+        File.WriteAllText(Path.Combine(cache,@"cache\pc-catalog.json"),"{\"apps\":[{\"id\":\"example\",\"project_grid\":\""+url+"\"}]}");
+        Check(art.Load(recomp,false).PixelWidth==100,"late Recomp project grid cache");
+        Picture(Path.Combine(root,@"Assets\Square150x150Logo.scale-200.png"),90,90);
+        Check(art.Load(Title(root,"Xbox","example"),false).PixelWidth==90,"Xbox qualified artwork");
+        Console.WriteLine("PASS Epic catalog portraits, broken hero fallback, late Recomp grids and scaled Xbox assets");
     }
     internal static void Run(){
         string temp=Path.Combine(Path.GetTempPath(),"art-"+Guid.NewGuid().ToString("N").Substring(0,10));
@@ -124,6 +192,16 @@ static class GameArtTests {
             local.Blocked=true;Check(art.Load(local,false)==null,"no protected folder search");
             local.Blocked=false;local.Incomplete=true;Check(art.Load(local,false)==null,"no partial folder search");
             IconFallback(art,temp);
+            ModernCaches(temp,drives);
+            art.PicturesRoot=Path.Combine(temp,"MyArt");
+            string source=Path.Combine(temp,"override.png");
+            Picture(source,90,135);
+            art.StorePicture(steam,source);
+            Check(art.HasPicture(steam)&&art.Load(steam,false).PixelWidth==90&&art.Load(steam,true).PixelWidth==1120,"custom portrait overrides both");
+            try{art.StorePicture(steam,Path.Combine(broken,"cover.png"));throw new Exception("invalid image accepted");}catch(IOException){}
+            Check(art.Load(steam,false).PixelWidth==90,"bad replacement leaves chosen image intact");
+            art.StorePicture(steam,null);
+            Check(!art.HasPicture(steam)&&File.Exists(source)&&art.Load(steam,false).PixelWidth==144,"original and automatic artwork after reset");
             AsyncReader(steam,drives);
             art.Stopped=true;
             Check(art.Load(game,false)==null,"disk stop blocks additional work");

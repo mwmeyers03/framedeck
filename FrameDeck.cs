@@ -49,7 +49,8 @@ partial class Game {
       {"Cyberpunk2077.exe","1091500"},{"witcher3.exe","292030"},{"HogwartsLegacy.exe","990080"},
       {"HorizonForbiddenWest.exe","2420110"},{"RiftApart.exe","1895880"},{"GoWR.exe","2322010"},
       {"Spider-Man2.exe","2651280"},{"ff7rebirth_.exe","2909400"},{"SandFall-Win64-Shipping.exe","1903340"},
-      {"FMF2-Win64-Shipping.exe","2272250"},{"007FirstLight.exe","3768760"}
+      {"FMF2-Win64-Shipping.exe","2272250"},{"007FirstLight.exe","3768760"},
+      {"CONTROLResonant.exe","3669870"},{"NINJAGAIDEN4-Steam.exe","2627260"}
     };
     public static bool DiskFault(Exception ex){
         for(;ex!=null;ex=ex.InnerException){
@@ -197,6 +198,8 @@ partial class Game {
         @"FINAL FANTASY VII REBIRTH|End\Binaries\Win64\ff7rebirth_.exe|Engine\Plugins\StreamlineSubset\Binaries\ThirdParty\Win64",
         @"Expedition 33|Sandfall\Binaries\Win64\SandFall-Win64-Shipping.exe|Sandfall\Plugins\NVIDIA\StreamlineCore\Binaries\ThirdParty\Win64",
         @"Forgive Me Father 2|FMF2\Binaries\Win64\FMF2-Win64-Shipping.exe|FMF2\Plugins\Streamline\Binaries\ThirdParty\Win64",
+        @"CONTROL Resonant|CONTROLResonant.exe|.",
+        @"NINJAGAIDEN4|NINJAGAIDEN4-Steam.exe|.",
         @"007 First Light|Retail\007FirstLight.exe|Retail"
     };
     internal void BindLayout(){

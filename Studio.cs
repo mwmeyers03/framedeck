@@ -21,12 +21,11 @@ partial class Game : System.ComponentModel.INotifyPropertyChanged {
     public string CardName {get{return Name;}}
     public string Dot {get{return Deferred?"#777F94":RecompCrash||ReviewScaling||ReviewLaunch?"#FFBD82":HasEncore||Recomp&&RecompMode=="native"||External!=""||CanChange?"#63E6BB":Ready||EncoreReady?"#BAACFF":Blocked?"#FFBD82":"#828A9D";}}
     public event System.ComponentModel.PropertyChangedEventHandler PropertyChanged;
-    public ImageSource Artwork {get{
-        return GameArt.Read(this,false,delegate{
-            var changed=PropertyChanged;
-            if(changed!=null)changed(this,new System.ComponentModel.PropertyChangedEventArgs("Artwork"));
-        });
-    }}
+    internal void RefreshArtwork(){
+        var changed=PropertyChanged;
+        if(changed!=null)changed(this,new System.ComponentModel.PropertyChangedEventArgs("Artwork"));
+    }
+    public ImageSource Artwork {get{return GameArt.Read(this,false,image=>RefreshArtwork());}}
 }
 
 partial class Deck {

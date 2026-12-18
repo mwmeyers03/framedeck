@@ -40,14 +40,14 @@ partial class Deck {
     }
     string WatchConsent(){
         return Hardware.Current.Legacy&&!AutoInstall.ExternalOnly(Home)?
-            "Eligible offline single-player games can receive the verified third-party Encore DLL. Other eligible games can get external LSFG profiles.":
-            "Only eligible external LSFG profiles can be added. Game DLLs stay unchanged.";
+            "FrameDeck can install the verified third-party Encore DLL in eligible offline single-player games, including missed installs on shared LSFG. Supported graphics settings can be backed up and enabled automatically.":
+            Hardware.Current.Native&&!AutoInstall.ExternalOnly(Home)?"FrameDeck can enable built-in DLSS FG on supported builds with a backup. Game DLLs stay unchanged.":"Only eligible external LSFG profiles can be added. Game DLLs stay unchanged.";
     }
     void ToggleWatch(){
         if(busy)return;
         if(steamWatch!=null){StopWatch();return;}
         if(!AutoInstall.Full(Home)){Notify("Turn on Auto setup first, then enable Steam watch.");return;}
-        if(!Ask("Watch new and updated Steam games on "+String.Join(", ",drives)+" while FrameDeck is running?\n\n"+WatchConsent()+" Lossless Scaling may restart. Steam metadata cannot guarantee mod permission. Use only where permitted.\n\nExisting builds are recorded. Auto LSFG for all games can add missing external profiles when enabled.","Watch Steam installs"))return;
+        if(!Ask("Watch new and updated Steam games on "+String.Join(", ",drives)+" while FrameDeck is running?\n\n"+WatchConsent()+" Lossless Scaling may restart. Steam metadata cannot guarantee mod permission. Use only where permitted.\n\nManual choices are preserved. Auto LSFG for all games can add missing external profiles when enabled.","Watch Steam installs"))return;
         steamWatch=InstallWatch.Enable(Home,DefaultRoot(),drives);
         health=new MonitorHealth();
         watchStatus=lastReport="";watchDue=DateTime.MinValue;
@@ -64,7 +64,7 @@ partial class Deck {
         LoadLibrary(true);
     }
     string WatchDescription(){
-        if(steamWatch==null)return watchStatus!=""?watchStatus:"Check new installs and updates in the background. Existing builds stay as they are.";
+        if(steamWatch==null)return watchStatus!=""?watchStatus:"Check installs, updates and missed DLSS FG setups in the background.";
         if(rendererWatch.Status!="")return rendererWatch.Status;
         return String.Join("  ",steamWatch.Drives)+"   ·   "+(watchStatus!=""?watchStatus:steamWatch.Status);
     }
@@ -116,7 +116,7 @@ partial class Deck {
             if(!AutoInstall.Full(home)||saved==null||current.Other!=saved.Other||!current.Drives.SequenceEqual(saved.Drives))
                 throw new IOException("Review Auto setup and selected drives.");
             if(lastGame!=null&&current.Other&&watchReady!=null){e.Result=null;return;}
-            e.Result=current.Changes(current.Snapshot(common),inventory);
+            e.Result=current.Changes(current.Snapshot(common),inventory,home);
             retryCoverage=(DateTime.UtcNow>=coverageDue||waitingForProfiles&&File.Exists(Lossless.FileName))&&!InstallWatch.ActiveGame(inventory);
         };
         check.RunWorkerCompleted+=delegate(object sender,RunWorkerCompletedEventArgs e){

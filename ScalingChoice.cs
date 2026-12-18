@@ -3,12 +3,13 @@ using System.IO;
 using System.Linq;
 using System.Text;
 
-enum ScalingChoice { Auto, Paused, PreferExternal, PathChanged }
+enum ScalingChoice { Auto, Paused, PreferExternal, PathChanged, PreferGame }
 
 static partial class AutoInstall {
     // A choice occupies the existing skip file. Every old build and every
     // installer still sees a hold. Only the focus handler can use the exception.
     const string Preferred="FrameDeck / Keep LSFG v1\n";
+    static readonly byte[] GameBytes=Encoding.UTF8.GetBytes("FrameDeck / Use in-game generation v1");
     static readonly byte[] PauseBytes=Encoding.UTF8.GetBytes("Removed manually. Use Install to include this title again.");
     static string HoldPath(string home,Game g){
         if(String.IsNullOrEmpty(g.AppId)||g.AppId.Length>32||!g.AppId.All(c=>c>='0'&&c<='9'))
@@ -49,6 +50,7 @@ static partial class AutoInstall {
         try{
             byte[] saved=ReadChoice(HoldPath(home,g));
             if(saved==null)return ScalingChoice.Auto;
+            if(saved.SequenceEqual(GameBytes))return ScalingChoice.PreferGame;
             var text=Encoding.UTF8.GetString(saved);
             if(text.Length!=Preferred.Length+64||!text.StartsWith(Preferred,StringComparison.Ordinal)||
                 text.Skip(Preferred.Length).Any(c=>!"0123456789ABCDEF".Contains(c)))return ScalingChoice.Paused;
@@ -56,6 +58,40 @@ static partial class AutoInstall {
         }catch(IOException ex){if(Game.DiskFault(ex))throw;}
         catch(UnauthorizedAccessException){}
         return ScalingChoice.Paused;
+    }
+    internal static bool CanUseGame(Game g){
+        return g!=null&&!g.BrowseOnly&&!g.Desktop&&!g.Deferred&&!g.Ambiguous&&!g.Incomplete&&!g.RecompCrash&&
+            !g.HasEncore&&!g.ListedManaged&&!g.RestoreOriginals&&g.Install!=null&&g.Install.Id==g.AppId&&
+            g.Info.Id==g.AppId&&!String.IsNullOrEmpty(g.AppId)&&g.AppId.All(c=>c>='0'&&c<='9')&&
+            (g.FoundFG||g.Info.Multiplayer||g.Info.Protected||g.Blocked||g.External!="");
+    }
+    internal static void UseGame(string home,Game g){
+        if(!CanUseGame(g)||Package.Managed(g)||RuntimeSet.Active(g)||Encore.Managed(g))
+            throw new IOException("Review the existing generator first.");
+        g.Install.RequireCurrent(g);
+        string exe=g.Scaling==null?g.Exe:g.Scaling.File;
+        using(var session=new Router.Session()){
+            var ls=File.Exists(Lossless.FileName)?new Lossless(Lossless.FileName):null;
+            if(ls!=null&&(ls.Custom(g)||ls.SharedBlocked||ls.StaleShared(g)))
+                throw new IOException("Check your custom or overlapping Lossless Scaling rules first.");
+            if(ls!=null&&ls.OwnedPath(g)!=null){
+                if(g.Scaling==null||!String.Equals(ls.OwnedPath(g),exe,StringComparison.OrdinalIgnoreCase)||
+                    g.ScannedBinary(exe)==null||ls.InspectLink(g).Stamp!=g.Scaling.Stamp)
+                    throw new IOException("The game filter changed. Rescan before switching.");
+                Lossless.CheckExe(g,exe);
+                session.Pause();
+                g.Install.RequireCurrent(g);
+                Lossless.CheckExe(g,exe);
+                ls.RequireUnchanged();
+                ls.Edit(g,exe,0,true);
+                if(ls.Enabled(g))throw new IOException("Another Auto Scale rule matches this game.");
+                SaveManual(home,g,ls,exe,true,ls.Save,true);
+            }else{
+                if(g.External!=""||ls!=null&&ls.Enabled(g))throw new IOException("Check the current Auto Scale rules first.");
+                string file=HoldPath(home,g);
+                ReplaceChoice(file,BeforeEdit(file),GameBytes);
+            }
+        }
     }
     internal static bool CanKeep(string home,Game g){
         var link=g.Scaling;
@@ -144,7 +180,7 @@ static partial class AutoInstall {
     }
     // Stage a plain pause first. Interruption cannot leave permission to install
     // a mod over a saved profile. Publish the narrower choice only after Save.
-    internal static void SaveManual(string home,Game g,Lossless ls,string exe,bool remove,Action save){
+    internal static void SaveManual(string home,Game g,Lossless ls,string exe,bool remove,Action save,bool preferGame=false){
         if(String.IsNullOrEmpty(g.AppId)){save();return;}
         string file=HoldPath(home,g);
         string binding=remove?null:Binding(g,exe);
@@ -160,7 +196,10 @@ static partial class AutoInstall {
             if(!Game.DiskFault(ex)&&!ls.Saved)ReplaceChoice(file,pending,before);
             throw;
         }
-        if(remove)return;
+        if(remove){
+            if(preferGame)ReplaceChoice(file,pending,GameBytes);
+            return;
+        }
         try{ReplaceChoice(file,pending,Encoding.UTF8.GetBytes(binding));}
         catch(Exception ex){
             throw new IOException("The LSFG profile was saved. Check automatic setup and save the profile again to keep LSFG for this game.",ex);

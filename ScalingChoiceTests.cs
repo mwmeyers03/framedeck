@@ -38,6 +38,13 @@ static class ScalingChoiceTests {
         File.WriteAllBytes(file,before);
         Check(!File.Exists(marker),"stale settings do not pin");
         Console.WriteLine("PASS keep existing LSFG without a helper restart or XML writes, stale snapshot and hold safeguards");
+        Check(AutoInstall.CanUseGame(g),"game control override available");
+        ls=new Lossless(file);ls.Edit(g,exe,0,true);
+        AutoInstall.SaveManual(home,g,ls,exe,true,delegate{},true);
+        Check(AutoInstall.Choice(home,g,null)==ScalingChoice.PreferGame&&!AutoInstall.AllowsScaling(home,g,exe)&&
+            AutoInstall.Held(home,g),"in-game preference excludes both automated routes");
+        AutoInstall.Hold(home,g,false);
+        ls=new Lossless(file);
         Action fail=delegate{throw new IOException("simulated XML write failure");};
         Action commit=delegate{
             Check(AutoInstall.Held(home,g)&&!AutoInstall.AllowsFocus(home,g,link),"plain pause during commit");

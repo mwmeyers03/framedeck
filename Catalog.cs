@@ -163,7 +163,7 @@ static class Catalog {
                         library=Regex.IsMatch(value,@"^[a-zA-Z]:\\")?Path.GetFullPath(Path.Combine(value,"steamapps","common")):null;
                         if(library!=null&&drives.Any(d=>Under(library,d)))active.Add(library);
                     }else if(library!=null&&Regex.IsMatch(key,@"^\d+$")&&key!="228980")
-                        byId[key]=new Game{AppId=key,Library=library,Name="Steam #"+key,Deferred=true};
+                        byId[key]=new Game{AppId=key,Library=library,Name="Steam #"+key,Deferred=true,SteamBase=steam};
                 }
             }catch(Exception ex){if(Game.DiskFault(ex))throw;warnings.Add("Steam index incomplete");}
         }
