@@ -171,7 +171,7 @@ class Deck : Form {
 
 
     public Deck(){
-        Text="FrameDeck   /   Library   •   v8";
+        Text="FrameDeck   /   Library   •   v9";
         Font=new Font("Segoe UI",10); BackColor=Ink;ForeColor=Color.White;
         FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;AutoScroll=true;
         StartPosition=FormStartPosition.CenterScreen;ClientSize=new Size(1010,680);
@@ -212,7 +212,7 @@ class Deck : Form {
         remove=ActionButton("Remove mod",817,486,165,Remove);
         location=Line("",490,535,492,44,9,Dim);
         ActionButton("NVIDIA App",490,600,141,OpenNvidia);
-        Line("Auto DLSS tests models and quality levels between launches. Select an Encore game to see its results.",643,587,342,89,9.5f,Dim);
+        Line("Auto DLSS checks live model changes, quality and CPU/GPU load. Select an Encore game to see its results.",643,587,342,89,9.5f,Dim);
         list.SelectedIndexChanged+=delegate{RefreshDetails();};
         filter.SelectedIndexChanged+=delegate{Filter();};search.TextChanged+=delegate{Filter();};
         factor.SelectedIndexChanged+=delegate{if(!rendering)RefreshDetails(false);};

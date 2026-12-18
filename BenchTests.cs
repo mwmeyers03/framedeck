@@ -117,7 +117,44 @@ class BenchTests {
             Console.WriteLine("PASS • DLSS model and scale detection, timing floor, ranking, ignored requests, persistence, recovery, old runtimes and all target tiers");
         }finally{RuntimeSet.Home=home;Directory.Delete(path,true);}
     }
+    static void LiveTests(){
+        var s=new Live{api="d3d12",process=new Live.Owner{id=42,startedAt="now"},
+            superResolution=new Live.Feature{output=new[]{2560,1440},render=new[]{1485,835},preset="K",dll="310.7.128",state="active"},
+            neuralRendering=new Live.Feature{state="off"},frameGeneration=new Live.Feature{mode="dynamic",state="active"}};
+        var p=Quality.Begin(s,"k/game","k/balanced");
+        p.Run="42|now";
+        var miss=Sample(4,240,17);miss.GpuBusy=99;miss.HotThread=51;miss.Vram=92;
+        var rows=new[]{miss,miss,miss};
+        var baseline=QualityRow.From("k/balanced","k/game",rows);p.Rows.Add(baseline);p.Optimize();
+        Check(baseline.Limit=="GPU likely"&&p.Queued=="m/game"&&p.Target=="m/balanced","single variable trial");
+        Check(!Quality.Matches(p,s)&&Quality.MaySwap(p),"verify live model");
+        s.superResolution.preset="M";
+        Check(Quality.Matches(p,s),"confirmed live model");
+        s.process.id=43;Check(!Quality.Matches(p,s),"wrong process");s.process.id=42;
+        s.neuralRendering.state="active";Check(!Quality.Matches(p,s),"NR changed");s.neuralRendering.state="off";
+        p.ModelsChanged=3;Check(!Quality.MaySwap(p),"reserve rollback");
+        p.Current=p.Queued;
+        var slower=Sample(4,240,20);slower.GpuBusy=99;slower.HotThread=40;
+        p.Rows.Add(QualityRow.From("m/balanced","m/game",new[]{slower,slower,slower}));p.Optimize();
+        Check(p.Queued=="k/game"&&p.AfterReturn=="k/performance"&&Quality.MaySwap(p),"restore before scale");
+        p.Current="k/game";p.Queued=p.AfterReturn;p.AfterReturn=null;p.ModelsChanged=4;
+        s.superResolution.preset="K";
+        Check(!Quality.Matches(p,s)&&Quality.MaySwap(p),"reject unchanged scale");
+        s.superResolution.render=new[]{1280,720};Check(Quality.Matches(p,s),"both dimensions verified");
+        p.BlockLive=true;Check(!Quality.MaySwap(p),"no repeat after timeout");
+        p.Current="k/performance";p.Rows.Add(QualityRow.From("k/performance",p.Current,rows));p.Optimize();
+        Check(p.Best().Actual=="k/balanced","preserve detail on tie");
+        foreach(var limit in new[]{"CPU likely","Cap / wait?"}){
+            p=Quality.Begin(s,"k/game","k/balanced");
+            miss.GpuBusy=71;miss.HotThread=limit=="CPU likely"?96:43;
+            var r=QualityRow.From("k/balanced","k/game",rows);p.Rows.Add(r);p.Optimize();
+            Check(r.Limit==limit&&p.Final&&p.Queued==null&&!p.Best().Pass,"avoid needless resolution drop");
+        }
+        Check(LoadMeter.Limit(-1,95)=="Unknown"&&LoadMeter.Limit(97,94)=="Mixed","ambiguous signals");
+        Console.WriteLine("PASS • live model and scale verification, CPU/GPU/cap paths, rollback, session guard and trial limits");
+    }
     public static void Main(string[] args){
+        LiveTests();
         QualityTests();
         AutoTests();
         string settings="{\n  \"overlay\": {\n    \"showOverlay\": true, // keep this comment\n    \"overlayGraph\": true\n  }\n}";

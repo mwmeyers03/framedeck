@@ -10,6 +10,7 @@ using System.Text.RegularExpressions;
 public class TrialResult {
     public int Mode, Frames, Hz, MinFactor, MaxFactor;
     public string GPU, Size, Label, Date;
+    public double GpuBusy=-1,HotThread=-1,Vram=-1;
     public double Render, Low, Tail, Output, Stalls, Cost, Util;
     public static string Name(int mode){return mode==1?"Off":mode==5?"Game":mode+"x";}
     public static TrialResult Measure(List<double> values,int mode,int hz,string gpu,string size){

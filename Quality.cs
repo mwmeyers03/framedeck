@@ -12,19 +12,28 @@ using System.Runtime.Serialization.Json;
 [DataContract] sealed class QualityRow {
     [DataMember] public string Actual, Request;
     [DataMember] public double Output, Real, Low, Tail, Stalls;
+    [DataMember] public bool Measured;
+    [DataMember] public double Gpu,Thread,Memory;
+    [DataMember] public string Limit;
     public bool Good {get{return Real>=60 && Low>=35 && Tail<=30 && Stalls<=1;}}
     public bool Pass {get{return Good && Output>=240;}}
     public static QualityRow From(string actual,string request,IList<TrialResult> samples){
         if(samples.Count!=3||samples.Any(x=>x.Hz!=240||!TrialResult.Comparable(samples[0],x)))throw new IOException("Need three matched samples.");
         // Use the weakest window. A fast menu or a single spike in throughput can't win.
-        return new QualityRow{Actual=actual,Request=request,Output=samples.Min(x=>x.Output),
+        var limits=samples.GroupBy(x=>LoadMeter.Limit(x.GpuBusy,x.HotThread)).OrderByDescending(x=>x.Count()).First();
+        return new QualityRow{Actual=actual,Request=request,Measured=true,
+            Gpu=samples.OrderBy(x=>x.GpuBusy).ElementAt(1).GpuBusy,Thread=samples.OrderBy(x=>x.HotThread).ElementAt(1).HotThread,
+            Memory=samples.OrderBy(x=>x.Vram).ElementAt(1).Vram,Limit=limits.Count()>=2?limits.Key:"Mixed",Output=samples.Min(x=>x.Output),
             Real=samples.Min(x=>x.Render),Low=samples.Min(x=>x.Low),Tail=samples.Max(x=>x.Tail),Stalls=samples.Max(x=>x.Stalls)};
     }
 }
 
 [DataContract] sealed class QualityPlan {
     [DataMember] public string Original,Current,Queued,Context,Base,Verified;
-    [DataMember] public bool Modern,Final,Paused;
+    [DataMember] public bool Modern,Final,Paused,Pending,BlockLive,FixedScale;
+    [DataMember] public string Run,Reason,AfterReturn;
+    [DataMember] public int Swaps,ModelsChanged;
+    internal string Target {get{return Queued==null?null:Queued.EndsWith("/game")?Queued.Split('/')[0]+"/"+Base:Queued;}}
     [DataMember] public List<QualityRow> Rows=new List<QualityRow>();
     [DataMember] public List<string> Ignored=new List<string>();
     internal static readonly string[] Modes={"ultra-performance","performance","balanced","quality","ultra","dlaa"};
@@ -91,6 +100,52 @@ using System.Runtime.Serialization.Json;
         return null;
     }
     internal string Expected {get{return Current.EndsWith("/game")?Current.Split('/')[0]+"/"+Base:Current;}}
+    // Budget a small number of informative trials. Change one variable at a time
+    // when possible and never chase a likely thread limit by dropping detail.
+    internal void Optimize(){
+        var best=Best();
+        if(best==null){Choose();return;}
+        var last=Rows.Last();
+        int level=Index(best.Actual);
+        string next=null;
+        Reason="";
+        bool limited=last.Limit=="CPU likely"||last.Limit=="Cap / wait?";
+        bool flat=Rows.Any(x=>Index(x.Actual)>Index(last.Actual)&&
+            x.Actual.Split('/')[0]==last.Actual.Split('/')[0]&&last.Real<=x.Real*1.03&&last.Gpu>=0&&last.Gpu<90);
+        if(!last.Pass&&(limited||flat)){
+            Reason=last.Limit=="CPU likely"?"Busy game thread. Preserving detail.":"Little benefit expected from a lower scale. Check frame caps or waits.";
+        }else if(Rows.Count>=4||Ignored.Count>=2){
+            Reason="Trial budget reached. Keeping the best measured option.";
+        }else{
+            string model=best.Actual.Split('/')[0];
+            bool near=best.Output>=222&&best.Real>=55;
+            string alternate=Untested(level);
+            if(best.Pass){
+                if(!FixedScale&&level<5&&!Rows.Any(x=>Index(x.Actual)>level)&&!Ignored.Any(x=>Index(x)>level))
+                    next=model+"/"+Modes[level+1];
+                else if(alternate!=null&&Rank(alternate)>Rank(best.Actual))next=alternate;
+            }else if(alternate!=null&&(FixedScale||near)&&Rows.Count(x=>Index(x.Actual)==level)<2)
+                next=alternate;
+            else if(!FixedScale){
+                int floor=Rows.Min(x=>Index(x.Actual));
+                if(floor>0){
+                    string lower=model+"/"+Modes[floor-1];
+                    if(!Ignored.Contains(lower))next=lower;
+                }
+                if(next==null&&Rows.Count<3)next=Untested(floor);
+            }
+            if(next!=null&&Ignored.Contains(next))next=null;
+            if(next!=null&&Current.EndsWith("/game")&&next.EndsWith("/"+Base))next=next.Split('/')[0]+"/game";
+        }
+        Final=next==null;Queued=next??best.Request;
+        // Return to a proven model before trying a scale change. A game
+        // that ignores the scale then remains on the better model.
+        AfterReturn=null;
+        if(next!=null&&Current!=best.Request&&Target.Split('/')[0]!=Expected.Split('/')[0]&&Target.Split('/')[1]!=Expected.Split('/')[1]){
+            AfterReturn=next;Queued=best.Request;
+        }
+        if(Queued==Current){Queued=null;Verified=best.Actual;}
+    }
     internal void Choose(){
         var best=Best();
         string next=null;
@@ -118,18 +173,18 @@ using System.Runtime.Serialization.Json;
         if(Queued==Current){Queued=null;Verified=best==null?null:best.Actual;}
     }
     internal void Validate(){
-        if(!Valid(Current)||!Valid(Original)||Queued!=null&&!Valid(Queued)||!Modes.Contains(Base)||
+        if(Swaps<0||ModelsChanged<0||AfterReturn!=null&&!Valid(AfterReturn)||Pending&&Queued==null||!Valid(Current)||!Valid(Original)||Queued!=null&&!Valid(Queued)||!Modes.Contains(Base)||
            Rows==null||Ignored==null||Rows.Count>24||Ignored.Count>24||
            Rows.Any(x=>x==null||!Valid(x.Actual)||Index(x.Actual)<0||!Valid(x.Request))||
            Ignored.Any(x=>!Valid(x)))throw new IOException("Invalid local DLSS history.");
     }
 }
 
-sealed class Quality {
+sealed partial class Quality {
     const string Consent="FrameDeck 8 / Auto DLSS 240 / managed offline Encore games";
     static string Pref {get{return Path.Combine(RuntimeSet.Home,"dlss-240.txt");}}
     public static bool Enabled {get;private set;}
-    public static void Load(){Enabled=File.Exists(Pref)&&new FileInfo(Pref).Length<256&&File.ReadAllText(Pref)==Consent;}
+    public static void Load(){LoadLive();Enabled=File.Exists(Pref)&&new FileInfo(Pref).Length<256&&File.ReadAllText(Pref)==Consent;}
     public static void Enable(bool yes){
         Load();
         if(yes&&!Enabled){
@@ -142,7 +197,7 @@ sealed class Quality {
     readonly string file;
     internal QualityPlan plan;
     readonly List<TrialResult> samples=new List<TrialResult>();
-    public string Progress="";
+    public string Progress="",LastLoad="";
     string session,confirmedSession;
     long offset;
     DateTime start,last;
@@ -179,7 +234,7 @@ sealed class Quality {
         return new QualityPlan{Original=request,Current=request,Context=Context(s),Modern=v.Minor>=5,Base=actual.Split('/')[1]};
     }
     public bool Held {get{return plan!=null&&plan.Paused;}}
-    public void Pause(){start=DateTime.MinValue;}
+    public void Pause(){matches=0;start=DateTime.MinValue;ready=DateTime.MinValue;meter.Reset();}
     public void Clear(){Pause();samples.Clear();session=null;}
     void Hold(string why){
         Clear();Progress=why;
@@ -192,13 +247,12 @@ sealed class Quality {
         if(actual!=plan.Expected||plan.Queued!=null||plan.Final||plan.Rows.Any(x=>x.Actual==actual))
             throw new IOException("DLSS trial no longer matches its request.");
         var row=QualityRow.From(actual,plan.Current,rows);
-        plan.Rows.Add(row);plan.Choose();Save();Clear();
+        plan.Rows.Add(row);if(LiveEnabled)plan.Optimize();else plan.Choose();Save();Clear();
         Progress=QualityPlan.Name(actual)+"   •   "+row.Output.ToString("F1")+" estimated FPS   •   "+(row.Pass?"meets target":"below target or pacing limit");
-        return Progress+(plan.Queued==null?"":". Next launch: "+QualityPlan.Name(plan.Queued));
+        return Progress+(plan.Queued==null?"":". Next trial · "+QualityPlan.Name(plan.Queued));
     }
     public string Tick(){
         if(!Enabled||Held||!Neural.Managed(g)||!Neural.Eligible(g)||AutoNR.Pending(g)!=null)return null;
-        if(plan!=null&&plan.Queued!=null)return null;
         var s=Live.Read(g);
         if(s==null||!s.Running(g)||!Compare.Mode(s).HasValue||s.frameGeneration.mode!="dynamic"||
            s.superResolution.output==null||s.superResolution.output.Length!=2||s.superResolution.output[1]<720){
@@ -209,6 +263,15 @@ sealed class Quality {
             Pause();Progress="Waiting for the saved NR choice. Manual changes take precedence.";return null;
         }
         string request=QualityPlan.Pair(config),actual=QualityPlan.Detect(s.superResolution);
+        meter.Poll(s.process.id);
+        if(meter.GPU>=0||meter.Thread>=0)LastLoad=DateTime.Now.ToString("T")+"    /    "+meter.Reading;
+        if(plan!=null&&plan.Queued!=null){
+            if(LiveEnabled&&!plan.Pending&&plan.Run==null&&plan.Rows.Count==1&&!plan.Rows[0].Measured&&!plan.Final){
+                plan.Optimize();Save();
+                if(plan.Queued==null)return null;
+            }
+            return TryLive(s,config,actual,DateTime.UtcNow);
+        }
         if(plan==null){
             if(!g.Comparison.Matches(s)||actual==null||!request.StartsWith(actual.Split('/')[0]+"/")||
                !request.EndsWith("/game")&&request!=actual){Pause();Progress="Waiting for a verified starting model and scale.";return null;}
@@ -232,6 +295,7 @@ sealed class Quality {
             Progress="Checking "+QualityPlan.Name(plan.Expected)+"   /   Sample "+(samples.Count+1)+" of 3   /   "+(38-elapsed)+" s";return null;
         }
         TrialResult r=Compare.Read(g,240,s.Resolution(),offset);
+        if(r!=null){r.GpuBusy=meter.GPU;r.HotThread=meter.Thread;r.Vram=meter.Memory;}
         Pause();
         var check=Live.Read(g);
         if(r==null||check==null||!check.Running(g)||check.process.id!=s.process.id||Compare.Mode(check)!=Compare.Mode(s)||
@@ -249,7 +313,12 @@ sealed class Quality {
         }
         if(actual!=plan.Expected){
             if(plan.Final||plan.Current.EndsWith("/game")){Hold("Saved model or render size was not confirmed. Check the game settings.");return null;}
-            plan.Ignored.Add(plan.Current);plan.Choose();Save();Clear();
+            plan.Ignored.Add(plan.Current);
+            if(LiveEnabled){
+                if(actual!=null&&actual.Split('/')[1]!=plan.Expected.Split('/')[1])plan.FixedScale=true;
+                plan.Optimize();plan.BlockLive=true;
+            }else plan.Choose();
+            Save();Clear();
             return Progress="Override not confirmed. Skipped without scoring.";
         }
         if(plan.Final){
@@ -273,14 +342,17 @@ sealed class Quality {
         if(AutoNR.Saved(input)!=g.Comparison.Selected||pair!=plan.Current&&pair!=plan.Queued){
             Hold("Manual change detected. Left your settings alone.");return;
         }
+        if(plan.AfterReturn!=null&&!plan.Pending&&pair==plan.Current){
+            plan.Queued=plan.AfterReturn;plan.AfterReturn=null;Save();
+        }
         if(pair!=plan.Queued)Change(input,plan.Queued);
-        plan.Current=plan.Queued;plan.Queued=null;plan.Verified=null;Clear();Save();
+        Accept();
         Progress="Ready for the next launch.";
     }
     internal void Reset(bool restore){
         Safe();
         if(plan!=null&&!restore&&QualityPlan.Pair(Neural.Settings(g))==plan.Current){
-            plan.Rows.Clear();plan.Ignored.Clear();plan.Final=plan.Paused=false;
+            plan.Rows.Clear();plan.Ignored.Clear();plan.Final=plan.Paused=plan.Pending=plan.BlockLive=plan.FixedScale=false;plan.Reason=plan.AfterReturn=null;
             plan.Verified=plan.Queued=null;plan.Context=null;Clear();Save();
             Progress="Retest queued. Play normally.";return;
         }
@@ -296,21 +368,25 @@ sealed class Quality {
             plan=new QualityPlan{Original=pair,Current=pair,Base="quality",Paused=true};Save();
         }
     }
+    bool LiveBudget(){return plan.Queued!=null&&MaySwap(plan);}
     public string Summary(){
         if(!Enabled)return "Auto DLSS is off.";
         if(!Neural.Enrolled||!AutoNR.Enabled)return "Enable Auto NR first. DLSS trials hold its choice steady.";
         if(Held)return "Paused for this game. Retest starts from your current settings.";
         if(plan==null)return "Play normally. Auto DLSS starts once Auto NR has saved its choice.";
+        if(plan.Pending)return "Verifying live change   /   "+QualityPlan.Name(plan.Target);
+        bool live=LiveEnabled&&LiveBudget();
         var b=plan.Best();
         if(plan.Final&&b!=null)return (b.Pass?"Meets 240":"Closest tested fit · 240 missed")+"   /   "+QualityPlan.Name(b.Actual)+
-            (plan.Queued!=null?"   /   Applies on exit":plan.Verified==null?"   /   Awaiting verification":"   /   Verified");
-        return plan.Queued!=null?"On exit, prepare "+QualityPlan.Name(plan.Queued):"Testing "+QualityPlan.Name(plan.Expected)+" on this launch";
+            (plan.Queued!=null?(live?"   /   Applying live":"   /   Applies on exit"):plan.Verified==null?"   /   Awaiting verification":"   /   Verified");
+        return plan.Queued!=null?(live?"Next live trial   /   ":"Next launch   /   ")+QualityPlan.Name(plan.Target):"Testing "+QualityPlan.Name(plan.Expected)+" on this launch";
     }
 }
 
 sealed class QualityView : Form {
     readonly Quality q;
-    readonly Label status,detail;
+    readonly Label status,detail,load;
+    readonly Button hot;
     readonly Button toggle;
     readonly ListView table;
     readonly Timer timer=new Timer{Interval=1500};
@@ -321,26 +397,33 @@ sealed class QualityView : Form {
     }
     Button Action(string text,int x,int width,System.Action action){
         var b=new Button{Text=text,BackColor=panel,ForeColor=Color.White,FlatStyle=FlatStyle.Flat,Cursor=Cursors.Hand};
-        b.FlatAppearance.BorderSize=0;b.SetBounds(x,493,width,40);
+        b.FlatAppearance.BorderSize=0;b.SetBounds(x,533,width,40);
         b.Click+=delegate{try{action();Draw();}catch(Exception e){MessageBox.Show(this,e.Message,"Auto DLSS");}};
         Controls.Add(b);return b;
     }
     public QualityView(Game g){
         q=g.Tuning;Text="FrameDeck   /   Auto DLSS   /   "+g.Name;
-        ClientSize=new Size(766,556);BackColor=Color.FromArgb(16,21,29);StartPosition=FormStartPosition.CenterParent;
+        ClientSize=new Size(766,595);BackColor=Color.FromArgb(16,21,29);StartPosition=FormStartPosition.CenterParent;
         FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;Font=new Font("Segoe UI",10);
         Line("AUTO DLSS     /     240 FPS                                      "+g.Name,21,25,10,mint,true);
         status=Line("",53,35,14,Color.White,true);
         detail=Line("",94,47,10,dim);
         table=new ListView{View=View.Details,BorderStyle=BorderStyle.None,FullRowSelect=true,BackColor=panel,ForeColor=Color.White};
-        table.SetBounds(26,148,714,218);Controls.Add(table);
-        foreach(var c in new[]{"Preset & scale","Est. FPS","Real","1% low","P99 ms","Result"})table.Columns.Add(c);
-        int[] widths={184,92,78,83,87,160};
+        load=Line("",140,28,10,mint,true);
+        table.SetBounds(26,177,714,188);Controls.Add(table);
+        foreach(var c in new[]{"Preset & scale","Est. FPS","Real","1% low","P99 ms","Limit","Result"})table.Columns.Add(c);
+        int[] widths={158,76,60,72,73,114,135};
         for(int i=0;i<widths.Length;i++)table.Columns[i].Width=widths[i];
-        Line("One setting per normal launch. Each trial needs three 30-second samples with the game in focus. Estimates include generated frames. Results show the weakest value for each metric.",380,53,10,dim);
-        Line("Higher render detail wins among smooth passes. Model preferences reflect the selected scale. Visual quality is inferred. Settings are backed up and changed only after the game closes.",431,55,10,dim);
+        Line("Three 30-second foreground samples per setting. Estimated FPS includes generated frames. Limits are inferred from NVIDIA GPU load and the busiest CPU thread in the game.",380,52,10,dim);
+        Line("Live trials verify both model and input size. If a game ignores a change, FrameDeck retries on a normal launch. A brief hitch is possible during a switch.",433,50,10,dim);
+        hot=Action("",26,210,delegate{
+            if(!Quality.LiveEnabled&&MessageBox.Show(this,"Allow live DLSS model and scale changes in managed offline games? A switch can hitch. Each edit has a backup. Unconfirmed requests fall back to normal launches.","Live trials",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
+            Quality.EnableLive(!Quality.LiveEnabled);
+        });
+        hot.Top=482;
+        var caption=Line("Applies to all eligible games. Esc returns to the library.",492,28,10,dim);caption.Left=246;caption.Width=494;
         toggle=Action("",26,210,delegate{
-            if(!Quality.Enabled&&MessageBox.Show(this,"Enable automatic model and scale changes for managed offline Encore games? Auto NR must be enabled. Close a game normally to prepare its next test.","Auto DLSS",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
+            if(!Quality.Enabled&&MessageBox.Show(this,"Enable automatic model and scale changes for managed offline Encore games? Auto NR must be enabled. Live trials are controlled separately.","Auto DLSS",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
             Quality.Enable(!Quality.Enabled);q.Clear();
         });
         toggle.ForeColor=mint;
@@ -354,6 +437,14 @@ sealed class QualityView : Form {
     protected override void Dispose(bool disposing){if(disposing)timer.Dispose();base.Dispose(disposing);}
     void Draw(){
         status.Text=q.Summary();detail.Text=q.Progress;
+        hot.Text=Quality.LiveEnabled?"Live trials · On":"Live trials · Off";
+        hot.ForeColor=Quality.LiveEnabled?mint:Color.White;
+        load.Text=q.LastLoad==""?"Load readings appear during focused gameplay.":q.LastLoad;
+        if(q.plan!=null&&q.plan.Final&&!String.IsNullOrEmpty(q.plan.Reason))detail.Text=q.plan.Reason;
+        if(q.plan!=null&&load.Text.StartsWith("Load readings")){
+            var last=q.plan.Rows.LastOrDefault(r=>r.Measured);
+            if(last!=null)load.Text="Last test    /    "+last.Limit+"    /    GPU "+LoadMeter.Value(last.Gpu)+"    /    Busiest thread "+LoadMeter.Value(last.Thread)+"    /    VRAM "+LoadMeter.Value(last.Memory);
+        }
         if(detail.Text==""&&q.plan!=null&&q.plan.Rows.Count>0){
             var best=q.plan.Best();
             detail.Text="Best so far    /    "+QualityPlan.Name(best.Actual)+"    /    "+best.Output.ToString("F1")+" estimated FPS    /    "+q.plan.Rows.Count+" tested";
@@ -365,11 +456,11 @@ sealed class QualityView : Form {
         if(q.plan!=null){
             var best=q.plan.Best();
             foreach(var r in q.plan.Rows){
-                var row=new ListViewItem(new[]{QualityPlan.Name(r.Actual),r.Output.ToString("F1"),r.Real.ToString("F1"),r.Low.ToString("F1"),r.Tail.ToString("F1"),
-                    (best==r?(q.plan.Final?"Pick · ":"Lead · "):"")+(r.Pass?"Pass":r.Output<240?"Below 240":"Pacing")});
+                var row=new ListViewItem(new[]{QualityPlan.Name(r.Actual),r.Output.ToString("F1"),r.Real.ToString("F1"),r.Low.ToString("F1"),r.Tail.ToString("F1"),r.Limit??"—",
+                    (best==r?(q.plan.Final?"Pick · ":"Best · "):"")+(r.Pass?"Pass":r.Output<240?"Below 240":"Pacing")});
                 if(r==best)row.ForeColor=mint;table.Items.Add(row);
             }
-            foreach(var a in q.plan.Ignored)table.Items.Add(new ListViewItem(new[]{QualityPlan.Name(a),"—","—","—","—","Unconfirmed"}));
+            foreach(var a in q.plan.Ignored)table.Items.Add(new ListViewItem(new[]{QualityPlan.Name(a),"—","—","—","—","—","Unconfirmed"}));
         }
         table.EndUpdate();
     }
