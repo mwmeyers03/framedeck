@@ -10,6 +10,8 @@ using System.Diagnostics;
 // stable, previously unseen build can enter the background queue.
 sealed class InstallWatch {
     const string Consent="FrameDeck 14 / new Steam builds / offline Encore or external LSFG";
+    const string All="FrameDeck 15 / Steam plus verified external games / offline Encore or external LSFG";
+    internal bool Other;
     const string Book="steam-watch-v14.txt";
     internal string[] Drives;
     internal HashSet<string> Done=new HashSet<string>();
@@ -31,7 +33,7 @@ sealed class InstallWatch {
         if(!SteamInstall.Regular(path))return new string[0];
         Game.CheckPath(home);
         var lines=File.ReadLines(path).Take(2).ToArray();
-        if(lines.Length!=2||lines[0]!=Consent)return new string[0];
+        if(lines.Length!=2||lines[0]!=Consent&&lines[0]!=All)return new string[0];
         var roots=lines[1].Split('|');
         if(roots.Any(d=>!Regex.IsMatch(d,@"^[A-Z]:\\$")))return new string[0];
         string exclusions=Path.Combine(home,"exclude.txt");
@@ -40,16 +42,16 @@ sealed class InstallWatch {
     }
     internal static bool Allowed(string home,Game g){
         var watch=Load(home);
-        return watch!=null&&g.Install!=null&&g.Root!=null&&watch.Drives.Any(d=>Catalog.Under(g.Root,d));
+        return watch!=null&&(g.Launcher==null||watch.Other)&&g.Install!=null&&g.Root!=null&&watch.Drives.Any(d=>Catalog.Under(g.Root,d));
     }
     internal static InstallWatch Load(string home){
         var scope=Scope(home);if(scope.Length==0)return null;
         var file=Path.Combine(home,Book);
         if(new FileInfo(file).Length>2097152)throw new IOException("Watch history needs review.");
         var lines=File.ReadAllLines(file);
-        if(lines.Length<4||lines.Last()!="end"||lines[0]!=Consent||lines.Skip(3).Take(lines.Length-4).Any(x=>!Regex.IsMatch(x,"^[0-9A-F]{64}$")))
+        if(lines.Length<4||lines.Last()!="end"||lines[0]!=Consent&&lines[0]!=All||lines.Skip(3).Take(lines.Length-4).Any(x=>!Regex.IsMatch(x,"^[0-9A-F]{64}$")))
             throw new IOException("Incomplete watch history. Enable Steam watch again.");
-        return new InstallWatch{Drives=scope,Status=lines[2],Done=new HashSet<string>(lines.Skip(3).Take(lines.Length-4))};
+        return new InstallWatch{Drives=scope,Other=lines[0]==All,Status=lines[2],Done=new HashSet<string>(lines.Skip(3).Take(lines.Length-4))};
     }
     internal void Save(string home){
         Game.CheckPath(home);
@@ -57,7 +59,7 @@ sealed class InstallWatch {
         if(Game.Exists(file)&&!SteamInstall.Regular(file))throw new IOException("Watch history is linked.");
         try{
             using(var f=new FileStream(tmp,FileMode.CreateNew))using(var w=new StreamWriter(f,new UTF8Encoding(false))){
-                w.WriteLine(Consent);w.WriteLine(String.Join("|",Drives));w.WriteLine(Regex.Replace(Status??"",@"[\r\n]+"," "));
+                w.WriteLine(Other?All:Consent);w.WriteLine(String.Join("|",Drives));w.WriteLine(Regex.Replace(Status??"",@"[\r\n]+"," "));
                 foreach(string key in Done.OrderBy(x=>x))w.WriteLine(key);
                 w.WriteLine("end");
             }
@@ -118,6 +120,7 @@ sealed class InstallWatch {
                 if(entry!=null)result.Add(entry);
             }
         }
+        if(Other)result.AddRange(OtherStores.Read(common,Drives));
         return result;
     }
     internal List<SteamInstall> Changes(List<SteamInstall> entries){
@@ -130,8 +133,12 @@ sealed class InstallWatch {
         return due;
     }
     internal static void RequireEvidence(Game g){
-        if(g.Install==null||g.SteamBase==null)throw new IOException("Missing Steam identity.");
+        if(g.Install==null||g.SteamBase==null)throw new IOException("Missing launcher identity.");
         g.Install.RequireCurrent(g);
+        if(g.Launcher!=null){
+            if(!g.Info.Eligible||!OtherStores.Offline(g.Launcher,g.Exe,g.SteamBase))throw new IOException("Launcher identity or offline evidence changed.");
+            return;
+        }
         SteamInfo fresh;
         if(!SteamInfo.Load(g.SteamBase,new HashSet<string>{g.AppId}).TryGetValue(g.AppId,out fresh)||
             !fresh.Eligible||fresh.Id!=g.AppId||!fresh.LaunchFiles.SequenceEqual(g.Info.LaunchFiles,StringComparer.OrdinalIgnoreCase))
@@ -149,6 +156,12 @@ sealed class InstallWatch {
     }
     internal static void CheckExternal(Game g){
         g.Install.RequireCurrent(g);
+        if(g.Launcher!=null){
+            string old=g.Exe;g.Inspect(true);
+            if(old==null||!String.Equals(old,g.Exe,StringComparison.OrdinalIgnoreCase)||!g.ExternalTarget||g.HasEncore||g.EncoreReady||
+                g.Blocked||g.Incomplete||g.OtherGenerator||Package.Managed(g))throw new IOException("The launcher target or game files changed.");
+            return;
+        }
         SteamInfo fresh;
         if(!SteamInfo.Load(g.SteamBase,new HashSet<string>{g.AppId}).TryGetValue(g.AppId,out fresh)||fresh.Protected||
             (!fresh.Single&&!fresh.Multiplayer)||!fresh.Type.Equals("game",StringComparison.OrdinalIgnoreCase)&&!fresh.Type.Equals("demo",StringComparison.OrdinalIgnoreCase))
@@ -160,6 +173,10 @@ sealed class InstallWatch {
             throw new IOException("Game files or launch target changed. Waiting for a fresh scan.");
     }
     internal Game Inspect(string common,SteamInstall entry,SteamInfo info){
+        if(entry.Launcher!=null){
+            var local=OtherStores.Inspect(common,entry,File.Exists(Lossless.FileName)?new Lossless(Lossless.FileName):null);
+            local.Watched=true;return local;
+        }
         var g=new Game{Install=entry,AppId=entry.Id,Name=entry.Name,Info=info,Library=entry.Library,Root=entry.Root,SteamBase=SteamRoot(common),Watched=true};
         g.BindLayout();g.Inspect(true);
         g.ReadProfile(File.Exists(Lossless.FileName)?new Lossless(Lossless.FileName):null);
@@ -182,18 +199,19 @@ sealed class InstallWatch {
     }
     internal string Scan(string common,string home,List<Game> inventory,out Game update,List<SteamInstall> pending=null){
         update=null;
-        if(!AutoInstall.Full(home)||!Drives.SequenceEqual(Scope(home)))return null;
+        var saved=Load(home);
+        if(!AutoInstall.Full(home)||saved==null||saved.Other!=Other||!Drives.SequenceEqual(saved.Drives))return null;
         var queue=pending??Changes(Snapshot(common));
         if(queue.Count==0)return null;
-        if(ActiveGame(inventory)||Lossless.ActiveProfileRunning())return "New Steam build detected. Waiting for games to close.";
+        if(ActiveGame(inventory)||Lossless.ActiveProfileRunning())return "New game build detected. Waiting for games to close.";
         var entry=Next(queue);
         string key=entry.Key;int tries;attempts.TryGetValue(key,out tries);
         var notes=new List<string>();
         bool retry=false;
         string message;
         try{
-            SteamInfo info;
-            if(!SteamInfo.Load(SteamRoot(common),new HashSet<string>{entry.Id}).TryGetValue(entry.Id,out info)){
+            SteamInfo info=null;
+            if(entry.Launcher==null&&!SteamInfo.Load(SteamRoot(common),new HashSet<string>{entry.Id}).TryGetValue(entry.Id,out info)){
                 message="Waiting for Steam metadata.";retry=true;
             }else{
                 var g=Inspect(common,entry,info);
@@ -208,7 +226,7 @@ sealed class InstallWatch {
                     message="Software or tool. No automatic graphics changes.";
                 else{
                     var route=Router.Choose(home,g,File.Exists(Lossless.FileName)?new Lossless(Lossless.FileName):null);
-                    if(route==Route.Adaptive&&(!g.Info.Single&&!g.Info.Multiplayer||g.LaunchTarget()==null||
+                    if(route==Route.Adaptive&&g.Launcher==null&&(!g.Info.Single&&!g.Info.Multiplayer||g.LaunchTarget()==null||
                        !String.Equals(g.LaunchTarget(),Router.RenderExe(g),StringComparison.OrdinalIgnoreCase))){
                         message="No unique game target for external scaling. Review the executable.";
                     }else if(route==Route.Upgrade)message="Runtime upgrade available. Review on a manual scan.";

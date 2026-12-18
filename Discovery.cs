@@ -11,6 +11,7 @@ using System.Runtime.InteropServices;
 // An app ID alone is insufficient. Bind to the manifest, directory and completed build.
 sealed class SteamInstall {
     public string Id,Name,Root,FileName,Build;
+    internal LauncherEntry Launcher;
     public string Library {get{return Path.GetDirectoryName(Root);}}
     public string Key {get{
         using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(
@@ -57,6 +58,7 @@ sealed class SteamInstall {
         return new SteamInstall{FileName=path,Id=id,Name=title,Root=root,Build=build};
     }
     public void RequireCurrent(Game g){
+        if(Launcher!=null){OtherStores.Current(g);return;}
         var now=Read(FileName);
         if(now==null||now.Key!=Key||Id!=g.AppId||!String.Equals(Root,g.Root,StringComparison.OrdinalIgnoreCase))
             throw new IOException("Steam install changed. Waiting for a complete scan.");
@@ -118,10 +120,11 @@ partial class Game {
     internal bool ListedTitle {get{string id;return !Inferred&&Exe!=null&&Reviewed.TryGetValue(Path.GetFileName(Exe),out id)&&id==AppId;}}
     internal bool Identified {get{return ListedTitle||Discovered;}}
     void StartProbe(){
-        fgFiles.Clear();slFiles.Clear();srFiles.Clear();markers.Clear();
+        binaries.Clear();ExternalTarget=false;fgFiles.Clear();slFiles.Clear();srFiles.Clear();markers.Clear();
         SrFile=null;DiscoveryNote="";UnresolvedLoader=Discovered=EncoreReady=false;
     }
     void Collect(string name,string path){
+        if(Launcher!=null&&name.EndsWith(".exe")&&SteamInstall.Regular(path))binaries.Add(path);
         if(name=="nvngx_dlssg.dll")fgFiles.Add(path);
         if(name=="sl.dlss_g.dll")slFiles.Add(path);
         if(name=="nvngx_dlss.dll")srFiles.Add(path);
@@ -161,10 +164,11 @@ partial class Game {
         return SamePath(Path.GetDirectoryName(direct),Root)&&SamePath(exe,expected)&&X64(exe,false)?exe:null;
     }
     internal string MatchLayout(){
-        if(Install==null||Ambiguous||Deferred||Incomplete||AppId!=Info.Id)return "A unique, fully installed Steam build is required.";
-        Install.RequireCurrent(this);
+        if(Install==null||Ambiguous||Deferred||Incomplete||AppId!=Info.Id)return "A unique, fully installed game build is required.";
+        if(Launcher==null)Install.RequireCurrent(this);
+        else if(Launcher.Store=="Xbox")return "Xbox package. External LSFG only.";
         string target=LaunchTarget();
-        if(target==null)return "Steam did not identify one unambiguous x64 game executable.";
+        if(target==null)return "The launcher did not identify one x64 game executable.";
         string dir=Path.GetDirectoryName(target);
         if(markers.Count>1||markers.Count==1&&!SamePath(markers[0],Path.Combine(dir,"FrameDeck-Encore.txt")))return "An existing Encore marker needs review.";
         if(Exe!=null&&!SamePath(target,Exe))return "The game executable changed. Rescan before setup.";

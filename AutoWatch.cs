@@ -16,7 +16,7 @@ partial class Deck {
             return;
         }
         if(watchReady==null)watchReady=new System.Threading.EventWaitHandle(true,System.Threading.EventResetMode.ManualReset,
-            @"Local\FrameDeck.SteamWatch14."+System.Diagnostics.Process.GetCurrentProcess().Id);
+            @"Local\FrameDeck.GameWatch15."+System.Diagnostics.Process.GetCurrentProcess().Id);
     }
     string watchStatus="",lastReport="";
     void LoadWatch(){
@@ -35,6 +35,16 @@ partial class Deck {
         steamWatch=InstallWatch.Enable(Home,DefaultRoot(),drives);
         watchStatus=lastReport="";watchDue=DateTime.MinValue;
     }
+    void ToggleStores(){
+        if(busy||polling){Notify("Wait a moment for the library check to finish.");return;}
+        if(steamWatch==null){Notify("Enable Steam watch first to select the drives to monitor.");return;}
+        bool enable=!steamWatch.Other;
+        if(enable&&!Ask("Check existing and future non-Steam games on "+String.Join(", ",steamWatch.Drives)+"?\n\nEligible offline games can receive the third-party Encore DLL. Other eligible games can get external LSFG profiles. Lossless Scaling may restart. Steam may open it when a game with a managed profile gets focus. Close games before setup and use only where permitted.","Watch other launchers"))return;
+        steamWatch.Other=enable;
+        try{steamWatch.Save(Home);}catch{steamWatch.Other=!enable;throw;}
+        watchDue=DateTime.MinValue;
+        LoadLibrary(true);
+    }
     string WatchDescription(){
         if(steamWatch==null)return watchStatus!=""?watchStatus:"Check new installs and updates in the background. Existing builds stay as they are.";
         return String.Join("  ",steamWatch.Drives)+"   ·   "+(watchStatus!=""?watchStatus:steamWatch.Status);
@@ -44,15 +54,31 @@ partial class Deck {
         lastReport=value;
         if(alert){
             Notify(value);
-            if(!Visible)tray.ShowBalloonTip(6000,"FrameDeck   /   Steam watch",value,ToolTipIcon.Info);
+            if(!Visible)tray.ShowBalloonTip(6000,"FrameDeck   /   Game watch",value,ToolTipIcon.Info);
         }
         if(view!=null&&page==2&&Visible)SettingsPage();
     }
     void WatchError(Exception error){
-        MarkWatchReady(false);watchStatus="Steam watch paused. "+error.Message;
+        MarkWatchReady(false);watchStatus="Game watch paused. "+error.Message;
         if(Game.DiskFault(error))HaltMonitoring();
         watchDue=DateTime.UtcNow.AddMinutes(2);
         ReportWatch(watchStatus,true);
+    }
+    readonly HashSet<uint> observed=new HashSet<uint>();
+    void EnsureLossless(){
+        uint pid;
+        var g=Compare.ExternalFocus(games,out pid);
+        if(g==null||!observed.Add(pid)||Lossless.Running("LosslessScaling")||!File.Exists(Lossless.FileName))return;
+        if(!AutoInstall.Full(Home)||!InstallWatch.Allowed(Home,g)||AutoInstall.Held(Home,g)||g.TuningPaused||
+            !new Lossless(Lossless.FileName).CanStart(g))return;
+        // Never execute the game, launcher record or profile path. Let Steam start
+        // its installed LS app once, respecting a manual exit during this session.
+        if(!games.Any(x=>x.AppId=="993090"&&!x.Deferred&&x.Install!=null))return;
+        g.Install.RequireCurrent(g);
+        uint confirm;
+        if(Compare.ExternalFocus(games,out confirm)!=g||confirm!=pid||Lossless.Running("LosslessScaling"))return;
+        System.Diagnostics.Process.Start("steam://rungameid/993090");
+        Notify("Asked Steam to open Lossless Scaling for "+g.Name+".");
     }
     void PollSteam(){
         if(steamWatch==null||polling||busy||diskStopped||finder!=null||!Enabled||DateTime.UtcNow<watchDue)return;
@@ -60,22 +86,25 @@ partial class Deck {
         watchDue=DateTime.UtcNow.AddSeconds(30);polling=true;
         var check=new BackgroundWorker();
         check.DoWork+=delegate(object sender,DoWorkEventArgs e){
-            if(!AutoInstall.Full(home)||!current.Drives.SequenceEqual(InstallWatch.Scope(home)))
+            var saved=InstallWatch.Load(home);
+            if(!AutoInstall.Full(home)||saved==null||current.Other!=saved.Other||!current.Drives.SequenceEqual(saved.Drives))
                 throw new IOException("Review Auto setup and selected drives.");
+            if(lastGame!=null&&current.Other&&watchReady!=null){e.Result=null;return;}
             e.Result=current.Changes(current.Snapshot(common));
         };
         check.RunWorkerCompleted+=delegate(object sender,RunWorkerCompletedEventArgs e){
             check.Dispose();polling=false;
             if(IsDisposed||steamWatch!=current||diskStopped||busy||games!=inventory)return;
             if(e.Error!=null){WatchError(e.Error);return;}
+            if(e.Result==null)return;
             MarkWatchReady(true);
             var queue=(List<SteamInstall>)e.Result;
-            tray.Text="FrameDeck  •  Steam watch  •  "+DateTime.Now.ToString("HH:mm:ss");
+            tray.Text="FrameDeck  •  Game watch  •  "+DateTime.Now.ToString("HH:mm:ss");
             if(queue.Count==0){
-                watchStatus=current.HasDeferred?"Waiting to retry a Steam game. Other games are still checked.":"";ReportWatch(watchStatus==""?current.Status:watchStatus,false);return;
+                watchStatus=current.HasDeferred?"Waiting to retry a game. Other games are still checked.":"";ReportWatch(watchStatus==""?current.Status:watchStatus,false);return;
             }
             if(lastGame!=null){
-                watchStatus="New Steam build detected. Waiting for games to close.";
+                watchStatus="New game build detected. Waiting for games to close.";
                 ReportWatch(watchStatus,false);return;
             }
             if(finder!=null||!Enabled||OwnedForms.Length!=0||openMenu!=null&&openMenu.IsOpen)return;
@@ -89,14 +118,16 @@ partial class Deck {
                 work.Dispose();if(IsDisposed)return;
                 busy=false;
                 if(result.Error==null&&changed!=null){
-                    games=inventory.Where(x=>x.AppId!=changed.AppId).Concat(new[]{changed}).ToList();
+                    games=inventory.Where(x=>x.AppId!=changed.AppId&&!(changed.Launcher!=null&&x.AppId==null&&x.Root!=null&&(String.Equals(x.Root,changed.Root,StringComparison.OrdinalIgnoreCase)||x.Deferred&&Catalog.Under(x.Root,changed.Root)))).Concat(new[]{changed}).ToList();
                     indexed=null;
                     if(view!=null&&Visible)Filter();
                 }
                 BusyState();
                 if(result.Error!=null){WatchError(result.Error);return;}
                 watchStatus=(string)result.Result??"";
-                if(watchStatus!="")ReportWatch(watchStatus,watchStatus==current.Status);
+                if(watchStatus!="")ReportWatch(watchStatus,watchStatus==current.Status&&
+                    (changed==null||changed.Launcher==null||watchStatus.Contains("installed.")||watchStatus.Contains("configured.")&&!watchStatus.Contains("already")));
+                if(queue.Count>1&&watchStatus==current.Status)watchDue=DateTime.UtcNow.AddSeconds(3);
             };
             work.RunWorkerAsync();
         };

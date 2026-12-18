@@ -11,6 +11,19 @@ using System.Text;
 sealed class Compare {
     [DllImport("user32.dll")]static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint id);
+    public static Game ExternalFocus(IEnumerable<Game> games,out uint pid){
+        GetWindowThreadProcessId(GetForegroundWindow(),out pid);
+        if(pid==0)return null;
+        try{
+            using(var p=Process.GetProcessById((int)pid)){
+                string name=p.ProcessName+".exe";
+                return games.FirstOrDefault(g=>g.Launcher!=null&&g.External!=""&&g.ExternalTarget&&
+                    String.Equals(Path.GetFileName(g.Exe),name,StringComparison.OrdinalIgnoreCase)&&
+                    String.Equals(g.Exe,p.MainModule.FileName,StringComparison.OrdinalIgnoreCase));
+            }
+        }catch(InvalidOperationException){}catch(ArgumentException){}catch(System.ComponentModel.Win32Exception){}
+        return null;
+    }
     public static Game Focus(IEnumerable<Game> games){
         uint id;GetWindowThreadProcessId(GetForegroundWindow(),out id);
         if(id==0)return null;

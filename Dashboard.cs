@@ -188,7 +188,7 @@ partial class Deck {
         CancelHistory();section=tab;updatePage=null;heroSlot.Children.Clear();below.Children.Clear();
         if(scroll)Get<ScrollViewer>("sheet").ScrollToTop();
         var hero=new Grid();
-        var art=Cover.Read(g.AppId,true);
+        var art=g.Launcher!=null?null:Cover.Read(g.AppId,true);
         var outer=Box(hero,0,Gradient("#28223C","#252B41"),17);
         Put(heroSlot,outer);
         if(art!=null)outer.Background=new ImageBrush(art){Stretch=Stretch.UniformToFill,AlignmentY=AlignmentY.Center};
@@ -201,7 +201,7 @@ partial class Deck {
         var heroCopy=Put(hero,Stack());heroCopy.Margin=new Thickness(27,24,62,24);
         var meta=Put(heroCopy,Stack(true));
         Put(meta,Chip(Badge(g),Purple,InkBrush("#EE332D4B")));
-        var info=Put(meta,Txt((g.AppId==null?"Local":"Steam")+"   ·   "+Drive(g)+"   ·   "+g.Info.Mode,13,InkBrush("#DFE2ED")));info.Margin=new Thickness(12,0,0,0);
+        var info=Put(meta,Txt(g.Platform+"   ·   "+Drive(g)+"   ·   "+g.ModeLabel,13,InkBrush("#DFE2ED")));info.Margin=new Thickness(12,0,0,0);
         Gap(heroCopy,section==0?18:9);
         var name=Put(heroCopy,Txt(g.Name,section==0?(g.Name.Length>33?29:35):25,White,true));name.MaxWidth=660;name.HorizontalAlignment=HorizontalAlignment.Left;
         name.ToolTip=g.Name;name.TextTrimming=TextTrimming.CharacterEllipsis;name.MaxHeight=96;
@@ -243,7 +243,7 @@ partial class Deck {
         if(Selected!=g||busy)return;
         var options=new List<Tuple<string,Action>>();
         if(open.Enabled)options.Add(Entry("Open game folder",()=>OpenFolder(null,null)));
-        if(g.AppId!=null)options.Add(Entry("Copy Steam ID",()=>W.Clipboard.SetText(g.AppId)));
+        if(g.AppId!=null&&g.Launcher==null)options.Add(Entry("Copy Steam ID",()=>W.Clipboard.SetText(g.AppId)));
         if(!g.Deferred){
             if(choose.Visible&&choose.Enabled&&(g.HasEncore||factor.Visible&&(factor.Enabled||Package.Managed(g))))
                 options.Add(Entry(g.HasEncore?"Switch to LSFG":Package.Managed(g)?"Switch to Encore":"Choose SM86 ZIP",()=>{
@@ -266,7 +266,7 @@ partial class Deck {
             Gap(panel,8);Put(panel,Txt(Clean(activity.Text),13,Purple));
         }
         if(!g.Deferred&&g.External!=""&&!g.HasEncore){
-            string why=g.Info.Protected||g.Blocked?"Protected game. In-game mods are blocked.":g.Info.Multiplayer?"Steam lists multiplayer features. Encore stays off even if you play solo.":g.Info.NeedsNetwork?"Steam lists an internet requirement. Encore stays off.":!g.FoundFG?g.FoundSR?"DLSS upscaling is present without native frame generation.":"No native DLSS Frame Generation plugin found.":g.EncoreReady?"Compatible plugins found. Your external profile is active.":g.Reason;
+            string why=g.Info.Protected||g.Blocked?"Protected game. In-game mods are blocked.":g.Platform=="Xbox"?"Xbox identifies the game executable. FrameDeck uses an external profile and leaves the package untouched.":g.Info.Multiplayer?"Steam lists multiplayer features. Encore stays off even if you play solo.":g.Info.NeedsNetwork?"Steam lists an internet requirement. Encore stays off.":!g.FoundFG?g.FoundSR?"DLSS upscaling is present without native frame generation.":"No native DLSS Frame Generation plugin found.":g.EncoreReady?"Compatible plugins found. Your external profile is active.":g.Reason;
             if(why!=""){Gap(panel,12);Put(panel,CopyBlock("Why this setup",why));}
         }
         if(!g.Deferred&&factor.Visible&&factor.Enabled){
@@ -532,6 +532,7 @@ partial class Deck {
         bool auto=AutoInstall.Read(Home)!=null;
         SettingRow(controls,"Auto setup",auto&&!AutoInstall.Full(Home)?"Legacy mode is enabled. Select On to upgrade or turn it off.":"Select a compatible frame generator when scanning your libraries.",auto,()=>ToggleAuto(null,null),true);
         SettingRow(controls,"Watch Steam installs",WatchDescription(),steamWatch!=null,ToggleWatch);
+        SettingRow(controls,"Watch non-Steam games","Check GOG, Epic, Ubisoft, Xbox and supported game folders. Set up eligible games and open Lossless Scaling through Steam when needed.",steamWatch!=null&&steamWatch.Other,ToggleStores);
         SettingRow(controls,"Neural Rendering tests","Compare on and off during gameplay, then save the better result.",Neural.Enrolled&&AutoNR.Enabled,()=>ToggleNeural(null,null));
         SettingRow(controls,"Auto DLSS","Find the highest tested quality that reaches 240 FPS. Requires Neural Rendering tests.",Quality.Enabled,()=>{
             if(!Quality.Enabled&&!Ask("Enable automatic model and scale changes for managed offline Encore games?","Auto DLSS"))return;
@@ -545,15 +546,15 @@ partial class Deck {
         });
         Gap(globalBody,17);
         var link=Stack();Put(globalBody,Box(link,21));Put(link,Heading("Libraries & tools","\uE8B7"));Gap(link,10);
-        Put(link,Txt(games.Count(g=>g.HasEncore)+" Encore   ·   "+games.Count(g=>!g.Deferred&&g.FoundFG)+" with DLSS Frame Generation   ·   "+games.Count(g=>g.Deferred)+" cached",13,Purple));Gap(link,7);
-        Put(link,Txt(primaryOnly?"Startup reads Steam libraries only. Rescan to check other game folders.":"Selected drives   "+String.Join("   ",drives),13,Muted));Gap(link,14);
+        Put(link,Txt(games.Count(g=>g.HasEncore)+" Encore   ·   "+games.Count(g=>!g.Deferred&&g.FoundFG)+" with DLSS Frame Generation   ·   "+games.Count(g=>g.Launcher!=null)+" non-Steam   ·   "+games.Count(g=>g.Deferred)+" cached",13,Purple));Gap(link,7);
+        Put(link,Txt(primaryOnly?"Startup reads selected libraries. Use Filters → Non-Steam games to see detected launcher installs.":"Selected drives   "+String.Join("   ",drives),13,Muted));Gap(link,14);
         var row=Put(link,new WrapPanel());
         Put(row,Btn("Manage libraries",null,ChooseDrives)).IsEnabled=!busy;
         Put(row,Btn("Add or remove app",null,PickDesktop,false,false,"Choose an EXE for external LSFG Adaptive")).IsEnabled=!busy;
         Put(row,Btn("NVIDIA App","\uE8A7",()=>OpenNvidia(null,null)));
         Put(row,Btn("Encore guide","\uE8A7",()=>System.Diagnostics.Process.Start("https://github.com/SilyNoMeta/rtx-encore/blob/v2.7.0/docs/SETTINGS.md")));
         foreach(Button b in row.Children)b.Margin=new Thickness(0,0,9,4);
-        Gap(globalBody);Put(globalBody,Txt("FrameDeck 14    ·    Ctrl + 1–4 for game tabs    ·    Ctrl + F to search    ·    F5 to rescan    ·    Esc to go back",12,Muted));
+        Gap(globalBody);Put(globalBody,Txt("FrameDeck 15    ·    Ctrl + 1–4 for game tabs    ·    Ctrl + F to search    ·    F5 to rescan    ·    Esc to go back",12,Muted));
     }
     readonly TextBlock[] launcherConfig=new TextBlock[2],launcherReading=new TextBlock[2];
     void LauncherPage(){

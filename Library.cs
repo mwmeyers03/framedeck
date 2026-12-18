@@ -104,7 +104,10 @@ partial class Deck : Form {
         if(lastGame!=null&&lastGame!=active){lastGame.Comparison.Pause();lastGame.PauseTuning();}
         lastGame=active;
         try{PollSteam();}catch(Exception ex){WatchError(ex);}
-        if(active==null)return;
+        if(active==null){
+            if(steamWatch!=null&&steamWatch.Other)try{EnsureLossless();}catch(Exception ex){if(Game.DiskFault(ex))HaltMonitoring();else Notify(ex.Message);}
+            return;
+        }
         try{
             if(active.Tuning.Held)return;
             var tuning=Quality.Enabled?active.Tuning:null;
@@ -203,7 +206,7 @@ partial class Deck : Form {
         FormClosing+=delegate(object sender,FormClosingEventArgs e){if(busy&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;Notify("Wait for the scan to finish before closing.");}};
         var menu=new ContextMenuStrip{BackColor=PanelColor,ForeColor=Color.White,ShowImageMargin=false,Font=new Font("Segoe UI",10),Renderer=new TrayTheme()};
         menu.Items.Add("Open FrameDeck",null,delegate{RestoreDeck();});
-        menu.Items.Add("Steam watch & settings",null,delegate{RestoreDeck();Navigate(2);});
+        menu.Items.Add("Game watch & settings",null,delegate{RestoreDeck();Navigate(2);});
         menu.Items.Add("GTA + Lichii FG",null,ShowLaunchers);
         menu.Items.Add("Session report",null,delegate{OpenTrayTab(3);});
         menu.Items.Add("Auto tune results",null,delegate{OpenTrayTab(2);});
@@ -298,6 +301,10 @@ partial class Deck : Form {
             if(trayStartup&&!roots.Contains(Path.GetPathRoot(steam),StringComparer.OrdinalIgnoreCase))
                 throw new IOException("Steam moved. Review selected libraries.");
             var found=trayStartup?Catalog.Scan(steam,roots,new List<string>(),warnings,false):Catalog.Scan(steam,roots,folders,warnings);
+            if(steamWatch!=null&&steamWatch.Other){
+                var scoped=roots.Intersect(steamWatch.Drives,StringComparer.OrdinalIgnoreCase).ToArray();
+                OtherStores.Merge(steam,found,OtherStores.Read(steam,scoped));
+            }
             if(!trayStartup)AutoInstall.Run(Home,found,warnings);
             foreach(var g in found)SnapshotMod(g);
             e.Result=found;
@@ -398,7 +405,7 @@ partial class Deck : Form {
             if(!installed){
                 primary.Text="LSFG settings";primary.Enabled=lsfg.Enabled;
                 factor.Enabled=factor.Visible=choose.Visible=false;
-                if(!g.Deferred)reason.Text="External profile configured. Keep Lossless Scaling open, use borderless or windowed mode, and turn off other frame generation.";
+                if(!g.Deferred)reason.Text=g.Launcher!=null&&steamWatch!=null&&steamWatch.Other&&g.ExternalTarget?"LSFG profile configured. FrameDeck can open Lossless Scaling when you play. Use borderless or windowed mode and turn off other frame generation.":"External profile configured. Keep Lossless Scaling open, use borderless or windowed mode, and turn off other frame generation.";
                 else activity.Text="Cached profile. The executable was not rechecked.";
             }
         }

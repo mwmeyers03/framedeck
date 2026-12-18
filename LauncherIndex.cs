@@ -1,0 +1,241 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
+using System.Security;
+using System.Text.RegularExpressions;
+using System.Xml;
+using System.Xml.Linq;
+using Microsoft.Win32;
+
+// Launcher evidence is inventory only. It confers no permission to modify a title.
+sealed class LauncherEntry {
+    internal string Store,Id,Name,Root,Exe,Build;
+}
+
+internal static class LauncherIndex {
+    [DataContract]
+    sealed class EpicItem {
+        [DataMember] public string AppName {get;set;}
+        [DataMember] public string DisplayName {get;set;}
+        [DataMember] public string InstallLocation {get;set;}
+        [DataMember] public string LaunchExecutable {get;set;}
+        [DataMember] public string AppVersionString {get;set;}
+        [DataMember] public string MainGameAppName {get;set;}
+        [DataMember] public bool bIsIncompleteInstall {get;set;}
+        [DataMember] public bool? bIsApplication {get;set;}
+    }
+    static readonly StringComparer Paths=StringComparer.OrdinalIgnoreCase;
+    static void Attempt(Action work){
+        try{work();}
+        catch(Exception e){
+            if(Game.DiskFault(e))throw;
+            if(!(e is IOException||e is UnauthorizedAccessException||e is SecurityException||
+                 e is ArgumentException||e is NotSupportedException||e is SerializationException||
+                 e is XmlException||e is FormatException))throw;
+        }
+    }
+    static bool Plain(string value){
+        return !String.IsNullOrWhiteSpace(value)&&value.Length<=512&&!value.Any(Char.IsControl);
+    }
+    static string Absolute(string path){
+        if(!Plain(path))return null;
+        path=path.Replace('/','\\');
+        if(!Regex.IsMatch(path,@"^[A-Za-z]:\\"))return null;
+        path=path.TrimEnd('\\');
+        if(path.Length<4||path.Substring(3).Split('\\').Any(s=>s==""||s!=s.Trim()||s.EndsWith(".")||
+            s.IndexOfAny(Path.GetInvalidFileNameChars())>=0))return null;
+        return Path.GetFullPath(path);
+    }
+    static bool Under(string file,string folder){
+        return file!=null&&file.StartsWith(folder.TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase);
+    }
+    // Inspect each component in order. Checking only the final entry could follow a
+    // junction on an included volume onto an excluded drive before detecting it.
+    static bool Check(string path,bool folder){
+        if(path==null)return false;
+        string here=Path.GetPathRoot(path);
+        foreach(string part in path.Substring(here.Length).Split('\\')){
+            here=Path.Combine(here,part);
+            FileAttributes attr;
+            try{attr=File.GetAttributes(here);}
+            catch(FileNotFoundException){return false;}
+            catch(DirectoryNotFoundException){return false;}
+            if((attr&(FileAttributes.ReparsePoint|FileAttributes.Offline))!=0||
+                ((attr&FileAttributes.Directory)!=0)!=(!Paths.Equals(here,path)||folder))return false;
+        }
+        return true;
+    }
+    internal sealed class Index {
+        readonly string[] scope;
+        readonly Dictionary<string,LauncherEntry> entries=new Dictionary<string,LauncherEntry>(Paths);
+        internal Index(string[] roots){scope=roots;}
+        internal List<LauncherEntry> Results(){
+            return entries.Values.OrderBy(x=>x.Root,Paths).ToList();
+        }
+        string Folder(string path){
+            string root=Absolute(path);
+            return root!=null&&scope.Any(d=>Under(root,d))&&Check(root,true)?root:null;
+        }
+        static string Target(string root,string name){
+            if(!Plain(name)||!name.EndsWith(".exe",StringComparison.OrdinalIgnoreCase))return null;
+            name=name.Replace('/','\\');
+            if(name.StartsWith(@".\"))name=name.Substring(2);
+            string exe=Absolute(Path.IsPathRooted(name)?name:Path.Combine(root,name));
+            return Under(exe,root)&&Check(exe,false)?exe:null;
+        }
+        void Add(string store,string id,string name,string root,string exe,string version){
+            if(root==null||entries.ContainsKey(root))return;
+            if(store=="Epic"&&Regex.IsMatch(Path.GetFileName(root),@"^(Epic Online Services|Launcher|Epic Games Launcher|UE_\d.*|Unreal Engine.*|EOS)$",RegexOptions.IgnoreCase))return;
+            if(!Plain(name))name=Path.GetFileName(root);
+            if(!Plain(id))id=null;
+            if(!Plain(version)){
+                // Adding a log, mod or save must not look like a new game build.
+                version=exe==null?Directory.GetCreationTimeUtc(root).Ticks.ToString(CultureInfo.InvariantCulture):
+                    File.GetLastWriteTimeUtc(exe).Ticks.ToString(CultureInfo.InvariantCulture);
+            }
+            entries.Add(root,new LauncherEntry{Store=store,Id=id,Name=name.Trim(),Root=root,Exe=exe,Build=version});
+        }
+        internal void Registered(string store,string id,string path,string name,string launch,string version){
+            if(!Plain(id)||!Regex.IsMatch(id,@"^[0-9]+$"))return;
+            string root=Folder(path);
+            if(root==null||entries.ContainsKey(root))return;
+            if(store=="GOG"){
+                switch(id){
+                    case "1207658924":launch=@"System\witcher.exe";break;
+                    case "1207658930":launch=@"bin\witcher2.exe";break;
+                    case "1423049311":launch=@"bin\x64\Cyberpunk2077.exe";break;
+                    case "1495134320":launch=Target(root,@"bin\x64_dx12\witcher3.exe")??@"bin\x64\witcher3.exe";break;
+                }
+            }
+            Add(store,id,name,root,Target(root,launch),version);
+        }
+        static string Value(RegistryKey key,params string[] fields){
+            foreach(string field in fields){
+                object raw=key.GetValue(field,null,RegistryValueOptions.DoNotExpandEnvironmentNames);
+                if(raw is string||raw is int||raw is long){
+                    var text=Convert.ToString(raw,CultureInfo.InvariantCulture);
+                    if(Plain(text))return text;
+                }
+            }
+            return null;
+        }
+        internal void RegistryGames(RegistryHive hive,RegistryView view,string store,string subkey){
+            using(var machine=RegistryKey.OpenBaseKey(hive,view))
+            using(var games=machine.OpenSubKey(subkey,false)){
+                if(games==null)return;
+                foreach(var id in games.GetSubKeyNames())Attempt(delegate{
+                    using(var game=games.OpenSubKey(id,false)){
+                        if(game==null)return;
+                        string path=Value(game,"path","InstallDir","InstallLocation");
+                        if(path==null)return;
+                        Registered(store,id,path,Value(game,"gameName","DisplayName","Name"),
+                            Value(game,"exe","Executable"),Value(game,"buildId","ver","Version"));
+                    }
+                });
+            }
+        }
+        static FileStream Open(string file){
+            if(!Check(file,false))return null;
+            var stream=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete);
+            try{if(stream.Length>0&&stream.Length<=2097152)return stream;}
+            catch{stream.Dispose();throw;}
+            stream.Dispose();return null;
+        }
+        readonly HashSet<string> incomplete=new HashSet<string>(Paths);
+        void Epic(string file){
+            using(var f=Open(file)){
+                if(f==null)return;
+                var item=(EpicItem)new DataContractJsonSerializer(typeof(EpicItem)).ReadObject(f);
+                if(item==null||!Plain(item.AppName)||Plain(item.MainGameAppName)&&!Paths.Equals(item.MainGameAppName,item.AppName))return;
+                string root=Folder(item.InstallLocation);
+                if(root==null)return;
+                if(item.bIsIncompleteInstall||item.bIsApplication==false){incomplete.Add(root);return;}
+                Add("Epic",item.AppName,item.DisplayName,root,Target(root,item.LaunchExecutable),item.AppVersionString);
+            }
+        }
+        internal void Manifests(string folder){
+            Attempt(delegate{
+                string dir=Folder(folder);
+                if(dir==null)return;
+                foreach(string file in Directory.EnumerateFiles(dir,"*.item"))
+                    if(Paths.Equals(Path.GetExtension(file),".item"))Attempt(delegate{Epic(file);});
+            });
+        }
+        static string Attr(XElement node,string key){return node==null?null:(string)node.Attribute(key);}
+        void Xbox(string folder){
+            string root=Folder(Path.Combine(folder,"Content"));
+            if(root==null)return;
+            using(var f=Open(Path.Combine(root,"MicrosoftGame.config"))){
+                if(f==null)return;
+                var settings=new XmlReaderSettings{XmlResolver=null,DtdProcessing=DtdProcessing.Prohibit,MaxCharactersInDocument=2097152};
+                using(var reader=XmlReader.Create(f,settings)){
+                    var game=XDocument.Load(reader).Root;
+                    if(game==null||game.Name.LocalName!="Game")return;
+                    XNamespace ns=game.Name.Namespace;
+                    var identity=game.Element(ns+"Identity");
+                    string id=Attr(identity,"Name");
+                    if(!Plain(id))return;
+                    string title=Attr(game.Element(ns+"ShellVisuals"),"DefaultDisplayName");
+                    if(!Plain(title)||title.StartsWith("ms-resource:",StringComparison.OrdinalIgnoreCase))title=Path.GetFileName(folder);
+                    var names=game.Elements(ns+"ExecutableList").Elements(ns+"Executable")
+                        .Select(x=>Attr(x,"Name")).Distinct(Paths).Take(2).ToArray();
+                    Add("Xbox",id,title,root,names.Length==1?Target(root,names[0]):null,Attr(identity,"Version"));
+                }
+            }
+        }
+        void Child(string folder,bool xbox,bool local){
+            string root=Folder(folder);
+            if(root==null||entries.ContainsKey(root)||incomplete.Contains(root))return;
+            if(xbox){Xbox(root);return;}
+            if(Check(Path.Combine(root,".egstore"),true)){
+                Add("Epic",null,null,root,null,null);return;
+            }
+            if(!local||Check(Path.Combine(root,"steamapps"),true))return;
+            foreach(string file in Directory.EnumerateFiles(root,"goggame-*.info")){
+                var m=Regex.Match(Path.GetFileName(file),@"^goggame-([0-9]+)\.info$",RegexOptions.IgnoreCase);
+                if(!m.Success||!Check(file,false))continue;
+                Registered("GOG",m.Groups[1].Value,root,null,null,null);return;
+            }
+            // No recursive search of arbitrary user folders. Generic titles remain
+            // unresolved unless there is direct local evidence of a game install.
+            if(Check(Path.Combine(root,"Engine"),true)&&Directory.EnumerateFiles(root,"*.exe").Any(f=>Check(f,false))||
+               Directory.EnumerateDirectories(root,"*_Data").Any(d=>Check(d,true)&&Check(d.Substring(0,d.Length-5)+".exe",false)))
+                Add("Local",null,null,root,null,null);
+        }
+        void Library(string folder,bool xbox,bool local){
+            Attempt(delegate{
+                var path=Folder(folder);
+                if(path==null)return;
+                foreach(var child in Directory.EnumerateDirectories(path))Attempt(delegate{Child(child,xbox,local);});
+            });
+        }
+        internal void Folders(string drive){
+            Library(Path.Combine(drive,"XboxGames"),true,false);
+            foreach(string tail in new[]{"Epic Games",@"Program Files\Epic Games",@"Program Files (x86)\Epic Games",@"Games\Epic Games"})
+                Library(Path.Combine(drive,tail),false,false);
+            foreach(string tail in new[]{"Games","GOG Games",@"Games\GOG Games",@"Program Files (x86)\GOG Galaxy\Games",@"Program Files\GOG Galaxy\Games",
+                @"Ubisoft Game Launcher\games",@"Program Files (x86)\Ubisoft\Ubisoft Game Launcher\games"})
+                Library(Path.Combine(drive,tail),false,true);
+        }
+    }
+    internal static List<LauncherEntry> Read(string steamCommon,string[] drives){
+        var roots=(drives??new string[0]).Where(d=>d!=null&&Regex.IsMatch(d,@"^[A-Za-z]:\\$"))
+            .Distinct(Paths).Where(d=>new DriveInfo(d).DriveType==DriveType.Fixed).ToArray();
+        var index=new Index(roots);
+        if(roots.Length==0)return index.Results();
+        foreach(var hive in new[]{RegistryHive.LocalMachine,RegistryHive.CurrentUser})
+        foreach(var view in new[]{RegistryView.Registry32,RegistryView.Registry64}){
+            Attempt(delegate{index.RegistryGames(hive,view,"GOG",@"SOFTWARE\GOG.com\Games");});
+            Attempt(delegate{index.RegistryGames(hive,view,"GOG",@"SOFTWARE\GOG.com\GalaxyClient\Games");});
+            Attempt(delegate{index.RegistryGames(hive,view,"Ubisoft",@"SOFTWARE\Ubisoft\Launcher\Installs");});
+        }
+        string data=Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData,Environment.SpecialFolderOption.DoNotVerify);
+        if(!String.IsNullOrEmpty(data))index.Manifests(Path.Combine(data,@"Epic\EpicGamesLauncher\Data\Manifests"));
+        foreach(var drive in roots)index.Folders(drive);
+        return index.Results();
+    }
+}

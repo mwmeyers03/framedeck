@@ -17,11 +17,12 @@ using Media=System.Windows.Media;
 
 partial class Game {
     internal bool ListedManaged;
+    internal string ModeLabel {get{return Launcher==null?Info.Mode:Blocked?"Protected":Incomplete?"Incomplete scan":Info.Eligible?"Offline likely":External!=""||ExternalTarget?"External only":"Renderer unverified";}}
     public string CardName {get{return Name;}}
     public string Initial {get{return String.IsNullOrWhiteSpace(Name)?"?":Name.Substring(0,1).ToUpperInvariant();}}
     public string CardStatus {get{return (Deferred?"Cached  ·  ":"")+(External!=""?External.Replace(" Adaptive",""):Deferred?"Library":Deck.Badge(this))+"  ·  "+Path.GetPathRoot(Library??Root??"").TrimEnd('\\').ToUpperInvariant();}}
     public string Dot {get{return Deferred?"#777F94":HasEncore&&(Blocked||Incomplete)?"#FFBD82":HasEncore||External!=""||CanChange?"#63E6BB":Ready||EncoreReady?"#BAACFF":Blocked?"#FFBD82":"#828A9D";}}
-    public ImageSource Artwork {get{return Cover.Read(AppId,false);}}
+    public ImageSource Artwork {get{return Launcher!=null?null:Cover.Read(AppId,false);}}
 }
 
 // Artwork never leaves the machine. Use only Steam's own local cache, never a game directory.
@@ -265,7 +266,7 @@ partial class Deck {
         public Listing(Game g){
             Game=g;
             string badge=Badge(g);
-            Library=new SearchKey(g.Name+" "+Drive(g)+" "+g.Info.Mode+" "+badge+" "+g.Features+" "+g.AppId);
+            Library=new SearchKey(g.Name+" "+Drive(g)+" "+g.ModeLabel+" "+badge+" "+g.Features+" "+g.Platform+" "+g.AppId);
             Quick=new SearchKey(g.Name+"   ·   "+badge);
         }
     }
@@ -331,7 +332,7 @@ partial class Deck {
             if(current.Info.Eligible)items.Add(Tuple.Create(new SearchKey("Auto tune   ·   "+current.Name),(Action)(()=>ShowGame(current,2))));
         }
         items.Add(Tuple.Create(new SearchKey("Launchers   ·   GTA, Lichii & Eden"),(Action)(()=>Navigate(1))));
-        items.Add(Tuple.Create(new SearchKey("Settings   ·   Steam watch, automation & DLSS"),(Action)(()=>Navigate(2))));
+        items.Add(Tuple.Create(new SearchKey("Settings   ·   Game watch, Steam, Epic, GOG, Xbox & DLSS"),(Action)(()=>Navigate(2))));
         items.Add(Tuple.Create(new SearchKey("LSFG   ·   Add or remove desktop app EXE"),(Action)PickDesktop));
         items.Add(Tuple.Create(new SearchKey("Library   ·   All games"),(Action)(()=>{Navigate(0);ClearSearch();})));
         if(indexed!=games)Reindex();
@@ -389,7 +390,7 @@ partial class Deck {
         var current=RunningGame();
         if(current!=null&&current!=Selected)ShowGame(current,0);else UpdateDashboard();
     }
-    readonly string[] filterNames={"All games","Mod installed","Ready to install","DLSS detected","Blocked","Cached only","LSFG profiles","Encore installed","Configured","Encore ready"};
+    readonly string[] filterNames={"All games","Mod installed","Ready to install","DLSS detected","Blocked","Cached only","LSFG profiles","Encore installed","Configured","Encore ready","Non-Steam games"};
     System.Windows.Controls.Primitives.Popup openMenu;
     void ActionsMenu(Button anchor,IEnumerable<Tuple<string,Action>> choices){
         var panel=Stack();panel.Resources=view.Resources;panel.SetValue(TextBlock.FontFamilyProperty,new Media.FontFamily("Segoe UI"));
@@ -442,7 +443,7 @@ partial class Deck {
             foreach(var item in listings){
                 var g=item.Game;
                 bool installed=g.ListedManaged||g.HasEncore;
-                if(f==1&&!installed||f==2&&(!g.Ready&&!g.EncoreReady||g.External!="")||f==3&&!g.FoundSR&&!g.FoundFG||f==4&&(!g.FoundFG||g.Ready||g.EncoreReady||installed)||f==5&&!g.Deferred||f==6&&g.External==""||f==7&&!g.HasEncore||f==8&&!installed&&g.External==""||f==9&&!g.EncoreReady)continue;
+                if(f==1&&!installed||f==2&&(!g.Ready&&!g.EncoreReady||g.External!="")||f==3&&!g.FoundSR&&!g.FoundFG||f==4&&(!g.FoundFG||g.Ready||g.EncoreReady||installed)||f==5&&!g.Deferred||f==6&&g.External==""||f==7&&!g.HasEncore||f==8&&!installed&&g.External==""||f==9&&!g.EncoreReady||f==10&&g.Launcher==null)continue;
                 if(item.Library.Matches(terms))results.Add(g);
             }
             var match=results.FirstOrDefault(x=>x==prev||SameGame(x,preferred));

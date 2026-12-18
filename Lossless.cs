@@ -55,8 +55,24 @@ class Lossless {
         if(doc.Root.Name!="Settings"||defaults==null||Value(defaults,"Path")!="")throw new IOException("Unsupported Lossless Scaling profiles.");
     }
     public string Shortcut {get{return (Value(doc.Root,"HotkeyModifierKeys").Replace(" "," + ")+" + "+Value(doc.Root,"Hotkey")).Trim(' ','+');}}
-    static string Title(Game g){return "FrameDeck "+(g.Desktop?"Desktop":g.AppId)+" - "+g.Name;}
+    static string Title(Game g){return "FrameDeck "+(g.Desktop?"Desktop":g.Launcher!=null?g.Platform:g.AppId)+" - "+g.Name;}
     XElement Own(Game g){return profiles.Elements("Profile").Skip(1).FirstOrDefault(x=>Value(x,"Title")==Title(g)&&Match(x,g));}
+    internal string LauncherName(Game g){
+        if(g.Launcher==null||g.Platform!="Epic"||g.Launcher.Id!=null||g.Exe==null)return g.Name;
+        string prefix="FrameDeck Epic - ";
+        var names=profiles.Elements("Profile").Skip(1).Where(p=>Equal(Value(p,"Path"),g.Exe))
+            .Select(p=>Value(p,"Title")).Where(t=>t.StartsWith(prefix,StringComparison.Ordinal)&&t.Length>prefix.Length&&t.Length<180).ToArray();
+        return names.Length==1?names[0].Substring(prefix.Length):g.Name;
+    }
+    internal bool CanStart(Game g){
+        if(g.Launcher==null||g.Exe==null||!g.ExternalTarget||g.HasEncore||g.Blocked||g.Incomplete||
+            g.Info.Protected||g.Deferred||g.OtherGenerator||g.UnresolvedLoader||Auto(defaults))return false;
+        var matches=profiles.Elements("Profile").Skip(1).Where(p=>Match(p,g)).ToArray();
+        if(matches.Length!=1)return false;
+        var rule=matches[0];
+        return Auto(rule)&&Equal(Value(rule,"Path"),g.Exe)&&Value(rule,"FrameGeneration")=="LSFG3"&&
+            Value(rule,"LSFG3Mode1")=="ADAPTIVE"&&Value(rule,"Title").StartsWith("FrameDeck "+g.Platform+" - ",StringComparison.Ordinal);
+    }
     public string OwnedPath(Game g){var p=Own(g);return p==null?null:Value(p,"Path");}
     internal int? OwnedTarget(Game g){
         var p=Own(g);int fps;
@@ -68,7 +84,7 @@ class Lossless {
     // No executable checks or directory reads are made from a profile-only path.
     public void AddListings(System.Collections.Generic.List<Game> entries){
         foreach(var p in profiles.Elements("Profile").Skip(1)){
-            var name=System.Text.RegularExpressions.Regex.Match(Value(p,"Title"),@"^FrameDeck (Epic|GOG|Ubisoft|Twitch|Desktop) - (.+)$");
+            var name=System.Text.RegularExpressions.Regex.Match(Value(p,"Title"),@"^FrameDeck (Epic|GOG|Ubisoft|Twitch|Desktop|Xbox|Local|Shortcut) - (.+)$");
             string file=Value(p,"Path");
             if(!name.Success||!Auto(p)||!System.Text.RegularExpressions.Regex.IsMatch(file,@"^[A-Za-z]:\\[^:*?""<>|;]+\.exe$",System.Text.RegularExpressions.RegexOptions.IgnoreCase)||
                 file.Contains("..")||file.Length>256||entries.Any(g=>!string.IsNullOrEmpty(g.Root)&&file.StartsWith(g.Root.TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase)))continue;
@@ -257,6 +273,7 @@ class Fallback:FrameDialog {
                 if(changed)Package.Change(game,1,old,true);
                 throw;
             }
+            if(game.Launcher!=null)AutoInstall.Hold(RuntimeSet.Home,game,deleting);
             game.Inspect();game.ReadProfile(new Lossless(Lossless.FileName));Reload();
             Feedback((deleting?"Profile removed":"Profile saved")+" with backup. Reopen Lossless Scaling to load the change.",Mint);
         }catch(Exception ex){Feedback(ex.Message,Gold);}

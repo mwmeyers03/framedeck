@@ -14,6 +14,7 @@ static class Router {
     }
     public static string RenderExe(Game g){
         if(g.Deferred||g.Root==null)return null;
+        if(g.Launcher!=null)return g.ExternalTarget?g.Exe:null;
         if(g.Exe!=null)return g.Exe;
         if(g.Shipping.Count==1)return g.Shipping[0];
         if(g.Shipping.Count>1)return null;
@@ -32,6 +33,7 @@ static class Router {
     public static Route Choose(string home,Game g,Lossless ls){
         if(g.Deferred)return Decide(g,Route.Skip,"Cached only. No game changes.");
         if(g.Ambiguous||g.Incomplete||g.Blocked||g.Info.Protected||g.Root==null)return Decide(g,Route.Skip,"Protected or incomplete. Left untouched.");
+        if(g.Launcher!=null&&!g.Watched&&!g.HasEncore)return Decide(g,Route.Keep,g.Reason);
         if(g.HasEncore)return Decide(g,Route.Keep,"Encore installed. Check the live session for activation.");
         if(Package.Managed(g))return Decide(g,Route.Keep,"Existing SM86 configuration retained.");
         if(RuntimeSet.Active(g))return Decide(g,Route.Recover,"Interrupted update. Restore the saved runtime files.");
@@ -42,7 +44,7 @@ static class Router {
         if(g.OtherGenerator)return Decide(g,Route.Skip,"Another frame generator is already present.");
         if(g.EncoreReady){
             if(g.Watched&&g.Info.Eligible&&InstallWatch.Allowed(home,g))
-                return Decide(g,Route.Encore,"Steam launch record and signed NVIDIA plugins match.");
+                return Decide(g,Route.Encore,"Launcher record and signed NVIDIA plugins match.");
             return Decide(g,Route.Skip,"Encore ready. Use Install Encore Dynamic to change this existing setup.");
         }
         if(g.Ready&&g.Info.Eligible){

@@ -71,7 +71,7 @@ partial class Game {
                     if(n.Contains("easyanticheat")||n.Contains("easy_anti_cheat")||n.Contains("battleye")||n.Contains("anticheat")||n.Contains("anti-cheat")||n=="start_protected_game.exe"||n.StartsWith("beservice")||n.Contains("gameguard")||n=="vgk.sys"||n=="faceitclient.exe"||n=="equ8"||n=="xigncode"||n=="mhyprot2.sys")Blocked=true;
                     if(n.Contains("easy-anti-cheat")||n.Contains("anti_cheat")||n.StartsWith("xigncode")||n.StartsWith("nprotect")||n.StartsWith("vgk.")||n.StartsWith("denuvoanticheat"))Blocked=true;
                     Collect(n,file);
-                    if(n=="optiscaler.ini"||n=="dlssg_sm86.ini"||n=="rtx-encore.jsonc"||n=="dlssg_to_fsr3.ini")OtherGenerator=true;
+                    if(n=="lsfg.dll"||n=="dlssg_to_fsr3.dll"||n=="optiscaler.dll"||n=="optiscaler.ini"||n=="dlssg_sm86.ini"||n=="rtx-encore.jsonc"||n=="dlssg_to_fsr3.ini")OtherGenerator=true;
                     if(n.EndsWith("-win64-shipping.exe")&&!n.Contains("server")&&(item.Attributes&(FileAttributes.Directory|FileAttributes.ReparsePoint))==0)Shipping.Add(file);
                     if(n=="nvngx_dlssg.dll")FoundFG=true;
                     if(n=="nvngx_dlss.dll")FoundSR=true;
@@ -83,8 +83,9 @@ partial class Game {
                 }
             }catch(Exception ex){if(DiskFault(ex))throw;Incomplete=true;}
         }
+        if(Launcher!=null)ResolveLauncher();
         try{DiscoverEncore();}finally{RecoverMarker();}
-        if(Watched&&!Incomplete){
+        if(Watched&&Launcher==null&&!Incomplete){
             string target=LaunchTarget();
             if(target!=null&&HasLoader(Path.GetDirectoryName(target)))UnresolvedLoader=true;
         }
@@ -120,9 +121,13 @@ partial class Game {
             if(Discovered){
                 if(OtherGenerator)throw new IOException("Another generator is present. Existing setup preserved.");
                 Basic(false,false,false);EncoreReady=true;
-                Reason="Steam launch target and signed NVIDIA plugins match. Encore Dynamic can be installed for permitted offline play.";return;
+                Reason="The launch target and signed NVIDIA plugins match. Encore Dynamic can be installed for permitted offline play.";return;
             }
             if(DiscoveryNote!=""&&(UnresolvedLoader||Info.Eligible&&!Blocked&&!Incomplete))throw new IOException(DiscoveryNote);
+            if(Launcher!=null){
+                Reason=Blocked||Incomplete?"Protected or incomplete game. Setup skipped.":UnresolvedLoader||OtherGenerator?"Existing loader or frame generator detected.":!ExternalTarget?"No single verified rendering executable.":!FoundFG?"No native DLSS Frame Generation. External LSFG is available.":"Offline single-player evidence is missing. Only external LSFG is available.";
+                return;
+            }
             Validate(false);Ready=true;
             Reason=AppId=="3768760"?"Offline campaign only after initial online setup. Avoid online features. Start with 2x.":"Single-player with offline metadata and native FG files. Check the Dynamic compatibility result below.";
         }catch(Exception ex){
