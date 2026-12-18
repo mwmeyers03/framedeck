@@ -11,7 +11,7 @@ partial class Game {
         exe=Path.GetFullPath(exe);
         string path=Path.GetDirectoryName(exe),name=Path.GetFileNameWithoutExtension(exe);
         if(!drives.Any(d=>Catalog.Under(exe,d))||new DriveInfo(Path.GetPathRoot(exe)).DriveType!=DriveType.Fixed||
-            Directory.GetParent(path)==null||exe.Length>256||exe.Contains("..")||exe.Contains(";")||
+            Directory.GetParent(path)==null||ProtectionPath(exe)||exe.Length>256||exe.Contains("..")||exe.Contains(";")||
             Catalog.Under(exe,Environment.GetFolderPath(Environment.SpecialFolder.Windows))||
             path.Split('\\').Contains("steamapps",StringComparer.OrdinalIgnoreCase)||
             new[]{"FrameDeck","RecompLauncher","LosslessScaling","Lichii","Eden","GTA5","VODKA","setup","unins","anticheat","EasyAntiCheat","BEService","start_protected_game"}.Any(n=>name.StartsWith(n,StringComparison.OrdinalIgnoreCase)))

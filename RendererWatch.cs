@@ -79,7 +79,7 @@ partial class Game {
     }
     internal bool HasBinary(string path){
         return path!=null&&binaries.Contains(path,StringComparer.OrdinalIgnoreCase)&&Catalog.Under(path,Root)&&
-            OtherStores.RenderName(path)&&!Regex.IsMatch(path,@"\\(redist|support|tools|extras|thirdparty|\.egstore|__installer|_commonredist)\\",RegexOptions.IgnoreCase)&&
+            !ProtectionPath(path.Substring(Root.Length))&&OtherStores.RenderName(path)&&!Regex.IsMatch(path,@"\\(redist|support|tools|extras|thirdparty|\.egstore|__installer|_commonredist)\\",RegexOptions.IgnoreCase)&&
             !Regex.IsMatch(Path.GetFileName(path),@"(shader[-_ ]?lab|gpu-capabilities|isa-scan|engine-assets|^bb-start|^lantern engine|^bb-ui-|webview|cefsubprocess|splash|diagnostic)",RegexOptions.IgnoreCase);
     }
     internal bool CouldRun(string name){return binaries.Any(f=>SamePath(Path.GetFileName(f),name));}

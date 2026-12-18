@@ -65,6 +65,11 @@ partial class Game {
         return n.Contains("easyanticheat")||n.Contains("easy_anti_cheat")||n.Contains("battleye")||n.Contains("anticheat")||n.Contains("anti-cheat")||n=="start_protected_game.exe"||n.StartsWith("beservice")||n.Contains("gameguard")||n=="vgk.sys"||n=="faceitclient.exe"||n=="equ8"||n=="xigncode"||n=="mhyprot2.sys"||
             n.Contains("easy-anti-cheat")||n.Contains("anti_cheat")||n.StartsWith("xigncode")||n.StartsWith("nprotect")||n.StartsWith("vgk.")||n.StartsWith("denuvoanticheat");
     }
+    // Exclude the protection component itself even when a sibling game
+    // window is eligible for a standalone external profile.
+    internal static bool ProtectionPath(string relative){
+        return relative.ToLowerInvariant().Split('\\','/').Any(ProtectionMarker);
+    }
     void Probe(){
         StartProbe();Shipping.Clear();OtherGenerator=false;singleGenerator=null;
         FoundFG=FoundSR=Incomplete=Blocked=false;

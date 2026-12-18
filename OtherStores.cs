@@ -21,7 +21,7 @@ static class OtherStores {
     }
     internal static bool RenderName(string exe){
         string stem=Path.GetFileNameWithoutExtension(exe).ToLowerInvariant();
-        return Eq(Path.GetExtension(exe),".exe")&&stem.Length>0&&
+        return Eq(Path.GetExtension(exe),".exe")&&stem.Length>0&&!Game.ProtectionMarker(stem+".exe")&&
             !new[]{"overlay","eosservice","epiconlineservices","easy_anti_cheat","helper","redist","server","tool","launch","updat","patcher","anticheat","crash","unins","install","setup","reporter","bootstrap","diagnostic","benchmark","config","protected","activation","vc_redist","unitybug","eossdk","prereq","editor","easyanticheat","losslessscaling","commandlet","powershell","framedeck"}.Any(stem.Contains)&&
             !new[]{"cmd","rundll32","explorer","eden","lichii","vodka","gta5","steam","msedge","chrome","firefox","discord","javaw","python","dotnet"}.Contains(stem);
     }

@@ -190,7 +190,8 @@ partial class Lossless {
         foreach(var p in list)p.Dispose();return list.Length>0;
     }
     public static void CheckExe(Game g,string exe){
-        if(String.IsNullOrEmpty(exe)||!Catalog.Under(exe,g.Root)||!Equal(Path.GetExtension(exe),".exe")||exe.IndexOfAny(new[]{';','*','?'})>=0||
+        if(String.IsNullOrEmpty(exe)||!Catalog.Under(exe,g.Root)||Game.ProtectionPath(Path.GetFullPath(exe).Substring(Path.GetFullPath(g.Root).Length))||
+            !Equal(Path.GetExtension(exe),".exe")||exe.IndexOfAny(new[]{';','*','?'})>=0||
             !File.Exists(exe)||(File.GetAttributes(exe)&FileAttributes.ReparsePoint)!=0)throw new IOException("Choose the actual game EXE inside this game's folder.");
         Game.CheckPath(Path.GetDirectoryName(exe));
         if(Running(Path.GetFileNameWithoutExtension(exe)))throw new IOException("Close the game first.");

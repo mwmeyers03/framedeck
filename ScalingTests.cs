@@ -101,6 +101,23 @@ static class ScalingTests {
         Check(AdaptiveCoverage.Candidate(home,second,legacy,clean)==null,"outside watch scope");
         second.AutoScaleScope=true;
         Check(AdaptiveCoverage.Candidate(home,second,legacy,clean)==next,"online renderer admitted");
+        foreach(string rel in new[]{"Easy-Anti-Cheat.exe","anti_cheat.exe","XIGNCODE.exe","nProtect64.exe","FaceitClient.exe",
+            @"GameGuard\Monitor.exe",@"Bin\Easy-Anti-Cheat\Worker.exe",@"Bin\Xigncode3\Engine.exe"}){
+            string tool=Path.Combine(root,rel);
+            Directory.CreateDirectory(Path.GetDirectoryName(tool));
+            File.Copy(next,tool);
+            second.Info.LaunchFiles.Add(rel);
+            second.Inspect(true);
+            Check(second.Blocked&&!second.HasBinary(tool)&&second.RendererOptions().SequenceEqual(new[]{next})&&
+                AdaptiveCoverage.Candidate(home,second,legacy,clean)==next,"use the game window instead of "+rel);
+            try{Lossless.CheckExe(second,tool);throw new Exception("Accepted protection component "+rel);}catch(IOException){}
+            second.Info.LaunchFiles.Clear();
+            File.Delete(tool);
+            for(var dir=Path.GetDirectoryName(tool);dir!=root;dir=Path.GetDirectoryName(dir))Directory.Delete(dir);
+        }
+        second.Inspect(true);
+        Check(!second.Blocked,"fixture cleanup");
+        Console.WriteLine("PASS external-only targeting excludes protection services and nested components beside a real game");
         AutoInstall.Hold(home,second,true);
         Check(AdaptiveCoverage.Candidate(home,second,legacy,clean)==null,"manual removal preserved");
         AutoInstall.Hold(home,second,false);

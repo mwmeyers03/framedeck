@@ -21,7 +21,7 @@ static class Router {
         var list=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach(string raw in g.Info.LaunchFiles){
             string rel=raw.Replace('/','\\').TrimStart('\\');
-            if(rel.IndexOf(':')>=0||rel.Contains("..")||rel.IndexOfAny(Path.GetInvalidPathChars())>=0)continue;
+            if(Game.ProtectionPath(rel)||rel.IndexOf(':')>=0||rel.Contains("..")||rel.IndexOfAny(Path.GetInvalidPathChars())>=0)continue;
             string file=Path.Combine(g.Root,rel);
             string n=Path.GetFileName(file).ToLowerInvariant();
             if(new[]{"server","launcher","editor","config","uninstall","updater","crash","diagnostic","bootstrap","soundtrack","artwork","benchmark","redist","setup","helper"}.Any(n.Contains))continue;
