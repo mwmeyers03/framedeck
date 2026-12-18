@@ -168,8 +168,7 @@ partial class Lossless {
         CheckExe(g,exe);
         if(Encore.Managed(g))throw new IOException("Remove Encore before using LSFG.");
         if(Package.Managed(g)&&Package.Verify(g)!=1)throw new IOException("Apply Off to the mod before enabling LSFG.");
-        if(Auto(defaults)||profiles.Elements("Profile").Skip(1).Any(p=>p!=old&&(Match(p,g)||Value(p,"Title")==Title(g)||
-            Value(p,"Path").Split(';').Any(s=>Equal(s.Trim(' ','*'),Path.GetFileName(exe))))))
+        if(Overlaps(g,exe))
             throw new IOException("Existing Lossless Scaling filter or global Auto Scale detected. Manage it in Lossless Scaling.");
         foreach(string key in new[]{"Title","FrameGeneration","LSFG3Mode1","LSFG3Target","AutoScale","ScalingType"})
             if(defaults.Element(key)==null)throw new IOException("Unsupported LSFG profile version.");
@@ -212,7 +211,9 @@ partial class Game {
             !CanChange&&Current==0&&!OtherGenerator;
     }}
     internal string[] RendererOptions(){
-        return binaries.Where(HasBinary).Where(x=>!System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileNameWithoutExtension(x),
+        return binaries.Where(HasBinary).Where(x=>!System.Text.RegularExpressions.Regex.IsMatch(x.Substring(Root.Length+1),
+            @"(?:^|\\)(?:battleye|easyanticheat|easyanticheat_eos)\\|(?:^|\\)(?:beservice(?:_x64)?|svends|srcds|hlds|createdump)\.exe$",System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            .Where(x=>!System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileNameWithoutExtension(x),
             @"(?:^|[-_])(?:eac|be|eac_eos|battleye|belauncher|anticheat)(?:[-_]|$)",System.Text.RegularExpressions.RegexOptions.IgnoreCase))
             .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x=>x,StringComparer.OrdinalIgnoreCase).ToArray();
     }

@@ -12,6 +12,18 @@ Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
 
+## Version 33 · Automatic LSFG for online and offline games
+
+1. Install [Lossless Scaling](https://store.steampowered.com/app/993090/Lossless_Scaling/) through Steam and save its settings once.
+2. In **Settings → General**, enable **Auto setup** and **Watch Steam installs**. Add **Watch non-Steam games** for supported launchers. Choose external profiles only if you want to leave all game files alone.
+3. Turn on **Auto LSFG for all games**. FrameDeck opens Lossless Scaling through Steam at startup. It checks existing installations on the watched drives and watches for new ones. For automatic startup at sign-in, enable FrameDeck’s tray startup.
+
+The new option defaults to off. It adds a full-path Auto Scale rule for each verified renderer that needs external generation. Adaptive targets the primary display’s refresh rate, including 240 FPS on a 240 Hz display. DLSS upscaling alone does not provide frame generation. On RTX 30, a game that ships DLSS-G files can still need an external fallback. On RTX 40 and 50, FrameDeck prioritizes native DLSS-G where detected.
+
+Online games can receive external profiles. For protected games, Lossless Scaling matches the game window itself. FrameDeck does not install a mod or use the protected process to trigger startup. Existing profiles, global Auto Scale, conflicting generators, unknown loaders, manual exclusions, incomplete installs and ambiguous launchers can prevent new rules. When settings change, FrameDeck saves a backup next to the settings file and verifies the new rules. Lossless Scaling may close and reopen while games are idle.
+
+**Auto Scale** means the rule is saved. Check the Lossless Scaling overlay in borderless or windowed gameplay to verify actual generated FPS. Leave other frame generators off and follow publisher rules. Turning the option off stops this automatic setup and leaves saved profiles in place. Removing a profile in FrameDeck pauses automatic setup for that game.
+
 ## Version 32 · Open Lossless Scaling and compare captures
 
 - Click **LSFG** in the top bar, choose **Open Lossless Scaling** from the tray or search with **Ctrl+K**. This asks Steam to open the standalone app, even with an empty library or a game that needs review. A request during a library operation waits for it to finish. If the app is already running, use its tray icon.
@@ -147,7 +159,7 @@ Exit code 0 means the requested check or exit succeeded. Code 1 indicates a fail
 
 * **Settings → Start Lossless Scaling with games** works with Auto setup and Game watch on the selected drives. A foreground Steam or supported non-Steam game with a verified FrameDeck Adaptive profile can now start Lossless Scaling through Steam. Turn the setting off to open it yourself. This switch leaves existing Auto Scale rules in place.
 * **Check LSFG** in the tray, library filters or Ctrl+K lists profiles that need a closer look. Open a game to see its target, matched executable, last focus check and any startup problem. You can search for the EXE by name. Settings edits in Lossless Scaling refresh the scanned profiles in the background. Removing a profile through FrameDeck also pauses Auto setup for that game.
-* FrameDeck checks the current installation and the saved rule against the scanned game files. Ambiguous Steam launchers can qualify through sustained foreground 3D activity from the exact saved game EXE. Overlapping rules, unverified loaders, protected games, conflicting generators and stale paths prevent automatic startup. Existing rules remain under Lossless Scaling’s control, even if FrameDeck skips startup.
+* FrameDeck checks the current installation and the saved rule against the scanned game files. Ambiguous Steam launchers can qualify through sustained foreground 3D activity from the exact saved game EXE. Overlapping rules, unverified loaders, protected games, conflicting generators and stale paths prevent game-triggered startup. Existing rules remain under Lossless Scaling’s control, even if FrameDeck skips startup.
 * Only the installed Steam app 993090 is requested, once per game process during this FrameDeck session. No executable from a profile is run. A manual exit is respected. If Steam takes over 30 seconds, the status shows an unconfirmed launch. Window or process matches cannot verify generated FPS. Use the Lossless Scaling overlay in windowed or borderless mode, with other frame generation switched off.
 
 ## Version 16 · Renderer detection and window recovery
@@ -256,12 +268,12 @@ Turning off Auto NR pauses installation and comparison. The shortcut backup is s
 
 ## Auto setup
 
-Enable **Auto setup** once with the trusted Encore ZIP. A manual **Rescan** applies setup across the selected libraries. Tray startup and startup with Steam watch enabled load inventory without bulk setup. Check the selected drives first.
+Enable **Auto setup** once with the trusted Encore ZIP. A manual **Rescan** applies setup across the selected libraries. With Game watch, startup skips bulk in-game installations. The optional **Auto LSFG for all games** setting can still add missing external profiles. Check the selected drives first.
 
 * **Encore Dynamic** takes priority for reviewed offline Steam layouts with an eligible DLSS-G and Streamline pair. An existing managed LSFG rule can be retired during this switch. Enable DLSS Frame Generation in game and leave Smooth Motion off. Check **Performance** during play for activation, render input, display output, multiplier and estimated FPS. A lower input resolution is normal with upscaling. Neural Rendering is a separate, optional effect.
 * **Runtime upgrade** currently covers one exact original nine-file set for Forgive Me Father 2 on Steam. FrameDeck downloads the [NVIDIA Streamline 2.14.16 SDK](https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16) from GitHub if missing, checks archive and DLL hashes, saves the originals in `%LOCALAPPDATA%\FrameDeck\RuntimeBackups` and replaces the matched set. This is experimental. A file match cannot guarantee gameplay compatibility. Keep the backup. Close the game and select **Restore originals** before updating, verifying files or uninstalling the game. Recovery refuses to overwrite unrelated changes. DLL swaps cannot add missing game integration.
-* **LSFG Adaptive** uses a separate full-path profile when the rendering executable is unambiguous and no protected launcher or conflicting generator is detected. Requires Lossless Scaling with saved settings. Auto setup may ask the running utility to exit normally and restart it to load changes. Turn off in-game generation for these profiles. Keep Lossless Scaling running and play windowed or borderless where external capture is permitted.
-* **Skip or keep** covers excluded drives, protected or uncertain installations, existing SM86 installations and custom profiles. Automatic game modifications require offline evidence. LSFG works externally and has separate compatibility requirements. For an installed Encore title that fails in play, exit the game and choose **LSFG Adaptive** to switch on eligible setups. FrameDeck does not infer failure from a temporary menu state. **Resume auto** clears a manual pause and rescans. A settings or profile backup is local to the computer.
+* **LSFG Adaptive** uses a separate full-path profile when the rendering executable is unambiguous and no conflicting generator is detected. Protected games require the external-only option or an explicit profile. Requires Lossless Scaling with saved settings. Auto setup may ask the running utility to exit normally and restart it to load changes. Turn off in-game generation for these profiles. Keep Lossless Scaling running and play windowed or borderless where external capture is permitted.
+* **Skip or keep** covers excluded drives, uncertain installations, existing SM86 installations and custom profiles. Automatic game modifications require offline evidence. LSFG works externally and has separate compatibility requirements. For an installed Encore title that fails in play, exit the game and choose **LSFG Adaptive** to switch on eligible setups. FrameDeck does not infer failure from a temporary menu state. **Resume auto** clears a manual pause and rescans. A settings or profile backup is local to the computer.
 
 ## Library status
 
@@ -303,7 +315,7 @@ Use **Game setup → Set up LSFG** with the game and Lossless Scaling closed. Pi
 
 A local `dinput8.dll` may handle controller input or load another mod. Its name cannot tell FrameDeck what else it loads. FrameDeck preserves the file and flags possible conflicts. Check other mods before setting up external scaling. A detected second generator or an unresolved installation still needs attention.
 
-**Protected and online games** can offer an explicit external profile, including Fortnite when the rendering EXE is verified. Use it only if permitted, with other frame generation turned off. FrameDeck skips in-game mods and game-triggered helper startup for protected titles. The standalone LSFG button and startup preference remain available. A saved Auto Scale rule can still activate whenever Lossless Scaling is already running. Open the helper separately and check its overlay. If a game blocks it, stop. [Epic does not certify third-party tools](https://www.epicgames.com/help/c-34254770/c-40491939/a15028164).
+**Protected and online games** can use **Auto LSFG for all games**, including Fortnite when the rendering EXE is verified. Use it only if permitted, with other frame generation turned off. FrameDeck opens the standalone app at startup and leaves window matching to Lossless Scaling. Check its overlay during play. If a game blocks it, stop. [Epic does not certify third-party tools](https://www.epicgames.com/help/c-34254770/c-40491939/a15028164).
 
 This feature requires a separately installed copy of [Lossless Scaling](https://store.steampowered.com/app/993090/Lossless_Scaling/) with the 3.2.2-style profile schema. Check the mode and shortcut shown. Use a windowed or borderless game and turn off any other frame generation first.
 

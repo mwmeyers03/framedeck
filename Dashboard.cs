@@ -323,11 +323,11 @@ partial class Deck {
             bool recent=last!=null&&(DateTime.UtcNow-last.Seen).TotalSeconds<6;
             bool warning=g.RecompCrash||g.ReviewScaling||exe==null||last!=null&&last.Failed&&!running;
             state.Foreground=warning?Amber:running?Green:White;
-            state.Text=g.RecompCrash?"Startup paused after an error":g.ManualScaling?(running?"Lossless Scaling is open":"Profile saved   ·   Manual start"):g.ReviewScaling?"FrameDeck won’t start the helper":exe==null?"Lossless Scaling installation unverified":
+            state.Text=g.RecompCrash?"Startup paused after an error":link.ExternalOnly?(running?"Auto Scale ready":"Auto Scale saved   ·   Waiting for Lossless Scaling"):g.ManualScaling?(running?"Lossless Scaling is open":g.AutoScaleScope?"Auto Scale saved   ·   Review loader":"Profile saved   ·   Manual start"):g.ReviewScaling?"FrameDeck won’t start the helper":exe==null?"Lossless Scaling installation unverified":
                 running?"Lossless Scaling is running":!enabled?"Automatic start is off":link.NeedsProof?"Waiting for gameplay":
                 last==null?"Ready to start with the game":last.Running?"Lossless Scaling has closed":
                 last.Failed?"Steam launch unconfirmed":last.Consumed?"Start requested from Steam":last.Next>DateTime.UtcNow?"Waiting to retry":"Checking startup";
-            hint.Text=g.RecompCrash?"Check Auto Scale in Lossless Scaling before the next launch.":g.ReviewScaling?link.Issue+" A saved Auto Scale profile can still run when Lossless Scaling is open.":exe==null?"Check the Steam installation and your selected drives.":
+            hint.Text=g.RecompCrash?"Check Auto Scale in Lossless Scaling before the next launch.":link.ExternalOnly?"Lossless Scaling opens with FrameDeck and matches this game window. Use borderless or windowed mode.":g.ReviewScaling?link.Issue+" A saved Auto Scale profile can still run when Lossless Scaling is open.":exe==null?"Check the Steam installation and your selected drives.":
                 last!=null?(recent?"Game matched":"Last match at "+last.Seen.ToLocalTime().ToString("HH:mm"))+"   ·   "+
                     (running?"Check the overlay for generated frames.":!enabled?"Open Lossless Scaling manually.":last.Running?"Reopen manually to use it again this session.":last.Message):
                 !enabled?"Open Lossless Scaling manually or check Settings and Game watch.":
@@ -802,7 +802,9 @@ partial class Deck {
         SettingRow(controls,"Watch Steam installs",WatchDescription(),steamWatch!=null,ToggleWatch);
         SettingRow(controls,"Watch non-Steam games",WatchingStores?"Check RecompLauncher, GOG, Epic, Ubisoft, Xbox and supported game folders for updates.":"Requires Auto setup and Steam monitoring. You can also find games manually in Launchers.",WatchingStores,ToggleStores);
         if(!diskStopped)try{
-            SettingRow(controls,"Open Lossless Scaling with FrameDeck","Ask Steam to open the app once on startup, even without a game profile. Existing Auto Scale rules still apply.",ScalingApp.Enabled(Home),ToggleScalingStartup);
+            bool coverage=AdaptiveCoverage.Enabled(Home);
+            SettingRow(controls,"Auto LSFG for all games",setup.Full&&steamWatch!=null?"Open Lossless Scaling at startup and fill missing Adaptive profiles, including online games. Uses your display target. Existing rules stay in place.":"Requires Auto setup and Watch Steam installs.",coverage,ToggleCoverage);
+            if(!coverage||steamWatch==null)SettingRow(controls,"Open Lossless Scaling with FrameDeck","Ask Steam to open the app once on startup, even without a game profile. Existing Auto Scale rules still apply.",ScalingApp.Enabled(Home),ToggleScalingStartup);
         }catch(Exception ex){
             if(Game.DiskFault(ex))HaltMonitoring();
             Put(controls,Txt("Lossless Scaling startup preference unavailable. Use the LSFG button to open the app.",13,Amber));

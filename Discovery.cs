@@ -140,7 +140,17 @@ partial class Game {
             if(externalProfile&&name=="dbghelp.dll"&&NvidiaFile.WindowsDebugHelper(path)){helper=true;continue;}
             return name;
         }
-        return Directory.EnumerateFiles(dir,"*.asi").Select(Path.GetFileName).FirstOrDefault();
+        return Directory.EnumerateFiles(dir,"*.asi").Where(p=>!externalProfile||!AudioCodec(p)).Select(Path.GetFileName).FirstOrDefault();
+    }
+    // Miles codecs use the ASI extension too. Only the standalone external
+    // scaler may discount these. In-game loader checks remain unchanged.
+    internal static bool AudioCodec(string path){
+        if(!new[]{"binkawin.asi","mssmp3.asi","mssvoice.asi"}.Contains(Path.GetFileName(path),StringComparer.OrdinalIgnoreCase)||
+            !SteamInstall.Regular(path)||new FileInfo(path).Length>524288||
+            !SteamInstall.Regular(Path.Combine(Path.GetDirectoryName(path),"mss32.dll")))return false;
+        string data=System.Text.Encoding.ASCII.GetString(File.ReadAllBytes(path));
+        return data.StartsWith("MZ",StringComparison.Ordinal)&&data.Contains("ASI_stream_open")&&
+            data.Contains("ASI_stream_process")&&data.Contains("ASI_stream_close");
     }
     internal string SteamBase;
     internal bool Discovered,EncoreReady,Ambiguous,Inferred;

@@ -118,6 +118,7 @@ static class LauncherPlayTests {
         Binary(bin,"FortniteClient-Win64-Shipping_BE.exe");
         Binary(bin,"FortniteClient-Win64-Shipping_EAC_EOS.exe");
         Binary(bin,"FortniteBootstrapper.exe");
+        Binary(Path.Combine(bin,"BattlEye"),"BEService_x64.exe");
         Directory.CreateDirectory(Path.Combine(bin,"EasyAntiCheat"));
         string log=Path.Combine(Directory.CreateDirectory(epic).FullName,"installations.jsonl");
         string row="{\"installationId\":\"test\",\"dir\":\""+root.Replace("\\","/")+"\",\"platform\":\"Windows\",\"itemId\":\""+new string('1',32)+
@@ -130,6 +131,7 @@ static class LauncherPlayTests {
         var game=OtherStores.Inspect(null,OtherStores.Map(a),null,true);
         Deck.SnapshotMod(game);
         Check(game.Blocked&&game.CanSelectExternal&&game.SuggestedRenderer()==main&&game.RendererOptions().Length==1,"protected game selects renderer only");
+        Check(AdaptiveCoverage.Renderer(game)==main,"external coverage avoids launchers and services");
         Check(GamePlay.Route(game)=="com.epicgames.launcher://apps/Fortnite?action=launch&silent=true"&&
             LauncherIndex.Index.CurrentEpicLibrary(a,epic),"EGL v2 latest complete entry");
         File.AppendAllLines(log,new[]{pending});

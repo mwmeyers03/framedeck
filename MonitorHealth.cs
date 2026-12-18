@@ -59,7 +59,7 @@ sealed class MonitorHealth {
         Console.WriteLine("status="+(partial?"incomplete":"checked")+" drives="+watch.Drives.Length+
             " other_stores="+watch.Other+" entries="+games.Count+" deferred="+games.Count(g=>g.Deferred)+
             " encore_verified="+games.Count(Deck.VerifiedEncore)+" encore_review="+games.Count(g=>g.HasEncore&&!Deck.VerifiedEncore(g))+
-            " lsfg_matched="+games.Count(g=>g.Scaling!=null&&g.Scaling.Ready)+
+            " lsfg_matched="+games.Count(g=>g.Scaling!=null&&g.Scaling.Matched)+
             " lsfg_review="+games.Count(g=>g.ReviewScaling)+" lsfg_waiting="+games.Count(g=>g.Scaling!=null&&g.Scaling.NeedsProof)+
             " recomp="+games.Count(g=>g.Recomp||g.RecompListing)+" fatal_reports="+games.Count(g=>g.RecompCrash)+
             " warnings="+warnings.Count);
@@ -116,7 +116,7 @@ sealed class IdleRequest : IDisposable {
 enum UpdateState { Unknown, Window, Busy, Gameplay, Watcher, Candidate }
 
 partial class Deck {
-    internal const int BuildNumber=32;
+    internal const int BuildNumber=33;
     MonitorHealth health=new MonitorHealth();
     IdleRequest idleListener;
     WatchPulse pulse;

@@ -75,13 +75,18 @@ partial class Deck : Form {
     }
     bool diskStopped;
     void HaltMonitoring(){
-        scalingStartup=scalingQueued=false;
+        scalingStartup=scalingQueued=false;scalingRetry=DateTime.MaxValue;
         GameArt.Stop();diskStopped=true;MarkWatchReady(false);CancelReads();updatePage=null;
         Notify("Disk error. Monitoring stopped. Exclude the affected drive before scanning again.");
     }
     void WatchGame(object sender,EventArgs e){
         PublishPulse();
-        if(!diskStopped&&!busy&&Enabled&&(scalingStartup||scalingQueued))OpenScalingApp();
+        if(!diskStopped&&!busy&&Enabled)try{StartScalingIfDue();}
+        catch(Exception ex){
+            scalingStartup=scalingQueued=false;scalingRetry=DateTime.MaxValue;
+            if(Game.DiskFault(ex)){HaltMonitoring();return;}
+            Notify("Check Lossless Scaling startup in Settings.");
+        }
         if((busy||diskStopped)&&view!=null&&Visible&&page==2)RefreshHealth();
         if(busy||diskStopped)return;
         PollRecomp();
@@ -250,7 +255,7 @@ partial class Deck : Form {
             StartWake();
             watch.Start();
             if(playNow)MinimizeDeck();
-            try{scalingStartup=!diskStopped&&ScalingApp.Enabled(Home);}
+            try{scalingStartup=!diskStopped&&(ScalingApp.Enabled(Home)||AdaptiveCoverage.Active(Home,steamWatch));}
             catch(Exception ex){if(Game.DiskFault(ex)){HaltMonitoring();return;}Notify("Check Lossless Scaling startup in Settings.");}
             if(!playNow)PlaceWindow(false);
             if(playNow||steamWatch!=null){
@@ -349,6 +354,15 @@ partial class Deck : Form {
             }
             if(!trayStartup)AutoInstall.Run(Home,found,warnings);
             foreach(var g in found)SnapshotMod(g);
+            try{
+                waitingForProfiles=AdaptiveCoverage.Active(Home,steamWatch)&&!File.Exists(Lossless.FileName);
+                AdaptiveCoverage.Apply(Home,steamWatch,found,found,warnings);
+                coverageDue=DateTime.MaxValue;
+            }catch(Exception ex){
+                if(Game.DiskFault(ex))throw;
+                warnings.Add("Auto LSFG will retry. "+ex.Message);
+                coverageDue=DateTime.UtcNow.AddMinutes(2);
+            }
             if(browseScope.Length!=0){
                 try{found=OtherStores.Browse(steam,browseScope,found);}
                 catch(Exception ex){if(Game.DiskFault(ex))throw;warnings.Add("Launcher search incomplete. Retry from Launchers.");}
@@ -426,7 +440,8 @@ partial class Deck : Form {
             return LaunchPadApps.Picker(g)??"Library only";
         }
         if(!Hardware.Current.Legacy&&g.FoundFG&&Hardware.Current.Native&&!g.HasEncore&&!g.Blocked&&!g.Incomplete&&!g.Deferred&&g.External=="")return "Native DLSS-G candidate";
-        if(g.ManualScaling)return "LSFG "+g.Scaling.Target+"  ·  Manual start";
+        if(g.Scaling!=null&&g.Scaling.ExternalOnly)return "LSFG "+g.Scaling.Target+"  ·  Auto Scale";
+        if(g.ManualScaling)return "LSFG "+g.Scaling.Target+(g.AutoScaleScope?"  ·  Check loader":"  ·  Manual start");
         if(g.ReviewScaling)return g.HasEncore?"Check Encore + LSFG":"Check LSFG";
         if(g.External!="")return g.External+(g.Deferred?" (cached)":"");
         if(g.Deferred)return "Cached";

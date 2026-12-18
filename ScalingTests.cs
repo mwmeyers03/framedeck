@@ -19,7 +19,20 @@ static class ScalingTests {
         string settings=Path.Combine(home,"test-external.xml");
         File.WriteAllText(settings,"<Settings><GameProfiles><Profile><Title>Default</Title><FrameGeneration>Off</FrameGeneration><AutoScale>false</AutoScale><LSFG3Target>120</LSFG3Target><LSFG3Mode1>FIXED</LSFG3Mode1><ScalingType>Off</ScalingType></Profile></GameProfiles></Settings>");
         var before=File.ReadAllBytes(settings);
+        Check(!AdaptiveCoverage.Enabled(home),"separate opt-in required");
+        AdaptiveCoverage.Set(home,true);
+        Check(AdaptiveCoverage.Enabled(home)&&!ScalingApp.Enabled(home),"external coverage is independent");
+        AdaptiveCoverage.Set(home,false);
+        Check(!AdaptiveCoverage.Enabled(home),"disable coverage");
         var ls=new Lossless(settings);
+        var legacy=Hardware.Classify("NVIDIA GeForce RTX 3080");
+        Check(Lossless.FilterMatches("\"Future.exe\"",file)&&Lossless.FilterMatches("Other.exe;Fu?ur*.exe",file)&&
+            !Lossless.FilterMatches(Path.Combine(home,"Other","Future.exe"),file),"quoted and wildcard filter overlap");
+        g.AutoScaleScope=true;
+        Check(AdaptiveCoverage.Candidate(home,g,legacy,ls)==null,"library-only game excluded");
+        g.BrowseOnly=false;
+        Check(AdaptiveCoverage.Candidate(home,g,legacy,ls)==null,"unknown loader excluded from unattended creation");
+        g.AutoScaleScope=false;
         // No Save here. It checks for a real helper process. Inspect the in-memory candidate.
         g.OtherGenerator=true;
         try{ls.EditSelected(g,file,240);throw new Exception("Stacked generation");}catch(IOException){}
@@ -44,6 +57,29 @@ static class ScalingTests {
         Check(g.ManualScaling&&g.ReviewScaling&&Deck.Badge(g).Contains("240"),"manual start visible");
         Check(!ls.CanStart(g)&&!g.Info.Eligible&&File.ReadAllBytes(settings).SequenceEqual(before),"no unattended protected writes");
         Check(File.ReadAllText(Path.Combine(g.Root,"dinput8.dll"))=="unknown loader","loader unchanged");
+        var clean=new Lossless(settings);
+        second.BrowseOnly=false;
+        Check(AdaptiveCoverage.Candidate(home,second,legacy,clean)==null,"outside watch scope");
+        second.AutoScaleScope=true;
+        Check(AdaptiveCoverage.Candidate(home,second,legacy,clean)==next,"online renderer admitted");
+        AutoInstall.Hold(home,second,true);
+        Check(AdaptiveCoverage.Candidate(home,second,legacy,clean)==null,"manual removal preserved");
+        AutoInstall.Hold(home,second,false);
+        second.OtherGenerator=true;
+        Check(AdaptiveCoverage.Candidate(home,second,legacy,clean)==null,"no stacking");
+        second.OtherGenerator=false;
+        second.FoundFG=true;
+        Check(AdaptiveCoverage.Candidate(home,second,Hardware.Classify("NVIDIA GeForce RTX 5060"),clean)==null,"prefer native FG");
+        second.FoundFG=false;
+        var custom=XDocument.Load(settings);
+        custom.Root.Element("GameProfiles").Add(new XElement("Profile",new XElement("Path","\"Future.exe\""),new XElement("AutoScale",false)));
+        string disabled=Path.Combine(home,"disabled.xml");custom.Save(disabled);
+        Check(AdaptiveCoverage.Candidate(home,second,legacy,new Lossless(disabled))==null,"disabled filters protected");
+        clean.EditSelected(second,next,240);second.ReadProfile(clean);
+        Check(second.Scaling.ExternalOnly&&second.Scaling.Matched&&!second.ReviewScaling&&!second.Scaling.Ready&&
+              !clean.CanStart(second)&&!second.Info.Eligible&&Compare.MatchScaling(new[]{second},next)==null,"external only, no protected process matching");
+        Check(AdaptiveCoverage.Candidate(home,second,legacy,clean)==null&&Deck.Badge(second).Contains("Auto Scale"),"no duplicate, correct status");
+        Console.WriteLine("PASS external Auto Scale for protected games, consent, overlap, held and native FG exclusions");
         Console.WriteLine("PASS explicit external-only 240 FPS profile, loader preservation and no automatic protected launch");
     }
     internal static void Run(){
@@ -121,6 +157,15 @@ static class ScalingTests {
             var guard=Path.Combine(root,"EasyAntiCheat");Directory.CreateDirectory(guard);
             Check(!ready(),"late protection");Directory.Delete(guard);
             Check(ready()&&first.Same(g.Scaling),"restored setup");
+            string codec=Path.Combine(root,"mssmp3.asi"),audio=Path.Combine(root,"mss32.dll");
+            File.WriteAllText(audio,"test");
+            File.WriteAllText(codec,"MZ audio");
+            Check(!ready(),"name alone cannot exclude a loader");
+            File.WriteAllText(codec,"MZ ASI_stream_open ASI_stream_process ASI_stream_close");
+            Check(ready()&&g.HasLoader(root),"codec exception is external only");
+            var unknown=Path.Combine(root,"another.asi");File.Copy(codec,unknown);
+            Check(!ready(),"other ASI still blocks automatic setup");
+            File.Delete(unknown);File.Delete(codec);File.Delete(audio);
             var unresolved=Path.Combine(root,"dinput8.dll");
             File.WriteAllText(unresolved,"unknown loader");
             Check(!ready()&&g.Scaling.Issue.Contains("dinput8.dll"),"unknown loader requires review");

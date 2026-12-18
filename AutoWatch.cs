@@ -7,8 +7,8 @@ using System.Windows.Forms;
 
 partial class Deck {
     InstallWatch steamWatch;
-    DateTime watchDue;
-    bool polling;
+    DateTime watchDue,coverageDue=DateTime.MaxValue;
+    bool polling,waitingForProfiles;
     bool inventoryLoaded;
     System.Threading.EventWaitHandle watchReady;
     void MarkWatchReady(bool ready){
@@ -26,6 +26,15 @@ partial class Deck {
         catch(Exception ex){watchStatus=ex.Message;if(Game.DiskFault(ex))HaltMonitoring();}
     }
     void StopWatch(){
+        AdaptiveCoverage.Set(Home,false);
+        scalingRetry=DateTime.MaxValue;coverageDue=DateTime.MaxValue;waitingForProfiles=false;
+        foreach(var game in games.Where(g=>g.AutoScaleScope)){
+            game.AutoScaleScope=false;
+            if(game.Scaling!=null&&game.Scaling.ExternalOnly){
+                game.Scaling.ExternalOnly=false;game.Scaling.ManualOnly=true;
+                game.Scaling.Block("External profile saved. Automatic startup with Game watch is off.");
+            }
+        }
         InstallWatch.Disable(Home);MarkWatchReady(false);steamWatch=null;watchStatus=lastReport="";
         tray.Text="FrameDeck  •  Click to open";
     }
@@ -38,10 +47,11 @@ partial class Deck {
         if(busy)return;
         if(steamWatch!=null){StopWatch();return;}
         if(!AutoInstall.Full(Home)){Notify("Turn on Auto setup first, then enable Steam watch.");return;}
-        if(!Ask("Watch new and updated Steam games on "+String.Join(", ",drives)+" while FrameDeck is running?\n\n"+WatchConsent()+" Lossless Scaling may restart. Steam metadata cannot guarantee mod permission. Use only where permitted.\n\nCurrent completed builds are recorded without changes.","Watch Steam installs"))return;
+        if(!Ask("Watch new and updated Steam games on "+String.Join(", ",drives)+" while FrameDeck is running?\n\n"+WatchConsent()+" Lossless Scaling may restart. Steam metadata cannot guarantee mod permission. Use only where permitted.\n\nExisting builds are recorded. Auto LSFG for all games can add missing external profiles when enabled.","Watch Steam installs"))return;
         steamWatch=InstallWatch.Enable(Home,DefaultRoot(),drives);
         health=new MonitorHealth();
         watchStatus=lastReport="";watchDue=DateTime.MinValue;
+        if(AdaptiveCoverage.Enabled(Home)){scalingStartup=true;LoadLibrary(true);}
     }
     void ToggleStores(){
         if(busy||polling){Notify("Wait a moment for the library check to finish.");return;}
@@ -99,12 +109,14 @@ partial class Deck {
         var current=steamWatch;var inventory=games;string common=DefaultRoot(),home=Home;
         watchDue=DateTime.UtcNow.AddSeconds(30);polling=true;
         var check=new BackgroundWorker();
+        bool retryCoverage=false;
         check.DoWork+=delegate(object sender,DoWorkEventArgs e){
             var saved=InstallWatch.Load(home);
             if(!AutoInstall.Full(home)||saved==null||current.Other!=saved.Other||!current.Drives.SequenceEqual(saved.Drives))
                 throw new IOException("Review Auto setup and selected drives.");
             if(lastGame!=null&&current.Other&&watchReady!=null){e.Result=null;return;}
             e.Result=current.Changes(current.Snapshot(common),inventory);
+            retryCoverage=(DateTime.UtcNow>=coverageDue||waitingForProfiles&&File.Exists(Lossless.FileName))&&!InstallWatch.ActiveGame(inventory);
         };
         check.RunWorkerCompleted+=delegate(object sender,RunWorkerCompletedEventArgs e){
             check.Dispose();polling=false;
@@ -115,6 +127,10 @@ partial class Deck {
             MarkWatchReady(true);
             var queue=(List<SteamInstall>)e.Result;
             tray.Text="FrameDeck  •  Game watch  •  "+DateTime.Now.ToString("HH:mm:ss");
+            if(queue.Count==0&&retryCoverage&&lastGame==null&&!checkingLaunch&&finder==null&&Enabled&&OwnedForms.Length==0&&
+                (openMenu==null||!openMenu.IsOpen)){
+                LoadLibrary(true);return;
+            }
             if(queue.Count==0){
                 watchStatus=current.HasDeferred?"Waiting to retry a game. Other games are still checked.":"";ReportWatch(watchStatus==""?current.Status:watchStatus,false);return;
             }

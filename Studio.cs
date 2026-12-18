@@ -587,7 +587,7 @@ partial class Deck {
         switch(which){
             case ReviewFilter:return review;
             case WaitingFilter:return !review&&!g.BrowseOnly&&g.Scaling!=null&&g.Scaling.NeedsProof;
-            case MatchedFilter:return !review&&g.Scaling!=null&&g.Scaling.Ready;
+            case MatchedFilter:return !review&&g.Scaling!=null&&g.Scaling.Matched;
             case VerifiedFilter:return !review&&VerifiedEncore(g);
             default:return true;
         }

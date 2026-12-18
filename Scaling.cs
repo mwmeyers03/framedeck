@@ -11,22 +11,24 @@ static class ScalingApp {
     internal const string Uri="steam://rungameid/993090";
     const string Consent="open-lossless-at-start-v1.txt";
     const string Choice="Steam 993090 on FrameDeck startup v1";
-    internal static bool Enabled(string folder){
-        string path=Path.Combine(folder,Consent);
-        return LauncherIndex.Check(path,false)&&SteamInstall.Regular(path)&&new FileInfo(path).Length<=128&&File.ReadAllText(path)==Choice;
+    internal static bool Enabled(string folder){return Enabled(folder,Consent,Choice);}
+    internal static bool Enabled(string folder,string name,string value){
+        string path=Path.Combine(folder,name);
+        return LauncherIndex.Check(path,false)&&SteamInstall.Regular(path)&&new FileInfo(path).Length<=128&&File.ReadAllText(path)==value;
     }
-    internal static void Set(string folder,bool enable){
+    internal static void Set(string folder,bool enable){Set(folder,enable,Consent,Choice);}
+    internal static void Set(string folder,bool enable,string name,string value){
         if(!LauncherIndex.Check(folder,true)){
             if(!LauncherIndex.Check(Path.GetDirectoryName(folder),true))throw new IOException("Check the settings folder.");
             Directory.CreateDirectory(folder);
         }
         if(!LauncherIndex.Check(folder,true))throw new IOException("Check the settings folder.");
-        string path=Path.Combine(folder,Consent);
-        if(!enable){if(Enabled(folder))File.Delete(path);return;}
-        if(Enabled(folder))return;
+        string path=Path.Combine(folder,name);
+        if(!enable){if(Enabled(folder,name,value))File.Delete(path);return;}
+        if(Enabled(folder,name,value))return;
         string temp=path+"."+Guid.NewGuid().ToString("N");
         using(var file=new FileStream(temp,FileMode.CreateNew,FileAccess.Write))
-        using(var writer=new StreamWriter(file))writer.Write(Choice);
+        using(var writer=new StreamWriter(file))writer.Write(value);
         try{
             if(LauncherIndex.Check(path,false)&&SteamInstall.Regular(path)&&new FileInfo(path).Length<=128)
                 File.Replace(temp,path,temp+".bak");
@@ -49,8 +51,9 @@ static class ScalingApp {
 sealed class ScalingLink {
     internal string File,Issue="",Stamp;
     internal int Target;
-    internal bool NeedsProof,ManualOnly;
-    internal bool Ready {get{return Issue==""&&!NeedsProof&&File!=null;}}
+    internal bool NeedsProof,ManualOnly,ExternalOnly;
+    internal bool Matched {get{return Ready||ExternalOnly;}}
+    internal bool Ready {get{return !ExternalOnly&&Issue==""&&!NeedsProof&&File!=null;}}
     internal ScalingLink Block(string why){Issue=why;return this;}
     internal bool Same(ScalingLink other){
         return other!=null&&Ready&&other.Ready&&Target==other.Target&&Stamp==other.Stamp&&
@@ -60,6 +63,7 @@ sealed class ScalingLink {
 
 partial class Game {
     internal ScalingLink Scaling;
+    internal bool AutoScaleScope;
     internal bool ManualScaling {get{return Scaling!=null&&Scaling.ManualOnly;}}
     internal bool ReviewScaling {get{return Scaling!=null&&Scaling.Issue!="";}}
     internal string ScannedBinary(string path){
@@ -108,16 +112,20 @@ partial class Lossless {
         s.File=g.ScannedBinary(raw);
         if(s.File==null)return s.Block("The saved EXE could not be verified in this installation. Check the game path.");
         s.Target=OwnedTarget(g).Value;
-        if(Auto(defaults)||profiles.Elements("Profile").Skip(1).Any(p=>p!=own&&
-            (Match(p,g)||Value(p,"Title")==Title(g)||Value(p,"Path").Split(';').Any(v=>Equal(v.Trim(' ','*','"'),Path.GetFileName(s.File))))))
+        if(Overlaps(g,s.File))
             return s.Block("More than one filter may apply. Review duplicate profiles and default Auto Scale.");
         try{
             string dir=Path.GetDirectoryName(s.File);
             Game.CheckPath(dir);
             if(!SteamInstall.Regular(s.File))return s.Block("The game EXE changed. Check the installation.");
+            if(g.AutoScaleScope&&(g.Blocked||g.Info.Protected)&&g.CanSelectExternal&&g.GenerationClear()&&
+                !NewConflict(g,s.File,false)&&g.RendererOptions().Contains(s.File,StringComparer.OrdinalIgnoreCase)){
+                s.ExternalOnly=true;
+                return s;
+            }
             if(g.Blocked||g.Info.Protected){
                 s.ManualOnly=true;
-                return s.Block("External profile saved. Check publisher rules before opening Lossless Scaling. FrameDeck never starts it for this protected game.");
+                return s.Block("External profile saved. Check publisher rules before opening Lossless Scaling. Automatic external setup is off or needs review.");
             }
             bool helper;
             string loader=g.LoaderName(dir,true,out helper);
@@ -208,7 +216,7 @@ partial class Deck {
             for(int i=0;i<current.Length;i++){
                 var g=current[i];var before=original[i];var after=links[i];
                 if(g.External==labels[i]&&(before==after||before!=null&&after!=null&&before.Issue==after.Issue&&
-                    before.ManualOnly==after.ManualOnly&&before.NeedsProof==after.NeedsProof&&before.Stamp==after.Stamp&&before.File==after.File&&before.Target==after.Target))continue;
+                    before.ExternalOnly==after.ExternalOnly&&before.ManualOnly==after.ManualOnly&&before.NeedsProof==after.NeedsProof&&before.Stamp==after.Stamp&&before.File==after.File&&before.Target==after.Target))continue;
                 g.External=labels[i];g.Scaling=after;changed=true;
             }
             if(changed){
@@ -219,6 +227,19 @@ partial class Deck {
         worker.RunWorkerAsync();
     }
     bool scalingStartup,scalingQueued;
+    DateTime scalingRetry=DateTime.MaxValue;
+    void StartScalingIfDue(){
+        if(scalingStartup||scalingQueued){
+            if(scalingStartup&&steamWatch!=null&&AdaptiveCoverage.Enabled(Home))scalingRetry=DateTime.UtcNow.AddSeconds(45);
+            OpenScalingApp();
+        }
+        if(scalingRetry==DateTime.MaxValue)return;
+        if(Lossless.Running("LosslessScaling"))scalingRetry=DateTime.MaxValue;
+        else if(DateTime.UtcNow>=scalingRetry){
+            scalingRetry=DateTime.MaxValue;
+            if(AdaptiveCoverage.Active(Home,steamWatch))OpenScalingApp();
+        }
+    }
     void OpenScalingApp(){
         if(busy){
             if(diskStopped){Notify("Wait for the drive check to finish before opening Lossless Scaling.");return;}
@@ -232,6 +253,16 @@ partial class Deck {
         catch(Exception){message="Couldn’t open Lossless Scaling. Check that Steam is installed and signed in.";}
         if(Visible&&view!=null)Notify(message);
         else if(tray.Visible)tray.ShowBalloonTip(4000,"FrameDeck",message,System.Windows.Forms.ToolTipIcon.Info);
+    }
+    void ToggleCoverage(){
+        bool enable=!AdaptiveCoverage.Enabled(Home);
+        if(enable&&(!AutoInstall.Full(Home)||steamWatch==null)){Notify("Enable Auto setup and Watch Steam installs first.");return;}
+        if(enable&&!Ask("Create missing Adaptive profiles for watched games, including online titles, and open Lossless Scaling with FrameDeck? Existing profiles stay in place. Lossless Scaling may restart while games are closed. Check publisher rules and leave other frame generation off.","Enable Auto Scale"))return;
+        AdaptiveCoverage.Set(Home,enable);
+        scalingRetry=DateTime.MaxValue;
+        scalingStartup=enable;
+        if(steamWatch!=null)LoadLibrary(true);
+        if(!enable)Notify("Automatic profile setup stopped. Saved rules remain in Lossless Scaling.");
     }
     void ToggleScalingStartup(){
         bool enable=!ScalingApp.Enabled(Home);

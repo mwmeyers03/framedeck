@@ -67,7 +67,7 @@ static class Router {
     }
 
     // Close only the user's existing LS instance, politely, when we actually need to edit XML.
-    sealed class Session:IDisposable {
+    internal sealed class Session:IDisposable {
         string restart;
         public void Pause(){
             if(ScalingApp.Pending)throw new IOException("Lossless Scaling is starting. Wait a moment before changing profiles.");

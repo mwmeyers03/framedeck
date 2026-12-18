@@ -229,7 +229,9 @@ sealed class InstallWatch {
                 var g=Inspect(common,entry,info);
                 if(ActiveGame(new[]{g}))return "Waiting for "+g.Name+" to close.";
                 update=g;
-                if(g.Incomplete||g.Blocked||g.Info.Protected)message=g.Reason;
+                if(AdaptiveCoverage.Apply(home,this,new[]{g},inventory,notes,true)>0)message=g.Decision;
+                else if(g.Scaling!=null&&g.Scaling.ExternalOnly)message="LSFG Adaptive already configured.";
+                else if(g.Incomplete||g.Blocked||g.Info.Protected)message=g.Reason;
                 else if(g.Info.Id!=entry.Id||entry.Id=="993090")message="Not an eligible Steam game.";
                 else if(g.TuningPaused||AutoInstall.Held(home,g))message="Paused. Existing settings preserved.";
                 else if(Hardware.Current.Uncertain){message=Hardware.Current.Guide(g);retry=true;}
