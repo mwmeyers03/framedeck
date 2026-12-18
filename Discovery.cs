@@ -78,6 +78,18 @@ static class NvidiaFile {
     [DllImport("wintrust.dll",ExactSpelling=true)]
     static extern int WinVerifyTrust(IntPtr h,ref Guid action,ref TrustData data);
     public static bool Trusted(string path){
+        return SignedBy(path,false);
+    }
+    // This distinction is only for validating an existing external scaling
+    // profile. It never authorizes an install or an in-game DLL replacement.
+    internal static bool WindowsDebugHelper(string path){
+        try{
+            if(!String.Equals(Path.GetFileName(path),"dbghelp.dll",StringComparison.OrdinalIgnoreCase)||
+                !SteamInstall.Regular(path)||new FileInfo(path).Length>16777216)return false;
+            return SignedBy(path,true);
+        }catch(Exception ex){if(Game.DiskFault(ex))throw;return false;}
+    }
+    static bool SignedBy(string path,bool debugHelper){
         if(!SteamInstall.Regular(path))return false;
         using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read)){
             if(stream.Length<1024)return false;
@@ -89,8 +101,17 @@ static class NvidiaFile {
                 Marshal.StructureToPtr(file,data.file,false);
                 if(WinVerifyTrust(new IntPtr(-1),ref guid,ref data)!=0)return false;
                 using(var cert=X509Certificate.CreateFromSignedFile(path))
-                using(var signer=new X509Certificate2(cert))
+                using(var signer=new X509Certificate2(cert)){
+                    if(debugHelper){
+                        var name=signer.GetNameInfo(X509NameType.SimpleName,false);
+                        if((name!="Microsoft Corporation"&&name!="Microsoft Windows"&&name!="Microsoft Windows Publisher")||
+                           !signer.Subject.Split(',').Any(part=>part.Trim()=="O=Microsoft Corporation"))return false;
+                        var info=System.Diagnostics.FileVersionInfo.GetVersionInfo(path);
+                        return String.Equals(info.OriginalFilename,"dbghelp.dll",StringComparison.OrdinalIgnoreCase)&&
+                            info.CompanyName=="Microsoft Corporation"&&info.FileDescription=="Windows Image Helper";
+                    }
                     return signer.GetNameInfo(X509NameType.SimpleName,false).Equals("NVIDIA Corporation",StringComparison.OrdinalIgnoreCase);
+                }
             }finally{Marshal.DestroyStructure(data.file,typeof(FileData));Marshal.FreeHGlobal(data.file);GC.KeepAlive(stream);}
         }
     }
@@ -109,10 +130,17 @@ partial class Game {
         DiscoveryNote="Encore marker found but the launch path changed. Verify game files before playing.";
     }
     internal bool HasLoader(string dir){return LoaderName(dir)!=null;}
-    internal string LoaderName(string dir){
+    internal string LoaderName(string dir){bool helper;return LoaderName(dir,false,out helper);}
+    internal string LoaderName(string dir,bool externalProfile,out bool helper){
+        helper=false;
         if(dir==null)return null;
-        return new[]{"version.dll","winmm.dll","dbghelp.dll","dinput8.dll","dxgi.dll","d3d12.dll","dsound.dll","dwmapi.dll","winhttp.dll","ue4ss","rtx-encore.dll","RTX-Unlocker.json","RTX-Unlocker.jsonc","DLSSG-Transfusion.json"}
-            .FirstOrDefault(f=>Exists(Path.Combine(dir,f)))??Directory.EnumerateFiles(dir,"*.asi").Select(Path.GetFileName).FirstOrDefault();
+        foreach(var name in new[]{"version.dll","winmm.dll","dbghelp.dll","dinput8.dll","dxgi.dll","d3d12.dll","dsound.dll","dwmapi.dll","winhttp.dll","ue4ss","rtx-encore.dll","RTX-Unlocker.json","RTX-Unlocker.jsonc","DLSSG-Transfusion.json"}){
+            string path=Path.Combine(dir,name);
+            if(!Exists(path))continue;
+            if(externalProfile&&name=="dbghelp.dll"&&NvidiaFile.WindowsDebugHelper(path)){helper=true;continue;}
+            return name;
+        }
+        return Directory.EnumerateFiles(dir,"*.asi").Select(Path.GetFileName).FirstOrDefault();
     }
     internal string SteamBase;
     internal bool Discovered,EncoreReady,Ambiguous,Inferred;

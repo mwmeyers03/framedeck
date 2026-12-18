@@ -76,12 +76,20 @@ partial class Lossless {
             string dir=Path.GetDirectoryName(s.File);
             Game.CheckPath(dir);
             if(!SteamInstall.Regular(s.File))return s.Block("The game EXE changed. Check the installation.");
-            string loader=g.LoaderName(dir);
+            bool helper;
+            string loader=g.LoaderName(dir,true,out helper);
             if(loader!=null)return s.Block("Found "+loader+" beside the game. Check whether it loads another frame generator.");
-            if(g.UnresolvedLoader)return s.Block("An additional loader needs review. Recheck the game after any mod changes.");
+            // ResolveLauncher also flags the same file at discovery time. A
+            // signed helper alone is acceptable for an exact manifest target.
+            bool directHelper=helper&&g.UnresolvedLoader&&g.Launcher!=null&&!g.Recomp&&
+                Equal(g.Launcher.Exe,s.File)&&Equal(g.Exe,s.File)&&g.Info.LaunchFiles.Count==1&&
+                Equal(g.Info.LaunchFiles[0],s.File.Substring(g.Root.Length+1));
+            if(g.UnresolvedLoader&&!directHelper)return s.Block("A loader needs review. Recheck the game after any mod changes.");
             if(!g.GenerationClear()||NewConflict(g,s.File))return s.Block("Check for protection or another generator before using LSFG.");
-            if(!g.DirectRenderer(s.File)){
-                if(g.Launcher!=null||g.Exe!=null||!g.CanObserve)return s.Block("The launcher and profile do not identify the same game EXE.");
+            if(!directHelper&&!g.DirectRenderer(s.File)){
+                if(g.Exe!=null||!g.CanObserve||g.Launcher!=null&&
+                    (g.Launcher.Store!="Epic"||g.Launcher.Exe!=null||!g.CandidateRenderer(s.File)))
+                    return s.Block("The launcher and profile do not identify the same game EXE.");
                 s.NeedsProof=true;
             }
             s.Stamp=g.Stamp(s.File);

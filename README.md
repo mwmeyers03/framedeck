@@ -8,6 +8,12 @@ Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
 
+## Version 21 · Existing LSFG profiles
+
+An Epic folder can contain multiple executables without identifying the game's renderer. FrameDeck can now observe the exact target of an existing, managed Adaptive profile during normal play. The target must pass the same sustained foreground 3D checks as a Steam game. An explicit launcher disagreement still blocks the match. A changed executable needs fresh evidence. This path never grants permission to install Encore.
+
+The external profile check recognizes the Windows Image Helper only when its embedded Microsoft signature and file identity both check out locally. It continues looking for other loaders. A conflicting or unidentified library still stops automatic startup. The installation rules for new mods and profiles are unchanged.
+
 ## Version 20 · Game watch health
 
 Open **Settings** for the last completed inventory check, session count and interruptions over two minutes. A deliberate watch pause during a monitored game is excluded. The counters reset on restart. Select a count to view the corresponding games. **Needs review** groups conflicting profiles, failed RecompLauncher reports, uncertain locations and invalid Encore installs. **Needs gameplay** means the game process still needs to be observed. Verified files and matched profiles cannot establish that frames were generated.

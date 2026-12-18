@@ -18,7 +18,7 @@ partial class Deck {
             return;
         }
         if(watchReady==null)watchReady=new System.Threading.EventWaitHandle(true,System.Threading.EventResetMode.ManualReset,
-            @"Local\FrameDeck.GameWatch20."+System.Diagnostics.Process.GetCurrentProcess().Id);
+            @"Local\FrameDeck.GameWatch21."+System.Diagnostics.Process.GetCurrentProcess().Id);
     }
     string watchStatus="",lastReport="";
     void LoadWatch(){
@@ -82,7 +82,11 @@ partial class Deck {
         steamWatch.Status=g.Name+"   ·   "+Path.GetFileName(path)+" confirmed by foreground 3D activity."+(needsSetup?" Checking LSFG after exit.":"");
         steamWatch.Save(Home);watchDue=DateTime.MinValue;
         g.RendererProof="Observed foreground 3D activity";g.Exe=path;g.Dir=Path.GetDirectoryName(path);g.ExternalTarget=true;
-        if(!needsSetup)g.ReadProfile(new Lossless(Lossless.FileName));
+        if(!needsSetup){
+            g.ReadProfile(new Lossless(Lossless.FileName));
+            indexed=null;
+            if(view!=null&&Visible&&finder==null)Filter();
+        }
         ReportWatch(steamWatch.Status,false);
     }
     void PollSteam(){

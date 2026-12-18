@@ -67,8 +67,42 @@ static class ScalingTests {
             var guard=Path.Combine(root,"EasyAntiCheat");Directory.CreateDirectory(guard);
             Check(!ready(),"late protection");Directory.Delete(guard);
             Check(ready()&&first.Same(g.Scaling),"restored setup");
+            var unresolved=Path.Combine(root,"dinput8.dll");
+            File.WriteAllText(unresolved,"unknown loader");
+            Check(!ready()&&g.Scaling.Issue.Contains("dinput8.dll"),"unknown loader requires review");
+            File.Delete(unresolved);
+            var dbg=Path.Combine(root,"dbghelp.dll");
+            File.Copy(exe,dbg);
+            Check(!NvidiaFile.WindowsDebugHelper(dbg)&&!ready()&&g.Scaling.Issue.Contains("dbghelp.dll"),"unsigned proxy remains blocked");
+            File.Delete(dbg);
+            Check(!NvidiaFile.WindowsDebugHelper(exe),"unrelated file cannot qualify");
             File.AppendAllText(exe,"update");Check(ready()&&!first.Same(g.Scaling),"file change invalidates pending request");
             profile.SetElementValue("AutoScale",false);Check(!ready()&&g.Scaling==null&&g.External=="","disabled Auto Scale");
+            // Epic folder fallback has no authoritative launch path. Only a
+            // verified, existing rule can wait for the renderer to be observed.
+            File.Copy(exe,Path.Combine(root,"Alternate.exe"));
+            var item=OtherStores.Map(new LauncherEntry{Store="Epic",Name="Future",Root=root});
+            profile.SetElementValue("AutoScale",true);profile.SetElementValue("Title","FrameDeck Epic - Future");
+            doc.Save(file);
+            var ls=new Lossless(file);
+            Func<Game> inspect=()=>OtherStores.Inspect(Path.GetDirectoryName(root),item,ls);
+            var epic=inspect();
+            Check(epic.Exe==null&&epic.Scaling.NeedsProof&&!epic.Scaling.Ready,"ambiguous Epic waits for proof");
+            item.Launcher.Exe=Path.Combine(root,"Alternate.exe");
+            Check(inspect().ReviewScaling,"Epic manifest disagreement blocks observation");
+            item.Launcher.Exe=null;
+            epic.RememberRenderer(exe);
+            var learned=inspect();
+            Check(learned.Learned&&learned.Scaling.Ready&&!learned.EncoreReady&&!learned.Info.Eligible,"confirmed Epic target external only");
+            File.AppendAllText(exe,"changed");
+            Check(inspect().Scaling.NeedsProof,"changed Epic target requires new evidence");
+            File.WriteAllText(proxy,"test");
+            Check(inspect().ReviewScaling,"extra loader blocks Epic profile");
+            File.Delete(proxy);
+            item.Launcher.Exe=exe;
+            var exact=inspect();
+            exact.UnresolvedLoader=true;exact.ExternalTarget=false;exact.ReadProfile(ls);
+            Check(exact.ReviewScaling,"exact manifest alone cannot override a loader block");
             Console.WriteLine("PASS LSFG startup, focus identity, conflicts, build changes, retry, timeout and manual exit");
         }finally{RuntimeSet.Home=previous;if(Directory.Exists(home))Directory.Delete(home,true);}
     }
