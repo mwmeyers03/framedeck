@@ -62,6 +62,7 @@ static class Router {
         if(g.External!="")return Decide(g,Route.Keep,"LSFG Adaptive already configured.");
         if(g.OtherGenerator||g.UnresolvedLoader||Encore.KnownLayout(g))return Decide(g,Route.Skip,"Existing mods need review. Automatic changes skipped.");
         if(ls==null)return Decide(g,Route.Skip,"Lossless Scaling is unavailable.");
+        if(ls.SharedBlocked)return Decide(g,Route.Keep,"Review the shared games profile in Lossless Scaling before adding games.");
         if(RenderExe(g)==null)return Decide(g,Route.Skip,"Waiting for gameplay to identify the rendering executable.");
         return Decide(g,Route.Adaptive,"Set up external LSFG Adaptive.");
     }
@@ -91,7 +92,8 @@ static class Router {
     static void SaveExternal(Game g,string exe,int target){
         var ls=Read();
         if(ls==null)throw new IOException("Open Lossless Scaling once to create settings.");
-        ls.Edit(g,exe,target,false,true);ls.Save();g.ReadProfile(Read());
+        if(ls.SharedBlocked)throw new IOException("Review the shared games profile in Lossless Scaling first.");
+        ls.Edit(g,exe,ls.SharedTarget(target),false,true);ls.Save();g.ReadProfile(Read());
     }
     static void ToEncore(Game g,string zip,bool upgrade){
         Hardware.RequireLegacy();
@@ -124,7 +126,8 @@ static class Router {
         if(g.HasEncore)Encore.Verify(g);
         using(var session=new Session()){
             if(fallback){
-                if(Read()==null||!g.Info.Eligible)throw new IOException("Lossless Scaling or offline eligibility unavailable.");
+                var settings=Read();
+                if(settings==null||settings.SharedBlocked||!g.Info.Eligible)throw new IOException("Review Lossless Scaling settings and offline eligibility.");
                 session.Pause();
             }
             AutoInstall.Hold(home,g,true);

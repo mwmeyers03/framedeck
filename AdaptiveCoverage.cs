@@ -42,7 +42,7 @@ static class AdaptiveCoverage {
             !g.TuningPaused&&!AutoInstall.Held(home,g)&&g.GenerationClear()&&!RuntimeSet.Active(g);
     }
     internal static string Candidate(string home,Game g,Hardware gpu,Lossless ls){
-        if(!g.AutoScaleScope||ls==null||ls.OwnedPath(g)!=null||ls.Custom(g)||!Eligible(home,g,gpu))return null;
+        if(!g.AutoScaleScope||ls==null||ls.SharedBlocked||ls.OwnedPath(g)!=null||ls.Custom(g)||!Eligible(home,g,gpu))return null;
         string exe=Renderer(g);
         if(exe==null||ls.Overlaps(g,exe)||Lossless.NewConflict(g,exe,false))return null;
         bool helper;
@@ -110,17 +110,29 @@ static class AdaptiveCoverage {
 }
 
 partial class Lossless {
+    // LS supports * and ? filters. Resolve them without a regular-expression
+    // backtracking budget per game. Never turn a wildcard into ownership.
+    static bool Glob(string pattern,string text){
+        if(text==null)return false;
+        if(pattern.Length>512)return true; // Uncertain overlap. Preserve the rule.
+        int p=0,t=0,star=-1,next=0;
+        while(t<text.Length){
+            if(p<pattern.Length&&pattern[p]=='*'){star=p++;next=t;}
+            else if(p<pattern.Length&&(pattern[p]=='?'||
+                Char.ToUpperInvariant(pattern[p])==Char.ToUpperInvariant(text[t]))){p++;t++;}
+            else if(star>=0){p=star+1;t=++next;}
+            else return false;
+        }
+        while(p<pattern.Length&&pattern[p]=='*')p++;
+        return p==pattern.Length;
+    }
     internal static bool FilterMatches(string raw,string exe){
+        if(String.IsNullOrEmpty(exe))return false;
         foreach(var item in raw.Split(';')){
             string pattern=item.Trim().Trim('"').Replace('/','\\');
             if(pattern=="")continue;
             string file=pattern.Contains("\\")?exe:Path.GetFileName(exe);
-            if(Equal(pattern,file))return true;
-            if(pattern.IndexOfAny(new[]{'*','?'})<0)continue;
-            if(pattern.Length>512)return true;
-            string expr="^"+Regex.Escape(pattern).Replace(@"\*",".*").Replace(@"\?",".")+"$";
-            try{if(Regex.IsMatch(file,expr,RegexOptions.IgnoreCase|RegexOptions.CultureInvariant,TimeSpan.FromMilliseconds(50)))return true;}
-            catch(RegexMatchTimeoutException){return true;}
+            if(Equal(pattern,file)||pattern.IndexOfAny(new[]{'*','?'})>=0&&Glob(pattern,file))return true;
         }
         return false;
     }

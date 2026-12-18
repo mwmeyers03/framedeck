@@ -105,6 +105,7 @@ partial class Lossless {
         if(g.HasEncore||g.Current!=0||g.OtherGenerator||g.ListedManaged)
             return s.Block("Another generator or mod is present. Keep only one frame generator enabled.");
         var own=Own(g);
+        if(StaleShared(g))return s.Block("The shared profile points to an EXE missing from this scan. Review Shared games before replacing that filter in Lossless Scaling.");
         if(own==null&&profiles.Elements("Profile").Skip(1).Any(p=>Value(p,"Title")==Title(g)))
             return s.Block("The saved profile points outside this installation. Review its path in Lossless Scaling.");
         if(own==null)return s.Block("This profile is managed in Lossless Scaling. FrameDeck will leave it alone.");

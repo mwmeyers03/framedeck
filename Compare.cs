@@ -25,6 +25,13 @@ sealed class Compare {
         var g0=matches[0];
         return g0.AutoScaleScope&&(g0.Scaling.ExternalOnly||g0.Scaling.NeedsProof)&&!g0.BrowseOnly&&!g0.Deferred&&!g0.RecompCrash?g0:null;
     }
+    // The same basename can identify a regular renderer and a protected or
+    // pending game. Never query a module path to disambiguate these cases.
+    internal static bool RestrictedName(IEnumerable<Game> games,string name){
+        return games.Any(g=>(g.Blocked||g.Info.Protected||g.QueuedForScaling!=null||g.Scaling!=null&&g.Scaling.ExternalOnly)&&
+            (g.CouldRun(name)||String.Equals(Path.GetFileName(g.Exe),name,StringComparison.OrdinalIgnoreCase)||
+            g.Scaling!=null&&String.Equals(Path.GetFileName(g.Scaling.File),name,StringComparison.OrdinalIgnoreCase)));
+    }
     public static Game ExternalFocus(IEnumerable<Game> games,out string key){
         Game hint;
         return ExternalFocus(games,out key,out hint);
@@ -43,6 +50,7 @@ sealed class Compare {
                 }
                 if(!games.Any(g=>g.Scaling!=null&&g.Scaling.Ready&&
                     String.Equals(Path.GetFileName(g.Scaling.File),name,StringComparison.OrdinalIgnoreCase)))return null;
+                if(RestrictedName(games,name))return null;
                 var game=MatchScaling(games,p.MainModule.FileName);
                 if(game==null||p.HasExited||GetForegroundWindow()!=window)return null;
                 key=pid+"|"+p.StartTime.ToUniversalTime().Ticks;
@@ -59,7 +67,7 @@ sealed class Compare {
                 string name=p.ProcessName+".exe";
                 return games.FirstOrDefault(g=>!g.BrowseOnly&&!g.Deferred&&g.HasEncore&&!g.Incomplete&&!g.Blocked&&g.Info.Eligible&&
                     string.Equals(Path.GetFileName(g.Exe),name,StringComparison.OrdinalIgnoreCase)&&
-                    string.Equals(g.Exe,p.MainModule.FileName,StringComparison.OrdinalIgnoreCase));
+                    !RestrictedName(games,name)&&string.Equals(g.Exe,p.MainModule.FileName,StringComparison.OrdinalIgnoreCase));
             }
         }catch{return null;}
     }

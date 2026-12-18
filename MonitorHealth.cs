@@ -116,7 +116,7 @@ sealed class IdleRequest : IDisposable {
 enum UpdateState { Unknown, Window, Busy, Gameplay, Watcher, Candidate }
 
 partial class Deck {
-    internal const int BuildNumber=36;
+    internal const int BuildNumber=37;
     MonitorHealth health=new MonitorHealth();
     IdleRequest idleListener;
     WatchPulse pulse;

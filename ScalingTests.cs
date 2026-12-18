@@ -82,6 +82,7 @@ static class ScalingTests {
         grouped.EditSelected(second,next,240);
         File.WriteAllBytes(sharedFile,grouped.SerializeSettings());
         Check(XDocument.Load(sharedFile).Descendants("Profile").Count()==2,"new rule joins shared filter");
+        SharedScalingTests.Run(home,g,second,sharedFile);
         var invalidGroup=XDocument.Load(sharedFile);
         invalidGroup.Descendants("Path").Single().Value+=";*";
         invalidGroup.Save(sharedFile);

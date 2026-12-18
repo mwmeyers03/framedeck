@@ -10,6 +10,11 @@ using System.Xml.Linq;
 partial class Lossless {
     internal const string SharedTitle="FrameDeck - Games";
     bool sharedBlocked;
+    internal bool SharedBlocked {get{return sharedBlocked;}}
+    // Compare saved strings only. Never resolve paths on excluded or offline drives.
+    static bool InRoot(string file,string root){
+        return !String.IsNullOrEmpty(root)&&file.StartsWith(root.TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase);
+    }
     static bool Shared(XElement p){return p!=null&&Value(p,"Title")==SharedTitle;}
     static bool ExactFile(string item){
         return item.Length<=512&&Regex.IsMatch(item,@"^[A-Za-z]:\\[^:*?""<>|;/\x00-\x1F]+\.exe$",RegexOptions.IgnoreCase)&&
@@ -29,16 +34,32 @@ partial class Lossless {
         if(groups.Length==0)return;
         sharedBlocked=true;
         var group=groups[0];
-        if(groups.Length!=1||!Auto(group)||group.Elements("Path").Count()!=1||group.Elements("Title").Count()!=1||
-            Value(group,"FrameGeneration")!="LSFG3"||Value(group,"LSFG3Mode1")!="ADAPTIVE")return;
-        var files=Value(group,"Path").Split(';').Select(p=>p.Trim()).ToArray();
-        if(files.Length>2048||files.Any(f=>!ExactFile(f))||files.Distinct(StringComparer.OrdinalIgnoreCase).Count()!=files.Length)return;
+        int target;
+        if(groups.Length!=1||!Auto(group)||group.Elements().Any(e=>e.HasElements)||
+            group.Elements().GroupBy(e=>e.Name).Any(s=>s.Count()!=1)||
+            Value(group,"FrameGeneration")!="LSFG3"||Value(group,"LSFG3Mode1")!="ADAPTIVE"||
+            !Int32.TryParse(Value(group,"LSFG3Target"),out target)||target<30||target>600)return;
+        string raw=Value(group,"Path");
+        if(raw.Count(c=>c==';')>=2048)return;
+        var files=raw.Split(';').Select(p=>p.Trim()).ToArray();
+        if(files.Any(f=>!ExactFile(f))||files.Distinct(StringComparer.OrdinalIgnoreCase).Count()!=files.Length)return;
+        // Bound both the number of XML nodes and the combined template size.
+        // Remove the long list once, before cloning the per-game template.
+        var template=new XElement(group);
+        template.SetElementValue("Path","");
+        if((long)template.Elements().Count()*files.Length>262144||
+            (long)template.ToString(SaveOptions.DisableFormatting).Length*files.Length>8388608)return;
         foreach(string file in files){
-            var entry=new XElement(group);
+            var entry=new XElement(template);
             entry.SetElementValue("Path",file);
             group.AddBeforeSelf(entry);
         }
         group.Remove();sharedBlocked=false;
+    }
+    internal bool StaleShared(Game g){
+        return !sharedBlocked&&!g.Deferred&&!g.Desktop&&g.Install!=null&&!g.Incomplete&&!g.Ambiguous&&
+            profiles.Elements("Profile").Skip(1).Any(p=>Shared(p)&&InRoot(Value(p,"Path"),g.Root)&&
+                g.ScannedBinary(Value(p,"Path"))==null);
     }
     internal bool IsShared(Game g){return !sharedBlocked&&Shared(Own(g));}
     XElement SharedTemplate(){

@@ -30,10 +30,12 @@ partial class Lossless {
     static bool Equal(string a,string b){return String.Equals(a,b,StringComparison.OrdinalIgnoreCase);}
     static bool Match(XElement p,Game g){
         foreach(string item in Value(p,"Path").Split(';')){
-            string s=item.Trim(' ','*','"');
+            string s=item.Trim().Trim('"').Replace('/','\\');
             if(s.Length==0)continue;
-            if(Equal(s,g.Name)||Equal(s,g.Exe)||Equal(s,Path.GetFileName(g.Exe))||
-               s.StartsWith(g.Root.TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase))return true;
+            if(Equal(s,g.Name)||Equal(s,g.Exe)||Equal(s,Path.GetFileName(g.Exe))||InRoot(s,g.Root))return true;
+            bool wildcard=s.IndexOfAny(new[]{'*','?'})>=0;
+            if(wildcard&&(Glob(s,g.Name)||FilterMatches(s,g.Exe)))return true;
+            if((wildcard||!s.Contains("\\"))&&g.Root!=null&&g.RendererOptions().Any(path=>FilterMatches(s,path)))return true;
         }
         return false;
     }
@@ -78,9 +80,18 @@ partial class Lossless {
     public string Shortcut {get{return (Value(doc.Root,"HotkeyModifierKeys").Replace(" "," + ")+" + "+Value(doc.Root,"Hotkey")).Trim(' ','+');}}
     static string Title(Game g){return "FrameDeck "+(g.Desktop?"Desktop":g.Launcher!=null?g.Platform:g.AppId)+" - "+g.Name;}
     XElement Own(Game g){
-        return profiles.Elements("Profile").Skip(1).FirstOrDefault(x=>
-            Value(x,"Title")==Title(g)&&Match(x,g)||!sharedBlocked&&Shared(x)&&g.Root!=null&&
-            Catalog.Under(Value(x,"Path"),g.Root)&&(g.ScannedBinary(Value(x,"Path"))!=null||Equal(g.Exe,Value(x,"Path"))));
+        if(g.Deferred||g.Root==null)return null;
+        string title=Title(g);
+        foreach(var p in profiles.Elements("Profile").Skip(1)){
+            string file=Value(p,"Path");
+            if(!InRoot(file,g.Root)||!ExactFile(file))continue;
+            if(Shared(p)){
+                if(!sharedBlocked&&!g.Desktop&&!g.Ambiguous&&(g.Install!=null||g.QueuedForScaling!=null)&&
+                    g.ScannedBinary(file)!=null)return p;
+            }else if(Value(p,"Title")==title&&p.Elements("Title").Count()==1&&p.Elements("Path").Count()==1)
+                return p;
+        }
+        return null;
     }
     internal string LauncherName(Game g){
         if(g.Launcher==null||g.Platform!="Epic"||g.Launcher.Id!=null||g.Exe==null)return g.Name;
@@ -178,7 +189,7 @@ partial class Lossless {
         if(g.Desktop&&(g.AppId!=null||external||Custom(g)||!Equal(g.Exe,exe)||old!=null&&!Equal(Value(old,"Path"),exe)))
             throw new IOException("This external profile needs review.");
         if(remove){
-            if(old==null)throw new IOException("No FrameDeck profile found.");
+            if(old==null||Custom(g)||!Equal(exe,Value(old,"Path")))throw new IOException("Cannot remove this rule. Check the game path or overlapping profiles.");
             old.Remove();return;
         }
         if(target<30||target>600)throw new IOException("Check your target refresh rate.");
@@ -202,11 +213,11 @@ partial class Lossless {
         if(profile.Element("Path")==null)profile.Element("Title").AddAfterSelf(new XElement("Path",exe));
         else profile.SetElementValue("Path",exe);
         profile.SetElementValue("AutoScale",true);
-        profile.SetElementValue("ScalingType","Off");
+        if(old==null&&(shared==null||g.Desktop))profile.SetElementValue("ScalingType","Off");
         profile.SetElementValue("FrameGeneration","LSFG3");
         profile.SetElementValue("LSFG3Mode1","ADAPTIVE");
         profile.SetElementValue("LSFG3Target",target);
-        if(shared==null||g.Desktop||old!=null&&!Shared(old))profile.SetElementValue("DrawFps",true);
+        if(old==null&&(shared==null||g.Desktop))profile.SetElementValue("DrawFps",true);
         if(!g.Desktop&&!sharedBlocked&&ExactFile(exe)&&
             (shared!=null&&SameSettings(shared,profile)||shared==null&&old==null&&g.AutoScaleScope))
             profile.SetElementValue("Title",SharedTitle);
