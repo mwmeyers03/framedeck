@@ -326,8 +326,9 @@ partial class Deck {
     void EnsureLossless(){
         if(checkingScale||readingProfiles||diskStopped||busy||finder!=null||!Enabled||steamWatch==null)return;
         CheckRequests();
-        string key;
-        var g=Compare.ExternalFocus(games,out key);
+        string key;Game hint;
+        var g=Compare.ExternalFocus(games,out key,out hint);
+        if(hint!=null)g=hint;
         if(g==null||g.RecompCrash||Hardware.Current.AvoidExternal(g))return;
         var link=g.Scaling;
         var session=Latest(g);
@@ -342,6 +343,20 @@ partial class Deck {
         session.Observe(now,HelperRunning(exe));
         if(!wasFailed&&session.Failed)Notify(g.Name+"   ·   "+session.Message);
         if(!session.Due(now)||!ScalingEnabled)return;
+        if(hint!=null){
+            // No game module access or file edits. Lossless Scaling alone
+            // resolves the window against the exact full path in its settings.
+            if(ScalingApp.Pending||Lossless.Running("LosslessScaling")||!AdaptiveCoverage.Active(Home,steamWatch)||
+                !InstallWatch.Allowed(Home,hint)||AutoInstall.Held(Home,hint)||hint.TuningPaused||
+                profileWrite!=File.GetLastWriteTimeUtc(Lossless.FileName))return;
+            string confirmKey;Game confirmHint;
+            Compare.ExternalFocus(games,out confirmKey,out confirmHint);
+            if(confirmHint!=hint||key!=confirmKey)return;
+            session.Sent(now);
+            try{ScalingApp.Open();}
+            catch(Exception){session.Failed=true;Notify("Could not open Lossless Scaling through Steam.");}
+            return;
+        }
         var inventory=games;var watch=steamWatch;
         string home=Home;
         session.Message="Checking the focused game and its profile…";

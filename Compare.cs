@@ -16,13 +16,31 @@ sealed class Compare {
             String.Equals(g.Scaling.File,path,StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
         return matches.Length==1?matches[0]:null;
     }
+    // A name is only a hint to open the standalone Steam app. It is never
+    // evidence of a renderer, gameplay, or permission to open a game process.
+    internal static Game AppHint(IEnumerable<Game> games,string name){
+        var matches=games.Where(g=>g.Scaling!=null&&g.Scaling.Matched&&
+            String.Equals(Path.GetFileName(g.Scaling.File),name,StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+        if(matches.Length!=1)return null;
+        var g0=matches[0];
+        return g0.AutoScaleScope&&g0.Scaling.ExternalOnly&&!g0.BrowseOnly&&!g0.Deferred&&!g0.RecompCrash?g0:null;
+    }
     public static Game ExternalFocus(IEnumerable<Game> games,out string key){
-        key=null;uint pid;var window=GetForegroundWindow();
+        Game hint;
+        return ExternalFocus(games,out key,out hint);
+    }
+    internal static Game ExternalFocus(IEnumerable<Game> games,out string key,out Game hint){
+        hint=null;key=null;uint pid;var window=GetForegroundWindow();
         GetWindowThreadProcessId(window,out pid);
         if(pid==0)return null;
         try{
             using(var p=Process.GetProcessById((int)pid)){
                 string name=p.ProcessName+".exe";
+                var candidate=AppHint(games,name);
+                if(candidate!=null){
+                    if(GetForegroundWindow()==window){hint=candidate;key="external|"+pid;}
+                    return null;
+                }
                 if(!games.Any(g=>g.Scaling!=null&&g.Scaling.Ready&&
                     String.Equals(Path.GetFileName(g.Scaling.File),name,StringComparison.OrdinalIgnoreCase)))return null;
                 var game=MatchScaling(games,p.MainModule.FileName);

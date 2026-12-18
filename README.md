@@ -12,6 +12,10 @@ Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
 
+## Version 34 · Reopen Lossless Scaling on game focus
+
+With **Auto LSFG for all games** and **Start Lossless Scaling with games** on, FrameDeck can reopen Lossless Scaling if it closed between sessions. For online games using external-only rules, one unique foreground executable name can prompt a request to Steam. Only Lossless Scaling decides whether the full path matches its saved rule. FrameDeck never uses that name to install a mod, change a game file or claim frame generation is active. Closing the helper during a recognized session keeps it closed for that session.
+
 ## Version 33 · Automatic LSFG for online and offline games
 
 1. Install [Lossless Scaling](https://store.steampowered.com/app/993090/Lossless_Scaling/) through Steam and save its settings once.
@@ -20,7 +24,7 @@ Run **build.cmd test** to compile and run the synthetic tests. They use temporar
 
 The new option defaults to off. It adds a full-path Auto Scale rule for each verified renderer that needs external generation. Adaptive targets the primary display’s refresh rate, including 240 FPS on a 240 Hz display. DLSS upscaling alone does not provide frame generation. On RTX 30, a game that ships DLSS-G files can still need an external fallback. On RTX 40 and 50, FrameDeck prioritizes native DLSS-G where detected.
 
-Online games can receive external profiles. For protected games, Lossless Scaling matches the game window itself. FrameDeck does not install a mod or use the protected process to trigger startup. Existing profiles, global Auto Scale, conflicting generators, unknown loaders, manual exclusions, incomplete installs and ambiguous launchers can prevent new rules. When settings change, FrameDeck saves a backup next to the settings file and verifies the new rules. Lossless Scaling may close and reopen while games are idle.
+Online games can receive external profiles. For protected games, Lossless Scaling matches the game window itself. FrameDeck avoids installing mods and keeps these games out of renderer learning. Existing profiles, global Auto Scale, conflicting generators, unknown loaders, manual exclusions, incomplete installs and ambiguous launchers can prevent new rules. When settings change, FrameDeck saves a backup next to the settings file and verifies the new rules. Lossless Scaling may close and reopen while games are idle.
 
 **Auto Scale** means the rule is saved. Check the Lossless Scaling overlay in borderless or windowed gameplay to verify actual generated FPS. Leave other frame generators off and follow publisher rules. Turning the option off stops this automatic setup and leaves saved profiles in place. Removing a profile in FrameDeck pauses automatic setup for that game.
 
@@ -159,7 +163,7 @@ Exit code 0 means the requested check or exit succeeded. Code 1 indicates a fail
 
 * **Settings → Start Lossless Scaling with games** works with Auto setup and Game watch on the selected drives. A foreground Steam or supported non-Steam game with a verified FrameDeck Adaptive profile can now start Lossless Scaling through Steam. Turn the setting off to open it yourself. This switch leaves existing Auto Scale rules in place.
 * **Check LSFG** in the tray, library filters or Ctrl+K lists profiles that need a closer look. Open a game to see its target, matched executable, last focus check and any startup problem. You can search for the EXE by name. Settings edits in Lossless Scaling refresh the scanned profiles in the background. Removing a profile through FrameDeck also pauses Auto setup for that game.
-* FrameDeck checks the current installation and the saved rule against the scanned game files. Ambiguous Steam launchers can qualify through sustained foreground 3D activity from the exact saved game EXE. Overlapping rules, unverified loaders, protected games, conflicting generators and stale paths prevent game-triggered startup. Existing rules remain under Lossless Scaling’s control, even if FrameDeck skips startup.
+* FrameDeck checks the current installation and the saved rule against the scanned game files. Ambiguous Steam launchers can qualify through sustained foreground 3D activity from the exact saved game EXE. Overlapping rules, unverified loaders, conflicting generators and stale paths prevent verified game-triggered startup. The separate external-only option in version 34 can request the standalone app for protected titles. Existing rules remain under Lossless Scaling’s control, even if FrameDeck skips startup.
 * Only the installed Steam app 993090 is requested, once per game process during this FrameDeck session. No executable from a profile is run. A manual exit is respected. If Steam takes over 30 seconds, the status shows an unconfirmed launch. Window or process matches cannot verify generated FPS. Use the Lossless Scaling overlay in windowed or borderless mode, with other frame generation switched off.
 
 ## Version 16 · Renderer detection and window recovery

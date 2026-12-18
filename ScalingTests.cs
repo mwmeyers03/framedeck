@@ -79,6 +79,16 @@ static class ScalingTests {
         Check(second.Scaling.ExternalOnly&&second.Scaling.Matched&&!second.ReviewScaling&&!second.Scaling.Ready&&
               !clean.CanStart(second)&&!second.Info.Eligible&&Compare.MatchScaling(new[]{second},next)==null,"external only, no protected process matching");
         Check(AdaptiveCoverage.Candidate(home,second,legacy,clean)==null&&Deck.Badge(second).Contains("Auto Scale"),"no duplicate, correct status");
+        Check(Compare.AppHint(new[]{second},"FUTURE.EXE")==second&&Compare.AppHint(new[]{second},"launcher.exe")==null&&
+            Compare.AppHint(new[]{second,second},"Future.exe")==null,"standalone app hint only for one exact basename");
+        second.AutoScaleScope=false;
+        Check(Compare.AppHint(new[]{second},"Future.exe")==null,"disabled coverage never hints");
+        second.AutoScaleScope=true;
+        var opened=new ScalingSession{Key="external|111"};
+        opened.Observe(DateTime.UtcNow,true);
+        opened.Observe(DateTime.UtcNow.AddMinutes(1),false);
+        Check(!opened.Due(DateTime.UtcNow.AddMinutes(2))&&new ScalingSession{Key="external|222"}.Due(DateTime.UtcNow),"restart only on new session");
+        Console.WriteLine("PASS external app fallback on focus, manual exit and ambiguous names");
         Console.WriteLine("PASS external Auto Scale for protected games, consent, overlap, held and native FG exclusions");
         Console.WriteLine("PASS explicit external-only 240 FPS profile, loader preservation and no automatic protected launch");
     }
