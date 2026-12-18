@@ -1,0 +1,128 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Threading;
+
+// Observational only. No UI objects, tuning actions or changes to game files.
+// Source frame estimates, software presentations and Reflex timings are distinct.
+sealed class Insights {
+    public DateTime End;
+    public double FromMs,ToMs;
+    public double Gpu,Sim,Util,P90,BatchFps,HitRate,Vram;
+    public int Samples,Batches,Factor;
+    public const int Target=240;
+    public double Budget {get{return 1000.0*Factor/Target;}}
+    public string Limit {
+        get{
+            if(Gpu>Budget&&Sim>Budget)return "Mixed load";
+            if(Gpu>Budget&&Util>=92)return "Likely GPU limit";
+            if(Sim>Budget&&Gpu<Budget&&Util<92)return "Simulation pressure";
+            if(Batches>=5&&HitRate>=90)return "Near target";
+            return "No clear limit";
+        }
+    }
+    public string Advice(string id){
+        if(Limit=="Likely GPU limit")return id=="3768760"?
+            "Keep Ultra shadows. Compare one step lower volumetric fog in the same scene before reducing DLSS quality.":
+            "Compare a lighter effects setting in the same scene. Check rendered FPS and the 1% low together.";
+        if(Limit=="Mixed load")return "Both timings exceed the budget. Test one change at a time in a repeatable scene.";
+        if(Limit=="Simulation pressure")return "Lowering render resolution alone may have little effect. Check crowd or simulation detail first.";
+        if(Limit=="Near target")return "Most presentation batches met the goal. Keep the current profile and check for isolated hitches.";
+        return "Check a sustained gameplay scene and any frame cap before lowering image quality.";
+    }
+    struct Point {public DateTime At;public int Factor;public double Gpu,Sim,Util,Vram,Rate;}
+    static double Number(string line,string key){
+        int i=line.IndexOf(key,StringComparison.Ordinal);
+        if(i<0)return -1;i+=key.Length;
+        int j=i;while(j<line.Length&&((line[j]>='0'&&line[j]<='9')||line[j]=='.'))j++;
+        double n;
+        return j>i&&j-i<=18&&(j==line.Length||line[j]==' '||line[j]=='x')&&
+            double.TryParse(line.Substring(i,j-i),NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out n)?n:-1;
+    }
+    static DateTime Stamp(string line){
+        DateTime t;
+        return line.Length>25&&line[0]=='['&&DateTime.TryParseExact(line.Substring(1,23),"yyyy-MM-dd HH:mm:ss.fff",
+            CultureInfo.InvariantCulture,DateTimeStyles.AssumeLocal|DateTimeStyles.AdjustToUniversal,out t)?t:DateTime.MinValue;
+    }
+    static double Percentile(IEnumerable<double> values,double q=.5){
+        var a=values.OrderBy(x=>x).ToArray();return a.Length==0?0:a[(int)Math.Ceiling(a.Length*q)-1];
+    }
+    // Never combine measurements across a focus change, stale gap or multiplier switch.
+    internal static Insights Parse(TextReader reader,DateTime start,DateTime end,DateTime origin){
+        return Parse(Lines(reader),start,end,origin);
+    }
+    static IEnumerable<string> Lines(TextReader r){
+        string line;while((line=r.ReadLine())!=null)yield return line;
+    }
+    static Insights Parse(IEnumerable<string> rows,DateTime start,DateTime end,DateTime origin){
+        var segment=new List<Point>();var batches=new List<Point>();var usable=new List<Point>();
+        foreach(string line in rows){
+            bool batch=line.Contains("[FLIP-METERING] window ");
+            if(!batch&&!line.Contains("[GPU-PERF] sample="))continue;
+            var at=Stamp(line);
+            if(at<start||at>end||at<end.AddMinutes(-3))continue;
+            if(batch){
+                double mean=Number(line," meanMs=");
+                if(mean>=.5&&mean<=500&&Number(line," presents=")==300)
+                    batches.Add(new Point{At=at,Rate=1000/mean,Factor=(int)Number(line," factor=")});
+                continue;
+            }
+            double m=Number(line," fg_actual_multiplier="),gpu=Number(line," latency_gpu_ms="),
+                sim=Number(line," latency_sim_ms="),util=Number(line," gpu_pct=");
+            if(!line.Contains(" latency_state=fresh ")||Number(line," foreground=")!=1||Number(line," fg_on=")!=1||
+                m<2||m>6||m!=Math.Truncate(m)||gpu<=0||gpu>500||sim<0||sim>500||util<0||util>100){
+                segment.Clear();continue;
+            }
+            if(segment.Count>0){
+                var last=segment.Last();double gap=(at-last.At).TotalSeconds;
+                if(gap<.5||gap>2.25||last.Factor!=m)segment.Clear();
+            }
+            double total=Number(line," vram_total_bytes="),used=Number(line," vram_used_bytes=");
+            segment.Add(new Point{At=at,Factor=(int)m,Gpu=gpu,Sim=sim,Util=util,Vram=total>0&&used>0&&used<=total?100*used/total:0});
+            if(segment.Count>=30){
+                // Leave a two-sample margin at both ends and retain the last good window when tabbed out.
+                DateTime through=segment[segment.Count-3].At;
+                if((through-segment[2].At).TotalSeconds<30)continue;
+                var recent=segment.Where(x=>x.At>through.AddSeconds(-30)&&x.At<=through).ToList();
+                if(recent.Count>=25)usable=recent;
+            }
+        }
+        if(usable.Count==0)return null;
+        var first=usable.First();var lastAt=usable.Last().At;var windowStart=lastAt.AddSeconds(-30);
+        var rates=batches.Where(x=>x.Factor==first.Factor&&x.At<=lastAt&&(x.At-windowStart).TotalSeconds>=300/x.Rate).Select(x=>x.Rate).ToArray();
+        return new Insights{End=lastAt,Samples=usable.Count,Factor=first.Factor,
+            FromMs=(windowStart-origin).TotalMilliseconds,ToMs=(lastAt-origin).TotalMilliseconds,
+            Gpu=Percentile(usable.Select(x=>x.Gpu)),Sim=Percentile(usable.Select(x=>x.Sim)),
+            P90=Percentile(usable.Select(x=>x.Gpu),.90),Util=Percentile(usable.Select(x=>x.Util)),
+            Vram=Percentile(usable.Select(x=>x.Vram)),BatchFps=Percentile(rates),Batches=rates.Length,
+            HitRate=rates.Length==0?0:100.0*rates.Count(x=>x>=Target)/rates.Length};
+    }
+    public static Insights Read(Game g,Live live,bool running,CancellationToken token){
+        DateTime start;
+        if(live.process.id<=0||!DateTime.TryParse(live.process.startedAt,CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal|DateTimeStyles.AdjustToUniversal,out start))return null;
+        string file=g.At(@"rtx-encore-logs\rtx-encore.log");
+        Game.CheckPath(Path.GetDirectoryName(file));
+        if(!File.Exists(file)||(File.GetAttributes(file)&(FileAttributes.ReparsePoint|FileAttributes.Offline))!=0)return null;
+        var end=running?DateTime.UtcNow:File.GetLastWriteTimeUtc(file);
+        if(end<start||end>DateTime.UtcNow.AddSeconds(2))return null;
+        using(var stream=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)){
+            bool matched=false;DateTime origin=DateTime.MinValue;
+            foreach(var line in SessionHistory.Block(stream,0,(int)Math.Min(stream.Length,384*1024),token)){
+                if(line.Contains("[GPU-PERF] enabled ")&&Number(line," pid=")==live.process.id&&Math.Abs((Stamp(line)-start).TotalSeconds)<120)matched=true;
+                if(line.Contains("[PERF] ")&&line.Contains("perf.csv: QPC frequency"))origin=Stamp(line);
+                if(matched&&origin>=start)break;
+            }
+            if(!matched||origin<start)return null;
+            long size=stream.Length;
+            foreach(int cap in new[]{256*1024,1024*1024}){
+                int bytes=(int)Math.Min(size,cap);
+                var snapshot=Parse(SessionHistory.Block(stream,size-bytes,bytes,token),start,end,origin);
+                if(snapshot!=null||bytes==size)return snapshot;
+            }
+            return null;
+        }
+    }
+}

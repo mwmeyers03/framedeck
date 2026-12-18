@@ -16,24 +16,42 @@ using Ui=System.Windows.Controls;
 using Media=System.Windows.Media;
 
 partial class Game {
+    internal bool ListedManaged;
     public string CardName {get{return Name;}}
     public string Initial {get{return String.IsNullOrWhiteSpace(Name)?"?":Name.Substring(0,1).ToUpperInvariant();}}
     public string CardStatus {get{return (Deferred?"Cached  ·  ":"")+(External!=""?External.Replace(" Adaptive",""):Deferred?"Library":Deck.Badge(this))+"  ·  "+Path.GetPathRoot(Library??Root??"").TrimEnd('\\').ToUpperInvariant();}}
-    public string Dot {get{return Deferred?"#777F94":HasEncore||External!=""||CanChange?"#63E6BB":Ready?"#BAACFF":Blocked?"#FFBD82":"#828A9D";}}
+    public string Dot {get{return Deferred?"#777F94":HasEncore&&(Blocked||Incomplete)?"#FFBD82":HasEncore||External!=""||CanChange?"#63E6BB":Ready?"#BAACFF":Blocked?"#FFBD82":"#828A9D";}}
     public ImageSource Artwork {get{return Cover.Read(AppId,false);}}
 }
 
 // Artwork never leaves the machine. Use only Steam's own local cache, never a game directory.
 static class Cover {
-    static readonly Dictionary<string,ImageSource> cache=new Dictionary<string,ImageSource>();
+    // Separate budgets prevent a large library or repeated searches from
+    // retaining hundreds of decoded 1440px banners. Cache misses are bounded too.
+    sealed class ArtCache {
+        readonly int capacity;
+        readonly Dictionary<string,ImageSource> items=new Dictionary<string,ImageSource>();
+        readonly LinkedList<string> order=new LinkedList<string>();
+        public ArtCache(int size){capacity=size;}
+        public ImageSource Get(string id,bool hero){
+            ImageSource result;
+            if(items.TryGetValue(id,out result))order.Remove(id);
+            else{
+                if(items.Count>=capacity){items.Remove(order.Last.Value);order.RemoveLast();}
+                result=Decode(id,hero);items[id]=result;
+            }
+            order.AddFirst(id);
+            return result;
+        }
+    }
+    static readonly ArtCache covers=new ArtCache(112),banners=new ArtCache(5);
     static string folder;
     internal static bool Stopped;
     public static ImageSource Read(string id,bool hero){
         if(Stopped||id==null||!Regex.IsMatch(id,@"^\d{1,10}$"))return null;
-        string key=id+(hero?"h":"t");ImageSource result;
-        if(cache.TryGetValue(key,out result))return result;
-        if(cache.Count>260)cache.Clear();
-        cache[key]=null;
+        return (hero?banners:covers).Get(id,hero);
+    }
+    static ImageSource Decode(string id,bool hero){
         try{
             if(folder==null){
                 string root=Deck.DefaultRoot();
@@ -53,7 +71,7 @@ static class Cover {
                         var bitmap=new BitmapImage();
                         bitmap.BeginInit();bitmap.CacheOption=BitmapCacheOption.OnLoad;
                         bitmap.DecodePixelWidth=hero?1440:108;bitmap.StreamSource=input;bitmap.EndInit();bitmap.Freeze();
-                        return cache[key]=bitmap;
+                        return bitmap;
                     }
                 }
         }catch(Exception ex){if(Game.DiskFault(ex))Stopped=true;}
@@ -120,7 +138,9 @@ partial class Deck {
         return b;
     }
     static void ShowPart(UIElement node,bool yes){node.Visibility=yes?Visibility.Visible:Visibility.Collapsed;}
+    string pendingNotice;
     void Notify(string text){
+        if(view==null){pendingNotice=text;return;}
         Get<TextBlock>("notice").Text=text??"";
         ShowPart(Get<Border>("alert"),!String.IsNullOrWhiteSpace(text));
     }
@@ -159,46 +179,112 @@ partial class Deck {
         scanning.Add(Put(side,Btn("","\uE710",()=>Browse(null,null),false,true,"Add a game library")));
         scanning.Add(Put(Get<StackPanel>("libraryBottom"),Btn("Manage libraries","\uEDA2",ChooseDrives,false,true)));
         Get<Button>("dismiss").Click+=delegate{Notify("");};
-        list.SelectionChanged+=delegate{if(filling)return;section=0;RefreshDetails();};
-        search.TextChanged+=delegate{ShowPart(Get<TextBlock>("placeholder"),search.Text.Length==0);ShowPart(Get<TextBlock>("keyHint"),search.Text.Length==0);if(!filling)Filter();};
+        typing=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromMilliseconds(135)};
+        typing.Tick+=delegate{typing.Stop();Filter();};
+        list.SelectionChanged+=delegate{if(filling||busy)return;section=0;RefreshDetails();};
+        search.TextChanged+=delegate{ShowPart(Get<TextBlock>("placeholder"),search.Text.Length==0);ShowPart(Get<TextBlock>("keyHint"),search.Text.Length==0);ScheduleFilter();};
         view.PreviewKeyDown+=delegate(object sender,KeyEventArgs e){
             if(Keyboard.Modifiers==System.Windows.Input.ModifierKeys.Control&&e.Key==Key.K){QuickFind();e.Handled=true;return;}
             if(finder!=null)return;
-            if(Keyboard.Modifiers==System.Windows.Input.ModifierKeys.Control&&e.Key==Key.F){Navigate(0);search.Focus();search.SelectAll();}
+            if(Keyboard.Modifiers==System.Windows.Input.ModifierKeys.Control&&e.Key>=Key.D1&&e.Key<=Key.D4&&page==0&&!busy&&VerifiedEncore(Selected)){
+                Section(new[]{0,1,3,2}[(int)e.Key-(int)Key.D1]);
+            }else if(Keyboard.Modifiers==System.Windows.Input.ModifierKeys.Control&&e.Key==Key.F){Navigate(0);search.Focus();search.SelectAll();}
             else if(e.Key==Key.Escape){if(page!=0)Navigate(0);else if(search.Text!=""||filter!=0)ClearSearch();else Section(0);}
             else if(e.Key==Key.F5)Scan();
-            else if((e.Key==Key.Down||e.Key==Key.Enter)&&search.IsFocused&&list.Items.Count>0){
+            else if((e.Key==Key.Down||e.Key==Key.Enter)&&search.IsFocused){
+                FlushSearch();if(list.Items.Count==0){e.Handled=true;return;}
                 list.SelectedIndex=0;list.Focus();list.ScrollIntoView(Selected);
                 var item=list.ItemContainerGenerator.ContainerFromIndex(0) as ListBoxItem;if(item!=null)item.Focus();
             }else return;
             e.Handled=true;
         };
         Navigate(0);FilterBar();
+        if(pendingNotice!=null){Notify(pendingNotice);pendingNotice=null;}
     }
     void Navigate(int index){
-        CloseFind();page=index;
+        FlushSearch();CloseFind();
+        if(index!=0&&page==0&&section==3)CancelHistory();
+        page=index;
         ShowPart(Get<Grid>("library"),page==0);ShowPart(Get<ScrollViewer>("globalPage"),page!=0);
         for(int i=0;i<navigation.Count;i++){
             navigation[i].Background=i==index?InkBrush("#302A46"):ClearBrush;
             navigation[i].Foreground=i==index?Purple:Muted;
         }
         Get<ScrollViewer>("globalPage").ScrollToTop();
-        if(index==1)LauncherPage();else if(index==2)SettingsPage();else if(Selected!=null)RefreshDetails(false);
+        if(index==1)LauncherPage();else if(index==2)SettingsPage();else if(Selected!=null&&profile!=Selected)RefreshDetails();else if(!busy&&Visible){if(section==3&&Selected!=null&&historyRead==null)Section(3);else UpdateDashboard();}
     }
-    void BusyState(){foreach(var b in scanning)b.IsEnabled=!busy;if(page==2)SettingsPage();}
+    void BusyState(){
+        if(view==null)return;
+        foreach(var b in scanning)b.IsEnabled=!busy;
+        list.IsEnabled=search.IsEnabled=Get<StackPanel>("filters").IsEnabled=!busy;
+        if(page==2)SettingsPage();else if(page==1)LauncherPage();
+    }
     static string Fold(string phrase){
         return Regex.Replace((phrase??"").ToLowerInvariant(),@"[^\p{L}\p{N}]","");
     }
+    sealed class Terms {
+        public readonly string[] Raw,Plain;
+        public Terms(string text){
+            Raw=(text??"").Split(new[]{' '},StringSplitOptions.RemoveEmptyEntries);
+            Plain=Array.ConvertAll(Raw,Fold);
+        }
+    }
+    // Index acronyms and punctuation-free variants once per library snapshot.
+    // A query only folds the typed terms. Matching never opens game files.
+    sealed class SearchKey {
+        public readonly string Text;
+        readonly string flat,initials,shortName,aliases;
+        readonly string[] pairs;
+        public SearchKey(string text){
+            Text=text??"";
+            aliases=Text.StartsWith("Session report   ·")?"spike spikes stutter hitches hitch freezes drops history session timeline slowest worst":
+                Text.StartsWith("Performance   ·")?"fps frame time gpu cpu latency pacing timing monitor graph live":
+                Text.StartsWith("Auto tune   ·")?"dlss tune tests trials benchmark quality model settings optimization":"";
+            var words=Regex.Matches(Text.ToLowerInvariant(),@"[\p{L}\p{N}]+").Cast<Match>().Select(m=>m.Value).ToArray();
+            flat=String.Concat(words);
+            initials=new string(words.Select(x=>x[0]).ToArray());
+            shortName=String.Concat(words.Select(x=>Regex.IsMatch(x,"^[ivx]+$")?x:x.Substring(0,1)));
+            pairs=new string[Math.Max(0,words.Length-1)];
+            for(int i=0;i<pairs.Length;i++)pairs[i]=words[i][0]+words[i+1];
+        }
+        public bool Matches(Terms terms){
+            for(int i=0;i<terms.Raw.Length;i++){
+                if(Text.IndexOf(terms.Raw[i],StringComparison.OrdinalIgnoreCase)>=0||terms.Raw[i].Length>=3&&aliases.IndexOf(terms.Raw[i],StringComparison.OrdinalIgnoreCase)>=0)continue;
+                string part=terms.Plain[i];
+                if(part.Length<2||!(flat.Contains(part)||initials.Contains(part)||shortName.Contains(part)||Array.IndexOf(pairs,part)>=0))return false;
+            }
+            return true;
+        }
+    }
     internal static bool SearchMatches(string subject,string query){
-        if(String.IsNullOrWhiteSpace(query))return true;
-        var words=Regex.Matches(subject,@"[\p{L}\p{N}]+").Cast<Match>().Select(m=>m.Value.ToLowerInvariant()).ToArray();
-        string flat=String.Concat(words);
-        string initials=String.Concat(words.Select(x=>x[0]));
-        string shortName=String.Concat(words.Select(x=>Regex.IsMatch(x,"^[ivx]+$")?x:x.Substring(0,1)));
-        var parts=query.Split(new[]{' '},StringSplitOptions.RemoveEmptyEntries);
-        return parts.All(p=>subject.IndexOf(p,StringComparison.OrdinalIgnoreCase)>=0||
-                Fold(p).Length>=2&&(flat.Contains(Fold(p))||initials.Contains(Fold(p))||shortName.Contains(Fold(p))||
-                words.Select((word,i)=>i>0?words[i-1][0]+word:"").Contains(Fold(p))));
+        return String.IsNullOrWhiteSpace(query)||new SearchKey(subject).Matches(new Terms(query));
+    }
+    sealed class Listing {
+        public readonly Game Game;
+        public readonly SearchKey Library,Quick;
+        public Listing(Game g){
+            Game=g;
+            string badge=Badge(g);
+            Library=new SearchKey(g.Name+" "+Drive(g)+" "+g.Info.Mode+" "+badge+" "+g.Features+" "+g.AppId);
+            Quick=new SearchKey(g.Name+"   ·   "+badge);
+        }
+    }
+    List<Game> indexed;
+    List<Listing> listings;
+    int shownFilter=-1;
+    System.Windows.Threading.DispatcherTimer typing;
+    void Reindex(){
+        listings=games.OrderBy(x=>x.HasEncore?0:x.CanChange?1:x.External!=""?2:x.Ready?3:4)
+            .ThenBy(x=>x.Name,StringComparer.CurrentCultureIgnoreCase).Select(g=>new Listing(g)).ToList();
+        indexed=games;
+    }
+    void ScheduleFilter(){
+        if(filling||busy)return;
+        typing.Stop();
+        if(search.IsKeyboardFocused)typing.Start();else Filter();
+    }
+    void FlushSearch(){
+        if(typing.IsEnabled)Filter();
     }
     Border finder;
     void CloseFind(){
@@ -208,6 +294,8 @@ partial class Deck {
         if(page==0)list.Focus();else navigation[page].Focus();
     }
     void QuickFind(){
+        if(busy)return;
+        FlushSearch();
         if(finder!=null){CloseFind();return;}
         var panel=Stack();var box=Box(panel,18);box.Width=548;
         box.VerticalAlignment=VerticalAlignment.Top;box.HorizontalAlignment=HorizontalAlignment.Center;
@@ -226,7 +314,7 @@ partial class Deck {
         var field=Put(row,new Grid());
         var placeholder=Put(field,Txt("Find a game or action…",17,Subtle));placeholder.IsHitTestVisible=false;Put(field,input);
         Divider(panel,11);
-        Put(panel,Txt("Jump to a game, performance report or setting",13,Muted));Gap(panel,10);
+        Put(panel,Txt("Try “spikes 007”, “FPS” or “DLSS” with a game title",13,Muted));Gap(panel,10);
         var choices=Put(panel,new ListBox{Background=ClearBrush,BorderThickness=new Thickness(0),Height=267});
         ScrollViewer.SetHorizontalScrollBarVisibility(choices,ScrollBarVisibility.Disabled);
         Put(panel,Txt("↑ ↓   Navigate          Enter   Open          Esc   Close",12,Subtle));
@@ -235,24 +323,32 @@ partial class Deck {
             if(picked==null||picked.Tag==null)return;
             var run=(Action)picked.Tag;CloseFind();run();
         };
+        var items=new List<Tuple<SearchKey,Action>>();
+        Game current=Selected;
+        if(VerifiedEncore(current)){
+            items.Add(Tuple.Create(new SearchKey("Performance   ·   "+current.Name),(Action)(()=>ShowGame(current,1))));
+            items.Add(Tuple.Create(new SearchKey("Session report   ·   "+current.Name),(Action)(()=>ShowGame(current,3))));
+            if(current.Info.Eligible)items.Add(Tuple.Create(new SearchKey("Auto tune   ·   "+current.Name),(Action)(()=>ShowGame(current,2))));
+        }
+        items.Add(Tuple.Create(new SearchKey("Launchers   ·   GTA, Lichii & Eden"),(Action)(()=>Navigate(1))));
+        items.Add(Tuple.Create(new SearchKey("Settings   ·   Automation & DLSS"),(Action)(()=>Navigate(2))));
+        items.Add(Tuple.Create(new SearchKey("Library   ·   All games"),(Action)(()=>{Navigate(0);ClearSearch();})));
+        if(indexed!=games)Reindex();
+        foreach(var item in listings)items.Add(Tuple.Create(item.Quick,(Action)(()=>ShowGame(item.Game,0))));
+        int initial=items.Count;
+        foreach(var g in games.Where(x=>x!=current&&VerifiedEncore(x))){
+            items.Add(Tuple.Create(new SearchKey("Performance   ·   "+g.Name),(Action)(()=>ShowGame(g,1))));
+            items.Add(Tuple.Create(new SearchKey("Session report   ·   "+g.Name),(Action)(()=>ShowGame(g,3))));
+            if(g.Info.Eligible)items.Add(Tuple.Create(new SearchKey("Auto tune   ·   "+g.Name),(Action)(()=>ShowGame(g,2))));
+        }
         Action refresh=delegate{
-            ShowPart(placeholder,input.Text.Length==0);choices.Items.Clear();
-            var items=new List<Tuple<string,Action>>();
-            Game current=Selected;
-            if(current!=null&&current.HasEncore&&!current.Incomplete&&!current.Blocked&&!current.Deferred){
-                items.Add(Entry("Performance   ·   "+current.Name,()=>ShowGame(current,1)));
-                if(current.Info.Eligible)items.Add(Entry("Auto tune   ·   "+current.Name,()=>ShowGame(current,2)));
-            }
-            items.Add(Entry("Launchers   ·   GTA, Lichii & Eden",()=>Navigate(1)));
-            items.Add(Entry("Settings   ·   Automation & DLSS",()=>Navigate(2)));
-            items.Add(Entry("Library   ·   All games",()=>{Navigate(0);ClearSearch();}));
-            foreach(var g in games)items.Add(Entry(g.Name+"   ·   "+Badge(g),()=>ShowGame(g,0)));
-            if(!String.IsNullOrWhiteSpace(input.Text))foreach(var g in games.Where(x=>x!=current&&x.HasEncore&&!x.Incomplete&&!x.Deferred&&!x.Blocked)){
-                items.Add(Entry("Performance   ·   "+g.Name,()=>ShowGame(g,1)));
-                if(g.Info.Eligible)items.Add(Entry("Auto tune   ·   "+g.Name,()=>ShowGame(g,2)));
-            }
-            foreach(var entry in items.Where(t=>SearchMatches(t.Item1,input.Text)).OrderByDescending(t=>input.Text!=""&&t.Item1.StartsWith(input.Text,StringComparison.OrdinalIgnoreCase)).Take(45)){
-                var item=new ListBoxItem{Content=Txt(entry.Item1,14,White,true),Tag=entry.Item2};
+            string query=input.Text;
+            ShowPart(placeholder,query.Length==0);choices.Items.Clear();
+            var terms=new Terms(query);
+            var results=String.IsNullOrWhiteSpace(query)?items.Take(initial):
+                items.Where(t=>t.Item1.Matches(terms)).OrderByDescending(t=>t.Item1.Text.StartsWith(query,StringComparison.OrdinalIgnoreCase));
+            foreach(var entry in results.Take(45)){
+                var item=new ListBoxItem{Content=Txt(entry.Item1.Text,14,White,true),Tag=entry.Item2};
                 item.PreviewMouseLeftButtonUp+=delegate{choices.SelectedItem=item;select();};
                 choices.Items.Add(item);
             }
@@ -272,16 +368,18 @@ partial class Deck {
         };
         refresh();input.Focus();
     }
-    void ClearSearch(){filter=0;filling=true;search.Clear();filling=false;Filter();}
+    void ClearSearch(){if(busy)return;filter=0;filling=true;search.Clear();filling=false;Filter();}
     void ShowGame(Game game,int tab){
-        Navigate(0);
+        if(busy||game==null||!games.Contains(game))return;
+        if(page!=0)Navigate(0);
         if(!list.Items.Contains(game))ClearSearch();
         if(!list.Items.Contains(game))return;
-        list.SelectedItem=game;list.ScrollIntoView(game);Section(tab);
+        list.SelectedItem=game;list.ScrollIntoView(game);if(section!=tab)Section(tab);
     }
     Game RunningGame(){
+        if(busy||diskStopped)return null;
         foreach(var g in games.Where(x=>x.HasEncore&&!x.Deferred&&!x.Incomplete&&!x.Blocked)){
-            try{var s=Live.Read(g);if(s!=null&&s.Running(g))return g;}catch(Exception e){if(Game.DiskFault(e)){Notify("Disk error. Live reading stopped.");break;}}
+            try{var s=Live.Read(g);if(s!=null&&s.Running(g))return g;}catch(Exception e){if(Game.DiskFault(e)){HaltMonitoring();break;}}
         }
         return null;
     }
@@ -291,22 +389,25 @@ partial class Deck {
         if(current!=null&&current!=Selected)ShowGame(current,0);else UpdateDashboard();
     }
     readonly string[] filterNames={"All games","Mod installed","Ready to install","DLSS detected","Blocked","Cached only","LSFG profiles","Encore installed","Configured"};
+    System.Windows.Controls.Primitives.Popup openMenu;
     void ActionsMenu(Button anchor,IEnumerable<Tuple<string,Action>> choices){
         var panel=Stack();panel.Resources=view.Resources;panel.SetValue(TextBlock.FontFamilyProperty,new Media.FontFamily("Segoe UI"));
         foreach(var choice in choices){
             if(choice==null)continue;
             var current=Selected;
-            var b=Btn(choice.Item1,null,()=>{if(Selected==current)choice.Item2();},false,true);b.Foreground=White;b.MinWidth=168;
+            var b=Btn(choice.Item1,null,()=>{if(!busy&&Selected==current)choice.Item2();},false,true);b.Foreground=White;b.MinWidth=168;
             ((StackPanel)b.Content).HorizontalAlignment=HorizontalAlignment.Left;
             Put(panel,b);
         }
         var popup=new System.Windows.Controls.Primitives.Popup{PlacementTarget=anchor,Placement=System.Windows.Controls.Primitives.PlacementMode.Bottom,AllowsTransparency=true,StaysOpen=false,Child=Box(panel,6,Surface,10),VerticalOffset=5};
         panel.AddHandler(Button.ClickEvent,new RoutedEventHandler(delegate{popup.IsOpen=false;}),true);
         panel.PreviewKeyDown+=delegate(object o,KeyEventArgs e){if(e.Key==Key.Escape){popup.IsOpen=false;anchor.Focus();e.Handled=true;}};
+        openMenu=popup;popup.Closed+=delegate{if(openMenu==popup)openMenu=null;};
         popup.IsOpen=true;panel.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
     }
     static Tuple<string,Action> Entry(string text,Action action){return Tuple.Create(text,action);}
     void FilterBar(){
+        shownFilter=filter;
         var p=Get<StackPanel>("filters");p.Children.Clear();
         foreach(int n in new[]{0,8,-1}){
             Button b=null;bool active=n<0?filter!=0&&filter!=8:filter==n;
@@ -319,25 +420,58 @@ partial class Deck {
             Put(p,b);
         }
     }
+    // Keep the selection tied to one installation. Two editions may have
+    // identical display names, especially when one of the drives is excluded.
+    static bool SameGame(Game candidate,Game previous){
+        return previous!=null&&candidate.AppId==previous.AppId&&candidate.Name==previous.Name&&
+            String.Equals(candidate.Library,previous.Library,StringComparison.OrdinalIgnoreCase)&&
+            String.Equals(candidate.Root,previous.Root,StringComparison.OrdinalIgnoreCase);
+    }
+    Game preferred;
     void Filter(){
-        if(filling)return;
-        filling=true;
+        if(filling||busy||list==null)return;
+        typing.Stop();filling=true;
+        Game prev=Selected;
+        bool rebuilt=indexed!=games;
+        bool changeFilter=filter!=shownFilter;
         try{
-            var prev=Selected;
-            list.Items.Clear();int f=filter;
-            foreach(var g in games.OrderBy(x=>x.HasEncore?0:x.CanChange?1:x.External!=""?2:x.Ready?3:4).ThenBy(x=>x.Name,StringComparer.CurrentCultureIgnoreCase)){
-                bool installed=Package.Managed(g)||g.HasEncore;
+            if(rebuilt)Reindex();
+            var terms=new Terms(search.Text);
+            var results=new List<Game>();int f=filter;
+            foreach(var item in listings){
+                var g=item.Game;
+                bool installed=g.ListedManaged||g.HasEncore;
                 if(f==1&&!installed||f==2&&(!g.Ready||g.External!="")||f==3&&!g.FoundSR&&!g.FoundFG||f==4&&(!g.FoundFG||g.Ready||installed)||f==5&&!g.Deferred||f==6&&g.External==""||f==7&&!g.HasEncore||f==8&&!installed&&g.External=="")continue;
-                var haystack=g.Name+" "+Drive(g)+" "+g.Info.Mode+" "+Badge(g)+" "+g.Features+" "+g.AppId;
-                if(SearchMatches(haystack,search.Text))list.Items.Add(g);
+                if(item.Library.Matches(terms))results.Add(g);
             }
-            var match=list.Items.Cast<Game>().FirstOrDefault(x=>prev!=null&&x.Name==prev.Name&&x.AppId==prev.AppId&&x.Library==prev.Library);
-            if(match==null&&prev==null&&!busy&&search.Text==""&&filter==0)match=RunningGame();
-            if(list.Items.Count>0){list.SelectedItem=match??list.Items[0];list.ScrollIntoView(list.SelectedItem);}
+            var match=results.FirstOrDefault(x=>x==prev||SameGame(x,preferred));
+            preferred=null;
+            if(match==null&&rebuilt&&prev==null&&search.Text==""&&filter==0)match=RunningGame();
+            if(rebuilt||!results.SequenceEqual(list.Items.Cast<Game>())){
+                list.ItemsSource=results;
+                if(results.Count>0){
+                    list.SelectedItem=match??results[0];
+                    list.ScrollIntoView(list.SelectedItem);
+                }
+            }
             if(prev!=Selected)section=0;
-            count.Text=list.Items.Count==games.Count?games.Count.ToString():list.Items.Count+" / "+games.Count;
+            count.Text=results.Count==games.Count?games.Count.ToString():results.Count+" / "+games.Count;
             count.ToolTip=filterNames[filter]+" · "+String.Join("  ",drives);
         }finally{filling=false;}
-        FilterBar();RefreshDetails();
+        if(changeFilter)FilterBar();
+        if(rebuilt||prev!=Selected||Selected==null)RefreshDetails();
+    }
+    void RetireLibrary(){
+        if(typing!=null)typing.Stop();
+        lastGame=null;profile=null;updatePage=null;section=0;
+        games=new List<Game>();indexed=null;listings=null;
+        if(view==null)return;
+        CloseFind();
+        if(openMenu!=null)openMenu.IsOpen=false;
+        filling=true;
+        try{list.ItemsSource=null;count.Text="…";count.ToolTip=null;}
+        finally{filling=false;}
+        heroSlot=below=null;
+        DrawProfile(true);
     }
 }

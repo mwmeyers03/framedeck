@@ -49,19 +49,20 @@ sealed class Compare {
             }
             while(frames.Count>1&&duration-frames.Peek().Item1>=durationMs)duration-=frames.Dequeue().Item1;
         }
-        if(guard)return frames.Count>=32&&duration>=durationMs-50?new TrialResult{Render=1000*frames.Count/duration}:null;
+        if(guard)return frames.Count>=32&&duration>=durationMs-50?new TrialResult{Render=1000*frames.Count/duration,
+            MinFactor=frames.Min(x=>x.Item2),MaxFactor=frames.Max(x=>x.Item2)}:null;
         if(frames.Count<300||duration<29950)return null;
-        var result=TrialResult.Measure(frames.Select(x=>x.Item1).ToList(),1,target,"Encore",size);
+        var result=TrialResult.Measure(frames.Select(x=>x.Item1).ToList(),1,target,"Encore",size,frames.Select(x=>x.Item2).ToList());
         result.Output=1000*frames.Sum(x=>x.Item2)/duration;
+        result.MinFactor=frames.Min(x=>x.Item2);
         result.MaxFactor=frames.Max(x=>x.Item2);
         return result;
     }
     public static string History(Game game){
         string dir=game.At("rtx-encore-logs");
         if(!Directory.Exists(dir))return "Play a scene to measure real FPS and frame pacing.";
-        Game.CheckPath(dir);
-        var f=new DirectoryInfo(dir).GetFiles("*perf*.csv").OrderByDescending(x=>x.LastWriteTimeUtc).FirstOrDefault();
-        if(f==null||(f.Attributes&FileAttributes.ReparsePoint)!=0)return "No prior frame timing.";
+        var f=TimingFile(game);
+        if(f==null)return "No prior frame timing.";
         var rates=new List<double>();
         using(var stream=new FileStream(f.FullName,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)){
             if(stream.Length>8*1024*1024)stream.Seek(-8*1024*1024,SeekOrigin.End);
@@ -79,21 +80,104 @@ sealed class Compare {
         return "Earlier gameplay   /   "+n+" × 30 s   /   "+median.ToString("F1")+" median real FPS\n"+recommendation+
             "\nTiming alone cannot identify the active model or measure the cost of NR.";
     }
-    internal static long Cursor(Game g){
-        string folder=g.At("rtx-encore-logs");
-        Game.CheckPath(folder);
-        var f=new DirectoryInfo(folder).GetFiles("*perf*.csv").OrderByDescending(x=>x.LastWriteTimeUtc).FirstOrDefault();
-        return f==null?0:f.Length;
+    static FileInfo TimingFile(Game g){
+        var file=new FileInfo(g.At(@"rtx-encore-logs\rtx-encore_perf.csv"));
+        if(!file.Exists||(file.Attributes&(FileAttributes.ReparsePoint|FileAttributes.Offline))!=0)return null;
+        Game.CheckPath(file.DirectoryName);
+        return file;
     }
-    internal static TrialResult Read(Game g,int target,string size,long offset,bool guard=false){
-        string folder=g.At("rtx-encore-logs");
-        Game.CheckPath(folder);
-        var f=new DirectoryInfo(folder).GetFiles("*perf*.csv").OrderByDescending(x=>x.LastWriteTimeUtc).FirstOrDefault();
-        if(f==null||(f.Attributes&FileAttributes.ReparsePoint)!=0||DateTime.UtcNow-f.LastWriteTimeUtc>TimeSpan.FromSeconds(6))return null;
+    internal static long Cursor(Game g){
+        var file=TimingFile(g);return file==null?0:file.Length;
+    }
+    // File replacement and truncation can both leave a longer CSV at the same path.
+    // Check the Windows file ID and a short byte anchor preceding the sample.
+    [StructLayout(LayoutKind.Sequential,Pack=4)]
+    internal struct FileId {
+        public uint attributes;
+        public long created,accessed,written;
+        public uint volume,sizeHigh,sizeLow,links,indexHigh,indexLow;
+        internal bool Same(FileId b){
+            return volume==b.volume&&indexHigh==b.indexHigh&&indexLow==b.indexLow&&created==b.created;
+        }
+    }
+    [DllImport("kernel32.dll",SetLastError=true)]
+    static extern bool GetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle file,out FileId info);
+    internal sealed class TimingCursor {
+        internal long offset;
+        internal byte[] anchor;
+        internal FileId id;
+        internal DateTime began;
+    }
+    static byte[] Anchor(FileStream stream,long offset){
+        byte[] data=new byte[(int)Math.Min(256L,offset)];
+        stream.Position=offset-data.Length;
+        return stream.Read(data,0,data.Length)==data.Length?data:null;
+    }
+    internal static TimingCursor BeginTiming(Game g,Live current=null){
+        var f=TimingFile(g);if(f==null)return null;
+        if(current!=null){
+            DateTime start;
+            if(current.process==null||!DateTime.TryParse(current.process.startedAt,CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal|DateTimeStyles.AdjustToUniversal,out start)||f.LastWriteTimeUtc<start)return null;
+        }
         using(var stream=new FileStream(f.FullName,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)){
-            if(offset>=stream.Length)return null;
-            stream.Seek(Math.Max(offset,stream.Length-(guard?192*1024:4*1024*1024)),SeekOrigin.Begin);
-            using(var reader=new StreamReader(stream)){if(stream.Position!=0)reader.ReadLine();return Sample(reader,target,size,null,guard);}
+            var c=new TimingCursor{offset=stream.Length,began=DateTime.UtcNow};
+            if(c.offset==0||!GetFileInformationByHandle(stream.SafeFileHandle,out c.id))return null;
+            c.anchor=Anchor(stream,c.offset);
+            return c.anchor==null?null:c;
+        }
+    }
+    internal static bool GameplayLine(string line,DateTime fromUtc,bool guard){
+        if(line.Length<25||line.IndexOf("[GPU-PERF] sample=",StringComparison.Ordinal)<0)return true;
+        DateTime at;
+        if(!DateTime.TryParseExact(line.Substring(1,23),"yyyy-MM-dd HH:mm:ss.fff",CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeLocal|DateTimeStyles.AdjustToUniversal,out at)||at<fromUtc)return true;
+        string fields=line+" ";
+        return !fields.Contains(" foreground=0 ")&&(guard||!(
+            fields.Contains(" fg_on=0 ")||fields.Contains(" fg_actual_multiplier=1 ")||fields.Contains(" fg_actual_multiplier=0 ")));
+    }
+    // Optional one-second telemetry catches brief focus loss between UI ticks.
+    // Do not demand a GPU log from builds that only write the CSV.
+    static bool Gameplay(Game g,DateTime fromUtc,bool guard){
+        var log=new FileInfo(g.At(@"rtx-encore-logs\rtx-encore.log"));
+        if(!log.Exists||(log.Attributes&(FileAttributes.ReparsePoint|FileAttributes.Offline))!=0)return true;
+        using(var stream=new FileStream(log.FullName,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)){
+            stream.Position=Math.Max(0,stream.Length-(guard?65536:262144));
+            using(var reader=new StreamReader(stream)){
+                if(stream.Position>0)reader.ReadLine();
+                string line;while((line=reader.ReadLine())!=null)if(!GameplayLine(line,fromUtc,guard))return false;
+            }
+        }
+        return true;
+    }
+    internal static TrialResult Read(Game g,int target,string size,TimingCursor cursor,bool guard=false){
+        return cursor==null?null:ReadWindow(g,target,size,cursor.offset,cursor,guard);
+    }
+    // Legacy read-only probes use an unbound byte offset. Scored trials always use BeginTiming.
+    internal static TrialResult Read(Game g,int target,string size,long offset,bool guard=false){
+        return ReadWindow(g,target,size,offset,null,guard);
+    }
+    static TrialResult ReadWindow(Game g,int target,string size,long offset,TimingCursor cursor,bool guard){
+        var f=TimingFile(g);
+        if(f==null||offset<0||(DateTime.UtcNow-f.LastWriteTimeUtc).Duration()>TimeSpan.FromSeconds(6))return null;
+        using(var stream=new FileStream(f.FullName,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)){
+            long length=stream.Length;
+            if(offset>=length)return null;
+            if(cursor!=null){
+                FileId id;
+                if(!GetFileInformationByHandle(stream.SafeFileHandle,out id)||!cursor.id.Same(id))return null;
+                byte[] anchor=Anchor(stream,offset);
+                if(anchor==null||!cursor.anchor.SequenceEqual(anchor))return null;
+                DateTime from=f.LastWriteTimeUtc.AddSeconds(guard?-8:-30);
+                if(!Gameplay(g,from>cursor.began?from:cursor.began,guard))return null;
+            }
+            long pos=Math.Max(offset,length-(guard?192*1024:4*1024*1024));
+            stream.Position=Math.Max(0,pos-1);
+            bool partial=pos>0&&stream.ReadByte()!='\n';
+            using(var reader=new StreamReader(stream)){
+                if(partial)reader.ReadLine();
+                return Sample(reader,target,size,null,guard);
+            }
         }
     }
     public static bool Worth(TrialResult off,TrialResult on){
@@ -109,17 +193,55 @@ sealed class Compare {
         return label+"   "+row.Render.ToString("F0")+" real FPS    /    "+row.Low.ToString("F0")+" low    /    "+row.Tail.ToString("F1")+" ms P99    /    "+row.Output.ToString("F0")+" est. FPS";
     }
     string session,context,locked,stopped;
-    bool? current,expected,winner,original;
-    bool swapped;
+    bool? current,expected,winner,original,observed;
     int target;
     DateTime started,last,switched,first,ackStamp;
-    long offset;
+    TimingCursor offset;
     TrialResult off,on;
+    bool returning;
+    DateTime nextGuard;
+    internal Func<TrialResult> GuardFixture {get;set;}
+    internal static bool Severe(double baseline,TrialResult recent){
+        return baseline>=30&&recent!=null&&recent.Render>0&&recent.Render<Math.Min(25,baseline*.5);
+    }
     public string Progress="Ready. Play normally with DLSS and FG on. Both passes run automatically.";
     public string Result="";
     internal bool? Selected { get {return winner;} }
-    internal bool Matches(Live s){return locked==Profile(s,240);}
+    // Use the game window's display when Windows exposes it. WMI can report the
+    // refresh of a different monitor on the same adapter. Cache the fallback for
+    // this launch only, keeping the NR profile independent of the DLSS goal.
+    [StructLayout(LayoutKind.Explicit,Size=220)]
+    struct DisplayMode {
+        [FieldOffset(68)]public ushort size;
+        [FieldOffset(184)]public uint frequency;
+    }
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]
+    static extern bool EnumDisplaySettings(string device,int index,ref DisplayMode mode);
+    internal Func<int> DisplayRate {get;set;}
+    string cachedSession,cachedDisplay;
+    DateTime cachedUntil;
+    int cachedRate;
+    internal int TargetFor(Live s){
+        if(DisplayRate!=null)return Lossless.Nominal(DisplayRate());
+        if(Fixture!=null)return 240;
+        string run=s.process.id+"|"+s.process.startedAt;
+        string display=null;
+        IntPtr hwnd=GetForegroundWindow();uint pid;
+        if(hwnd!=IntPtr.Zero&&GetWindowThreadProcessId(hwnd,out pid)!=0&&pid==s.process.id)
+            display=System.Windows.Forms.Screen.FromHandle(hwnd).DeviceName;
+        DateTime now=DateTime.UtcNow;
+        if(cachedSession==run&&(display==null||display==cachedDisplay)&&now<cachedUntil)return cachedRate;
+        var mode=new DisplayMode{size=220};
+        bool found=display!=null&&EnumDisplaySettings(display,-1,ref mode)&&mode.frequency>=30&&mode.frequency<=600;
+        cachedRate=Lossless.Nominal(found?(int)mode.frequency:Benchmark.Rate());
+        cachedSession=run;cachedDisplay=display;cachedUntil=now.AddSeconds(found?5:60);
+        return cachedRate;
+    }
+    internal bool Matches(Live s){
+        return locked!=null&&s!=null&&s.process!=null&&Mode(s).HasValue&&locked==Profile(s,TargetFor(s));
+    }
     public bool InProgress {get{return original.HasValue;}}
+    internal bool Measuring {get{return InProgress||current.HasValue||off!=null||on!=null;}}
     readonly Game game;
     string Report{
         get{
@@ -148,7 +270,7 @@ sealed class Compare {
         Progress="Queued. Play normally. FrameDeck will test both modes.";
     }
     void ClearPasses(){
-        off=on=null;expected=original=current=null;first=DateTime.MinValue;swapped=false;
+        returning=false;nextGuard=DateTime.MinValue;off=on=null;expected=original=current=observed=null;first=DateTime.MinValue;offset=null;
     }
     public void Recovered(){ClearPasses();session=null;Progress="Previous setting restored. A new session can be tested.";}
     void Save(bool keep){
@@ -181,17 +303,28 @@ sealed class Compare {
         stopped=session;Pause();Progress=why+(InProgress?" Original NR is queued for recovery on exit.":"");
         return Progress;
     }
+    string Manual(){
+        if(InProgress)AutoNR.Clear(game);
+        ClearPasses();
+        return Stop("Manual NR override preserved. Use Retest NR to run a new comparison.");
+    }
     // A test seam for a synthetic clock, status stream and shortcut acknowledgement.
     internal Func<Live,bool,bool> Send {get;set;}
     internal Func<TrialResult> Fixture {get;set;}
     bool Switch(Live s,bool from,DateTime now){
-        if(!original.HasValue){
+        bool firstAttempt=!original.HasValue;
+        if(firstAttempt){
             AutoNR.Begin(game,from);original=from;
         }
         bool sent;
         try{sent=Send==null?AutoNR.Press(game,s,from):Send(s,from);}
-        catch(Exception ex){Stop(ex.Message);throw;}
+        catch(Exception ex){
+            if(firstAttempt){AutoNR.Clear(game);original=null;}
+            Stop(ex.Message);throw;
+        }
         if(!sent){
+            // A failed foreground/key guard must never claim a user edit on exit.
+            if(firstAttempt){AutoNR.Clear(game);original=null;}
             Progress="Waiting for foreground gameplay with modifier keys released.";return false;
         }
         expected=!from;switched=now;ackStamp=s.Stamp;current=null;
@@ -216,9 +349,9 @@ sealed class Compare {
     internal string Advance(Live s,DateTime now,bool? saved){
         string id=s.process.id+"|"+s.process.startedAt;
         if(id==stopped)return null;
+        target=TargetFor(s);
         if(session!=id){
             ClearPasses();session=id;context=null;
-            target=Fixture==null?Lossless.Nominal(Benchmark.Rate()):240;
             if(AutoNR.Pending(game)!=null){
                 original=AutoNR.Pending(game);
                 return Stop("Previous test interrupted.");
@@ -231,19 +364,29 @@ sealed class Compare {
             Pause();Progress="Waiting for live DLSS, Frame Generation and a usable NR runtime.";return null;
         }
         string profile=Profile(s,target);
+        // A persisted change with matching live telemetry that we did not request
+        // wins, even if the foreground was lost while the user changed it.
+        if(!expected.HasValue&&saved==mode&&observed.HasValue&&observed!=mode)return Manual();
         if(profile==locked&&!InProgress){
             Progress=mode==winner?"Saved NR choice active. No retest needed.":"Manual override respected. Choose Retest NR to resume.";
             return null;
         }
+        if(!InProgress&&winner.HasValue&&saved==mode&&mode!=winner)return Manual();
         if(context!=profile){
             if(InProgress)return Stop("Render settings changed. Unmatched samples discarded.");
             ClearPasses();context=profile;
         }
         if(expected.HasValue){
             if(mode!=expected||saved!=expected||s.Stamp<=ackStamp&&Fixture==null)return null;
-            expected=null;current=null;swapped=true;
+            expected=null;current=null;
+            if(returning){
+                if(original!=mode)return Stop("Return could not be verified.");
+                AutoNR.Clear(game);ClearPasses();Result="";
+                return Stop("Major slowdown. Restored the starting NR state. Tests stopped for this launch.");
+            }
         }
         if(saved!=mode){Pause();Progress="Waiting for the saved switch and live NR state to agree.";return null;}
+        observed=mode;
         if(first==DateTime.MinValue)first=now;
         if((now-first).TotalMinutes>4){
             if(InProgress)return Stop("Test expired.");
@@ -255,17 +398,27 @@ sealed class Compare {
             if(enabled==keep)return Finish(keep);
             Switch(s,enabled,now);return null;
         }
-        if(InProgress&&mode==original&&swapped){
-            AutoNR.Clear(game);ClearPasses();return Stop("Manual override respected.");
-        }
         if((enabled?on:off)!=null){
             Switch(s,enabled,now);return null;
         }
         if(current!=mode||now-last>TimeSpan.FromSeconds(6)){
-            current=mode;started=now;offset=Fixture==null?Cursor(game):0;
+            offset=Fixture==null?BeginTiming(game,s):null;
+            if(Fixture==null&&offset==null){Pause();Progress="Waiting for current frame timing.";return null;}
+            current=mode;started=now;
         }
         last=now;
         int elapsed=(int)(now-started).TotalSeconds;
+        if(elapsed>=9&&now>=nextGuard&&original.HasValue&&mode!=original){
+            nextGuard=now.AddSeconds(4);
+            var baseline=original.Value?on:off;
+            var recent=Fixture==null?Read(game,target,s.Resolution(),offset,true):GuardFixture==null?null:GuardFixture();
+            if(baseline!=null&&Severe(baseline.Render,recent)){
+                // Reuse the existing verified return path. Never score a truncated pass.
+                if(!Switch(s,enabled,now))return Stop("Major slowdown. Could not safely switch back.");
+                returning=true;Progress="Major slowdown. Checking the return to the original NR setting.";
+                return null;
+            }
+        }
         if(elapsed<38){
             Progress="Pass "+(off==null&&on==null?"1":"2")+" of 2   /   NR "+(enabled?"on":"off")+"   /   "+(38-elapsed)+" s left";
             return null;
@@ -275,7 +428,7 @@ sealed class Compare {
         else{
             row=Read(game,target,s.Resolution(),offset);
             var check=Live.Read(game);
-            if(Mode(check)!=mode||!check.Running(game)||check.process.id!=s.process.id||Profile(check,target)!=context||
+            if(Mode(check)!=mode||!check.Running(game)||check.process.id!=s.process.id||check.process.startedAt!=s.process.startedAt||Profile(check,target)!=context||
                Focus(new[]{game})==null||AutoNR.Saved(Neural.Settings(game))!=mode){Pause();return null;}
         }
         if(row==null){Progress="Waiting for 30 continuous seconds of frame timing.";Pause();return null;}

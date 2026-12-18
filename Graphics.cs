@@ -86,15 +86,21 @@ static class GameGraphics {
         if(id==Bond)return name=="ShadowQuality"||name=="VolumetricFogQuality"||name=="LevelOfDetail"&&original==3;
         return name=="sg.ShadowQuality"||name=="sg.EffectsQuality"||name=="sg.ViewDistanceQuality"||name=="sg.FoliageQuality";
     }
+    // Keep an existing Ultra shadow selection in 007. Restoring an earlier
+    // FrameDeck trial back to Ultra is still permitted.
+    internal static bool Protected(string id,string name,int original){
+        return id==Bond&&name=="ShadowQuality"&&original==4;
+    }
     internal static string Pick(string id,string limit,Dictionary<string,int> values,IEnumerable<string> used){
         if(!Supported(id)||limit!="CPU likely"&&limit!="GPU likely")return null;
         bool gpu=limit=="GPU likely";
-        var options=id==Bond?(gpu?new[]{"ShadowQuality","VolumetricFogQuality"}:new[]{"LevelOfDetail"}):
+        var options=id==Bond?(gpu?new[]{"VolumetricFogQuality","ShadowQuality"}:new[]{"LevelOfDetail"}):
             (gpu?new[]{"sg.ShadowQuality","sg.EffectsQuality"}:new[]{"sg.ViewDistanceQuality","sg.FoliageQuality"});
-        return options.FirstOrDefault(k=>values.ContainsKey(k)&&Allowed(id,k,values[k])&&!used.Contains(k));
+        return options.FirstOrDefault(k=>values.ContainsKey(k)&&Allowed(id,k,values[k])&&!Protected(id,k,values[k])&&!used.Contains(k));
     }
     internal static void Apply(Game g,GraphicsStep item,bool undo){
         if(!Allowed(g.AppId,item.Name,item.Original))throw new IOException("Unknown graphics setting.");
+        if(!undo&&Protected(g.AppId,item.Name,item.Original))throw new IOException("Ultra shadows preserved.");
         var values=Read(g.AppId);
         int from=item.Original-(undo?1:0),to=item.Original-(undo?0:1);
         if(!values.ContainsKey(item.Name)||values[item.Name]!=from||Signature(values)!=(undo?item.After:item.Before))
@@ -140,11 +146,16 @@ static class GameGraphics {
         return Phase=="Queued"&&Steps.Count>0&&!Step.Started&&Step.After==signature&&
             Step.Baseline.Request==request&&Step.Baseline.Actual==actual;
     }
+    internal bool MatchesApplied(string signature){
+        return Phase=="Testing"&&Steps.Count>0&&Step.Started&&Step.Applied&&
+            !String.IsNullOrEmpty(signature)&&Step.After==signature;
+    }
     internal bool Slow(double fps){return Phase=="Testing"&&fps>0&&fps<Math.Min(25,Step.Baseline.Real*.5);}
     internal GraphicsStep Step {get{return Steps.Last();}}
     internal bool Active {get{return Phase=="Queued"||Phase=="Testing"||Phase=="Revert"||Phase=="Restore";}}
     internal static bool Improve(QualityRow before,QualityRow after){
         if(before==null||after==null||after.Actual!=before.Actual||after.Request!=before.Request||
+           before.HasCoverage&&(!after.HasCoverage||after.Coverage<before.Coverage-5)||
            after.Low<before.Low*.95||after.Tail>before.Tail*1.08||after.Stalls>before.Stalls+.3||
            after.Real<before.Real*.98||after.Output<before.Output*.98)return false;
         return after.Pass&&!before.Pass||after.Real>=before.Real*1.03||after.Output>=before.Output*1.03||
@@ -188,7 +199,8 @@ sealed partial class Quality {
             return "Waiting for a measured CPU or GPU limit below target.";
         }
     }
-    internal bool CanTestMenu {get{return !Held&&Enabled&&GraphicsEnabled&&BusyGraphics&&Trial.Phase=="Queued"&&!plan.Pending;}}
+    internal bool CanTestMenu {get{return !Held&&Enabled&&GraphicsEnabled&&BusyGraphics&&Trial.Phase=="Queued"&&!plan.Pending&&
+        !GameGraphics.Protected(g.AppId,Trial.Step.Name,Trial.Step.Original);}}
     internal void TestMenu(GraphicsStep selected){
         if(!CanTestMenu||Trial.Step!=selected||!Neural.Enrolled||!AutoNR.Enabled||!Neural.Managed(g)||
             !Neural.Eligible(g)||AutoNR.Pending(g)!=null||!g.Comparison.Selected.HasValue||g.Comparison.InProgress)
@@ -204,9 +216,9 @@ sealed partial class Quality {
         Clear();Save();
     }
     internal bool PlanGraphics(){
-        if(!GraphicsEnabled||plan==null||plan.Pending||plan.Paused||Trial!=null||!GameGraphics.Supported(g.AppId))return false;
+        if(!GraphicsEnabled||plan==null||plan.Pending||Held||Trial!=null||!GameGraphics.Supported(g.AppId))return false;
         var best=plan.Best();
-        if(best==null||best.Pass||!best.Measured||best.Request!=plan.Current||best.Actual!=plan.Expected||
+        if(best==null||best.Pass||!best.Measured||!best.HasCoverage||best.Request!=plan.Current||best.Actual!=plan.Expected||
            best.Limit!="GPU likely"&&best.Limit!="CPU likely")return false;
         if(plan.Target!=null&&plan.Target.Split('/')[1]==best.Actual.Split('/')[1])return false;
         var values=GameGraphics.Read(g.AppId);
@@ -240,13 +252,20 @@ sealed partial class Quality {
         Save();return GraphicsSummary;
     }
     void StopGraphics(string reason){
+        plan.Queued=plan.AfterReturn=null;
         Trial.Phase="Paused";Trial.Note=reason;Hold(reason);
     }
+    bool VerifyGraphics(){
+        if(!BusyGraphics||Trial.Phase!="Testing")return true;
+        if(Trial.MatchesApplied(GameGraphics.Signature(GameGraphics.Read(g.AppId))))return true;
+        StopGraphics("Graphics settings changed. Manual choices preserved and samples discarded.");
+        return false;
+    }
     internal bool GraphicsExit(){
-        if(!BusyGraphics)return false;
+        if(Held||!BusyGraphics)return false;
         if(Lossless.Running(Path.GetFileNameWithoutExtension(g.Exe)))return true;
         var t=Trial;
-        if(t.Phase=="Testing"&&GraphicsEnabled)return true;
+        if(t.Phase=="Testing"&&GraphicsEnabled){VerifyGraphics();return true;}
         Safe();
         string input=Neural.Settings(g);
         if(QualityPlan.Pair(input)!=plan.Current||AutoNR.Saved(input)!=g.Comparison.Selected){
@@ -273,6 +292,9 @@ sealed partial class Quality {
             Save();return true;
         }
         if(t.Phase=="Queued"){
+            if(GameGraphics.Protected(g.AppId,step.Name,step.Original)){
+                StopGraphics("Old shadow trial cancelled. Retest to keep Ultra and try fog first.");return true;
+            }
             if(sig==step.After&&!step.Started){StopGraphics("External graphics edit preserved.");return true;}
             if(sig==step.Before){
                 step.Started=true;Save();
@@ -284,6 +306,7 @@ sealed partial class Quality {
         return true;
     }
     internal void RestoreGraphics(){
+        if(MonitorOnly)throw new IOException("Turn off monitoring-only mode before restoring graphics.");
         var t=Trial;
         if(t==null)return;
         Safe();

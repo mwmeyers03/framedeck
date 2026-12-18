@@ -26,6 +26,11 @@ partial class Game {
         if(reason!=null)tuning.Progress=reason;
     }
     public Quality Tuning {get{return tuning??(tuning=new Quality(this));}}
+    // Only reviewed Encore titles can have a tuning plan. A library scan
+    // must not open a history file for each unrelated or cached game.
+    internal bool TuningPaused {
+        get{return !Deferred&&(tuning!=null||Reviewed.ContainsValue(AppId))&&Tuning.Held;}
+    }
     public Compare Comparison {get{return comparison??(comparison=new Compare(this));}}
     public List<string> Shipping=new List<string>();
     public bool OtherGenerator;
@@ -33,7 +38,7 @@ partial class Game {
         External=ls==null?"":ls.ProfileLabel(this);
     }
     public int Rank { get { return Ready?0:HasEncore||Package.Managed(this)?1:FoundFG?2:FoundSR?3:Deferred?5:4; } }
-    public override string ToString(){return Name+"    ·    "+(Package.Managed(this)?"Installed":Ready?"Mod candidate":Info.Mode)+(Deferred?"    ·    "+Library.Substring(0,2):"");}
+    public override string ToString(){return Name+"    ·    "+(ListedManaged?"Installed":Ready?"Mod candidate":Info.Mode)+(Deferred?"    ·    "+Library.Substring(0,2):"");}
     // Rendering EXE paths are curated separately from the inventory.
     public static readonly Dictionary<string,string> Reviewed=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase){
       {"Cyberpunk2077.exe","1091500"},{"witcher3.exe","292030"},{"HogwartsLegacy.exe","990080"},
@@ -89,7 +94,12 @@ partial class Game {
                 var backup=Encore.Verify(this);
                 CanRestore=backup!=null&&Directory.Exists(backup);
                 Activity=Encore.Mode(this)+"    •    Insert opens Encore in game.";
-                if(!Info.Eligible||Blocked||Incomplete){Reason="Eligibility changed. Avoid launch and remove the mod before playing.";return;}
+                string expected;
+                if(!Info.Eligible||Blocked||Incomplete||AppId!=Info.Id||Exe==null||
+                   !Reviewed.TryGetValue(Path.GetFileName(Exe),out expected)||AppId!=expected){
+                    Incomplete=true;
+                    Reason="Eligibility changed. Avoid launch and remove the mod before playing.";return;
+                }
                 Reason="Encore verified. Use DX12 offline and enable DLSS Frame Generation in game. Check the overlay to confirm activation.";
                 return;
             }
@@ -107,7 +117,10 @@ partial class Game {
             Reason=AppId=="3768760"?"Offline campaign only after initial online setup. Avoid online features. Start with 2x.":"Single-player with offline metadata and native FG files. Check the Dynamic compatibility result below.";
         }catch(Exception ex){
             if(DiskFault(ex)){if(stopOnDiskFault)throw;Incomplete=true;Ready=CanChange=false;}
-            Reason=ex.Message;
+            // Retain the marker for recovery, but never treat it alone as
+            // a verified installation or offer trials against this payload.
+            if(HasEncore){Incomplete=true;CanRestore=false;Reason="Encore check failed. "+ex.Message;}
+            else Reason=ex.Message;
         }
     }
     public void RequireOffline(){

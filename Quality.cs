@@ -12,16 +12,20 @@ using System.Runtime.Serialization.Json;
 [DataContract] sealed class QualityRow {
     [DataMember] public string Actual, Request;
     [DataMember] public double Output, Real, Low, Tail, Stalls;
+    [DataMember] public double Coverage;
+    [DataMember] public bool HasCoverage;
     [DataMember] public bool Measured;
     [DataMember] public double Gpu,Thread,Memory;
     [DataMember] public string Limit;
     public bool Good {get{return Real>=60 && Low>=35 && Tail<=30 && Stalls<=1;}}
-    public bool Pass {get{return Good && Output>=240;}}
+    public bool Pass {get{return Good&&Output>=240&&HasCoverage&&Coverage>=90;}}
     public static QualityRow From(string actual,string request,IList<TrialResult> samples){
         if(samples.Count!=3||samples.Any(x=>x.Hz!=240||!TrialResult.Comparable(samples[0],x)))throw new IOException("Need three matched samples.");
         // Use the weakest window. A fast menu or a single spike in throughput can't win.
         var limits=samples.GroupBy(x=>LoadMeter.Limit(x.GpuBusy,x.HotThread)).OrderByDescending(x=>x.Count()).First();
+        bool covered=samples.All(x=>x.HasCoverage&&x.Coverage>=0&&x.Coverage<=100);
         return new QualityRow{Actual=actual,Request=request,Measured=true,
+            HasCoverage=covered,Coverage=covered?samples.Min(x=>x.Coverage):0,
             Gpu=samples.OrderBy(x=>x.GpuBusy).ElementAt(1).GpuBusy,Thread=samples.OrderBy(x=>x.HotThread).ElementAt(1).HotThread,
             Memory=samples.OrderBy(x=>x.Vram).ElementAt(1).Vram,Limit=limits.Count()>=2?limits.Key:"Mixed",Output=samples.Min(x=>x.Output),
             Real=samples.Min(x=>x.Render),Low=samples.Min(x=>x.Low),Tail=samples.Max(x=>x.Tail),Stalls=samples.Max(x=>x.Stalls)};
@@ -32,6 +36,7 @@ using System.Runtime.Serialization.Json;
     [DataMember] public GraphicsTrial Graphics;
     [DataMember] public string Original,Current,Queued,Context,Base,Verified;
     [DataMember] public bool Modern,Final,Paused,Pending,BlockLive,FixedScale;
+    [DataMember] public bool MonitorOnly,StopAfterReturn;
     [DataMember] public string Run,Reason,AfterReturn;
     [DataMember] public int Swaps,ModelsChanged;
     internal string Target {get{return Queued==null?null:Queued.EndsWith("/game")?Queued.Split('/')[0]+"/"+Base:Queued;}}
@@ -88,9 +93,9 @@ using System.Runtime.Serialization.Json;
     // Prefer input detail, then the mode-specific model. If nothing qualifies,
     // count pacing and real-frame headroom, with a small penalty for reduced detail.
     internal QualityRow Best(){
-        return Rows.OrderByDescending(x=>x.Pass)
+        return Rows.OrderByDescending(x=>x.Pass).ThenByDescending(x=>x.HasCoverage)
             .ThenByDescending(x=>x.Pass?Rank(x.Actual):Math.Min(240,x.Output)+Math.Min(60,x.Real)+Math.Min(40,x.Low)
-                -Math.Max(0,x.Tail-25)-3*x.Stalls+3*Index(x.Actual)).FirstOrDefault();
+                -Math.Max(0,x.Tail-25)-3*x.Stalls+3*Index(x.Actual)+.20*x.Coverage).FirstOrDefault();
     }
     string Untested(int i){
         if(i<0||i>=Modes.Length)return null;
@@ -103,6 +108,14 @@ using System.Runtime.Serialization.Json;
     internal string Expected {get{return Current.EndsWith("/game")?Current.Split('/')[0]+"/"+Base:Current;}}
     // Budget a small number of informative trials. Change one variable at a time
     // when possible and never chase a likely thread limit by dropping detail.
+    internal bool ScheduleRecovery(TrialResult recent){
+        if(Final||Pending||Queued!=null||Paused||MonitorOnly||Graphics!=null&&Graphics.Active)return false;
+        var best=Best();
+        if(best==null||best.Request==Current||best.Actual==Expected||!Compare.Severe(best.Real,recent))return false;
+        Queued=best.Request;AfterReturn=null;BlockLive=Final=StopAfterReturn=true;
+        Reason="Severe slowdown during DLSS comparison.";
+        return true;
+    }
     internal void Optimize(){
         var best=Best();
         if(best==null){Choose();return;}
@@ -174,11 +187,19 @@ using System.Runtime.Serialization.Json;
         if(Queued==Current){Queued=null;Verified=best==null?null:best.Actual;}
     }
     internal void Validate(){
+        if(MonitorOnly){
+            if(Pending||Queued!=null||AfterReturn!=null||Graphics!=null&&Graphics.Active)
+                throw new IOException("A monitor-only profile cannot have pending edits.");
+            if(Current==null&&Original==null&&Context==null&&Graphics==null&&Rows!=null&&Rows.Count==0&&
+                Ignored!=null&&Ignored.Count==0&&!Paused&&!Final)return;
+        }
         if(Graphics!=null&&(Graphics.Steps==null||Graphics.Steps.Count>2||Graphics.Active&&Graphics.Steps.Count==0||
             Graphics.Steps.Any(x=>x==null||x.Baseline==null||x.Name==null)))throw new IOException("Invalid graphics trial.");
+        if(StopAfterReturn&&(Queued==null||!Final||Pending||AfterReturn!=null||!BlockLive||Rows==null||
+            !Rows.Any(x=>x!=null&&x.Request==Queued)))throw new IOException("Invalid recovery request.");
         if(Swaps<0||ModelsChanged<0||AfterReturn!=null&&!Valid(AfterReturn)||Pending&&Queued==null||!Valid(Current)||!Valid(Original)||Queued!=null&&!Valid(Queued)||!Modes.Contains(Base)||
            Rows==null||Ignored==null||Rows.Count>24||Ignored.Count>24||
-           Rows.Any(x=>x==null||!Valid(x.Actual)||Index(x.Actual)<0||!Valid(x.Request))||
+           Rows.Any(x=>x==null||!Valid(x.Actual)||Index(x.Actual)<0||!Valid(x.Request)||!(x.Coverage>=0&&x.Coverage<=100))||
            Ignored.Any(x=>!Valid(x)))throw new IOException("Invalid local DLSS history.");
     }
 }
@@ -202,7 +223,7 @@ sealed partial class Quality {
     readonly List<TrialResult> samples=new List<TrialResult>();
     public string Progress="",LastLoad="";
     string session,confirmedSession;
-    long offset;
+    Compare.TimingCursor offset;
     DateTime start,last;
     public Quality(Game game){
         g=game;
@@ -236,7 +257,27 @@ sealed partial class Quality {
             throw new IOException("Unknown SR runtime. Auto DLSS paused.");
         return new QualityPlan{Original=request,Current=request,Context=Context(s),Modern=v.Minor>=5,Base=actual.Split('/')[1]};
     }
-    public bool Held {get{return plan!=null&&plan.Paused;}}
+    public bool MonitorOnly {get{return plan!=null&&plan.MonitorOnly;}}
+    public bool Held {get{return MonitorOnly||plan!=null&&plan.Paused;}}
+    public void SetMonitorOnly(bool value){
+        if(value==MonitorOnly)return;
+        if(g.Comparison.Measuring||AutoNR.Pending(g)!=null||BusyGraphics||
+            plan!=null&&(plan.Pending||plan.Queued!=null||plan.AfterReturn!=null))
+            throw new IOException("Finish the active test or pending change before switching monitoring mode.");
+        if(!value&&plan.Current==null){
+            // An opt-out before the first measurement has no model or settings to restore.
+            Game.CheckPath(Path.GetDirectoryName(file));
+            if(File.Exists(file))File.Delete(file);
+            plan=null;
+        }else{
+            var previous=plan;
+            if(plan==null)plan=new QualityPlan();
+            plan.MonitorOnly=value;
+            try{Save();}catch{plan.MonitorOnly=!value;plan=previous;throw;}
+        }
+        Clear();confirmedSession=null;
+        Progress=value?"Monitoring only. Automatic tuning is off for this game.":Held?"Tuning remains paused.":"";
+    }
     public void Pause(){matches=0;start=DateTime.MinValue;ready=DateTime.MinValue;meter.Reset();}
     public void Clear(){Pause();samples.Clear();session=null;}
     void Hold(string why){
@@ -258,6 +299,7 @@ sealed partial class Quality {
     DateTime nextGuard;
     public string Tick(){
         if(!Enabled||Held||!Neural.Managed(g)||!Neural.Eligible(g)||AutoNR.Pending(g)!=null)return null;
+        if(!VerifyGraphics())return Progress;
         var s=Live.Read(g);
         if(s==null||!s.Running(g)||!Compare.Mode(s).HasValue||s.frameGeneration.mode!="dynamic"||
            s.superResolution.output==null||s.superResolution.output.Length!=2||s.superResolution.output[1]<720){
@@ -268,8 +310,16 @@ sealed partial class Quality {
             Pause();Progress="Waiting for the saved NR choice. Manual changes take precedence.";return null;
         }
         string request=QualityPlan.Pair(config),actual=QualityPlan.Detect(s.superResolution);
+        // Confirmed winners need only the lightweight profile checks. Stop enumerating
+        // game threads and querying NVML once there is no further measurement.
+        if(plan!=null&&plan.Final&&!BusyGraphics&&plan.Verified!=null&&plan.Queued==null&&
+            plan.Current==request&&plan.Expected==actual&&Context(s)==plan.Context&&
+            confirmedSession==s.process.id+"|"+s.process.startedAt+"|"+Compare.Profile(s,g.Comparison.TargetFor(s)))return null;
         meter.Poll(s.process.id);
         if(meter.GPU>=0||meter.Thread>=0)LastLoad=DateTime.Now.ToString("T")+"    /    "+meter.Reading;
+        if(plan!=null&&plan.StopAfterReturn){
+            Progress="Major slowdown. Returning to the best measured DLSS settings on exit.";return null;
+        }
         if(plan!=null&&plan.Graphics==null&&plan.Current==request&&plan.Expected==actual&&Context(s)==plan.Context&&PlanGraphics())return GraphicsSummary;
         if(BusyGraphics&&(Trial.Phase!="Testing"||!GraphicsEnabled))return null;
         if(!BusyGraphics&&plan!=null&&plan.Queued!=null){
@@ -291,17 +341,25 @@ sealed partial class Quality {
         }
         if(plan.Current!=request){Hold("DLSS override changed. Your settings were preserved.");return null;}
         var now=DateTime.UtcNow;
-        string id=s.process.id+"|"+s.process.startedAt+"|"+Compare.Profile(s,240);
-        if(!BusyGraphics&&plan.Final&&plan.Verified!=null&&confirmedSession==id)return null;
+        int display=g.Comparison.TargetFor(s);
+        string id=s.process.id+"|"+s.process.startedAt+"|"+Compare.Profile(s,display);
+        if(!BusyGraphics&&plan.Final&&plan.Verified!=null&&confirmedSession==id&&plan.Expected==actual&&Context(s)==plan.Context)return null;
         if(id!=session){Clear();session=id;}
         if(now-last>TimeSpan.FromSeconds(6))Pause();
         last=now;
-        if(start==DateTime.MinValue){start=now;offset=Compare.Cursor(g);}
+        if(start==DateTime.MinValue){
+            offset=Compare.BeginTiming(g,s);
+            if(offset==null){Progress="Waiting for current frame timing.";return null;}
+            start=now;
+        }
         int elapsed=(int)(now-start).TotalSeconds;
-        if(BusyGraphics&&elapsed>=9&&now>=nextGuard&&actual==plan.Expected&&Context(s)==plan.Context){
+        if((BusyGraphics||!plan.Final&&plan.Rows.Count>0)&&elapsed>=9&&now>=nextGuard&&actual==plan.Expected&&Context(s)==plan.Context){
             nextGuard=now.AddSeconds(3);
             var recent=Compare.Read(g,240,s.Resolution(),offset,true);
-            if(recent!=null&&Trial.Slow(recent.Render)){
+            if(!BusyGraphics&&plan.ScheduleRecovery(recent)){
+                Clear();Save();return Progress="Major slowdown. DLSS tests stopped. The best measured setting will return after normal exit.";
+            }
+            if(BusyGraphics&&recent!=null&&Trial.Slow(recent.Render)){
                 Trial.Severe=true;Trial.Phase="Revert";
                 Trial.Note="Major slowdown. Trials stopped. Restore on normal exit, then pause.";
                 plan.Queued=plan.AfterReturn=null;Clear();Save();return Progress=Trial.Note;
@@ -314,8 +372,8 @@ sealed partial class Quality {
         if(r!=null){r.GpuBusy=meter.GPU;r.HotThread=meter.Thread;r.Vram=meter.Memory;}
         Pause();
         var check=Live.Read(g);
-        if(r==null||check==null||!check.Running(g)||check.process.id!=s.process.id||Compare.Mode(check)!=Compare.Mode(s)||
-           Compare.Profile(check,240)!=Compare.Profile(s,240)||Compare.Focus(new[]{g})==null){
+        if(r==null||check==null||!check.Running(g)||check.process.id!=s.process.id||check.process.startedAt!=s.process.startedAt||Compare.Mode(check)!=Compare.Mode(s)||
+           Compare.Profile(check,g.Comparison.TargetFor(check))!=Compare.Profile(s,display)||Compare.Focus(new[]{g})==null){
             Progress="Waiting for uninterrupted foreground frame timing.";return null;
         }
         if(Context(s)!=plan.Context){
@@ -342,6 +400,7 @@ sealed partial class Quality {
             return Progress="Override not confirmed. Skipped without scoring.";
         }
         if(BusyGraphics){
+            if(!VerifyGraphics())return Progress;
             samples.Add(r);
             return samples.Count==3?RecordGraphics(actual,samples):null;
         }
@@ -364,6 +423,7 @@ sealed partial class Quality {
         if(!Enabled||Held||plan==null||plan.Queued==null||!g.Comparison.Selected.HasValue||Lossless.Running(Path.GetFileNameWithoutExtension(g.Exe)))return;
         Safe();
         string input=Neural.Settings(g),pair=QualityPlan.Pair(input);
+        if(CancelRevertedRequest(pair))return;
         if(AutoNR.Saved(input)!=g.Comparison.Selected||pair!=plan.Current&&pair!=plan.Queued){
             Hold("Manual change detected. Left your settings alone.");return;
         }
@@ -372,16 +432,17 @@ sealed partial class Quality {
         }
         if(pair!=plan.Queued)Change(input,plan.Queued);
         Accept();
-        Progress="Ready for the next launch.";
+        Progress=Held?"Previous DLSS setting restored. Tuning paused.":"Ready for the next launch.";
     }
     internal void Reset(bool restore){
+        if(MonitorOnly)throw new IOException("Turn off monitoring-only mode before changing this profile.");
         Safe();
         if(Trial!=null){
             if(Trial.Steps.Count>0)RestoreGraphics();
             plan.Graphics=null;
         }
         if(plan!=null&&!restore&&QualityPlan.Pair(Neural.Settings(g))==plan.Current){
-            plan.Rows.Clear();plan.Ignored.Clear();plan.Final=plan.Paused=plan.Pending=plan.BlockLive=plan.FixedScale=false;plan.Reason=plan.AfterReturn=null;
+            plan.Rows.Clear();plan.Ignored.Clear();plan.Final=plan.Paused=plan.Pending=plan.BlockLive=plan.FixedScale=plan.StopAfterReturn=false;plan.Reason=plan.AfterReturn=null;
             plan.Verified=plan.Queued=null;plan.Context=null;Clear();Save();
             Progress="Retest queued. Play normally.";return;
         }
@@ -399,14 +460,17 @@ sealed partial class Quality {
     }
     bool LiveBudget(){return plan.Queued!=null&&MaySwap(plan);}
     public string Summary(){
+        if(MonitorOnly)return "Monitoring only. Automatic tuning is off for this game.";
         if(!Enabled)return "Auto DLSS is off.";
         if(!Neural.Enrolled||!AutoNR.Enabled)return "Enable Auto NR first. DLSS trials hold its choice steady.";
         if(Held)return "Paused for this game. Retest starts from your current settings.";
         if(plan==null)return "Play normally. Auto DLSS starts once Auto NR has saved its choice.";
         if(BusyGraphics)return "Graphics   /   "+Trial.Phase+"   /   "+Trial.Step.Label;
+        if(plan.StopAfterReturn)return "Major slowdown. Restore the best tested DLSS settings on exit, then pause.";
         if(plan.Pending)return "Verifying live change   /   "+QualityPlan.Name(plan.Target);
         bool live=LiveEnabled&&LiveBudget();
         var b=plan.Best();
+        if(plan.Final&&b!=null&&!b.HasCoverage)return "Previous test   /   Retest to measure sustained 240 FPS.";
         if(plan.Final&&b!=null)return (b.Pass?"Meets 240":"Closest tested fit · 240 missed")+"   /   "+QualityPlan.Name(b.Actual)+
             (plan.Queued!=null?(live?"   /   Applying live":"   /   Applies on exit"):plan.Verified==null?"   /   Awaiting verification":"   /   Verified");
         return plan.Queued!=null?(live?"Next live trial   /   ":"Next launch   /   ")+QualityPlan.Name(plan.Target):"Testing "+QualityPlan.Name(plan.Expected)+" on this launch";

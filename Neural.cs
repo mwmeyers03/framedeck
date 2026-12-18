@@ -72,11 +72,21 @@ static class Neural {
         if((File.GetAttributes(file)&FileAttributes.ReparsePoint)!=0)return null;
         return file;
     }
-    public static bool Eligible(Game g){
+    // Identity and scan results are available in memory. Check them before
+    // opening any plugin, profile or settings file.
+    static bool ReviewedProfile(Game g){
         string id;
         return g!=null&&g.HasEncore&&!g.Deferred&&!g.Blocked&&!g.Incomplete&&g.Info.Eligible&&g.AppId==g.Info.Id&&
-            g.Exe!=null&&g.Dir!=null&&Game.Reviewed.TryGetValue(Path.GetFileName(g.Exe),out id)&&id==g.AppId&&
-            g.FoundSR&&Encore.Candidate(g)&&Source(g)!=null;
+            g.Exe!=null&&g.Dir!=null&&g.Plugin!=null&&g.FoundSR&&
+            Game.Reviewed.TryGetValue(Path.GetFileName(g.Exe),out id)&&id==g.AppId;
+    }
+    public static bool Eligible(Game g){
+        return ReviewedProfile(g)&&Encore.Candidate(g)&&Source(g)!=null;
+    }
+    // Keep Eligible independent from pause state so manual restoration
+    // and an explicit retest can still validate the installation.
+    internal static bool CanAutomate(Game g){
+        return ReviewedProfile(g)&&!g.TuningPaused;
     }
     // Edit only known properties of FrameDeck-created settings. Leave JSONC comments and custom keys intact.
     internal static string Set(string json,string key,string value,string section){
@@ -112,7 +122,7 @@ static class Neural {
         if(info.Length>1048576||(info.Attributes&FileAttributes.ReparsePoint)!=0)throw new IOException("Unsupported settings.");
         return File.ReadAllText(info.FullName,new UTF8Encoding(false,true));
     }
-    internal static bool Managed(Game g){return File.Exists(g.At(Stamp));}
+    internal static bool Managed(Game g){return g!=null&&!g.Deferred&&g.Dir!=null&&File.Exists(g.At(Stamp));}
     public static IEnumerable<string> Extras(Game g){
         if(!Managed(g))yield break;
         var marker=new FileInfo(g.At(Stamp));
@@ -124,7 +134,7 @@ static class Neural {
         yield return Stamp;
     }
     public static string Apply(Game g,string home,ref string cache){
-        if(!Eligible(g))return "Skipped";
+        if(!CanAutomate(g)||!Eligible(g))return "Skipped";
         string file=g.At(FileName),cfg=g.At(Config),marker=g.At(Stamp),backup=g.At(Backup);
         bool installed=Managed(g),present=File.Exists(file);
         if(installed&&present)return "Already set up";
@@ -167,9 +177,9 @@ static class Neural {
     public static void Run(string home,IEnumerable<Game> games,List<string> warnings){
         if(!Enabled(home))return;
         string cache=null;
-        foreach(var g in games.Where(x=>x.HasEncore&&!x.Deferred)){
+        foreach(var g in games.Where(ReviewedProfile)){
             try{
-                if(AutoInstall.Held(home,g))continue;
+                if(g.TuningPaused||AutoInstall.Held(home,g))continue;
                 g.NeuralStatus=Apply(g,home,ref cache);
                 AutoNR.Prepare(g);
             }catch(Exception ex){

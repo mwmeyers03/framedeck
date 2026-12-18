@@ -37,6 +37,7 @@ static class Router {
         if(RuntimeSet.Active(g))return Decide(g,Route.Recover,"Interrupted update. Restore the saved runtime files.");
         if(!GameType(g)||g.AppId==null||g.AppId!=g.Info.Id)return Decide(g,Route.Skip,"No verified game launch record.");
         if(AutoInstall.Held(home,g))return Decide(g,Route.Keep,"Manual choice preserved.");
+        if(g.TuningPaused)return Decide(g,Route.Keep,"Tuning paused. No automatic setup changes.");
         if(ls!=null&&ls.Custom(g))return Decide(g,Route.Keep,"Custom Lossless Scaling profile preserved.");
         if(g.Ready&&g.Info.Eligible){
             if(Encore.Candidate(g))return Decide(g,Route.Encore,"Use the installed DLSS-G and Streamline pair.");

@@ -8,6 +8,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Shapes;
 using System.Text.RegularExpressions;
+using System.Threading;
 using Forms=System.Windows.Forms;
 using ShapePath=System.Windows.Shapes.Path;
 using System.Windows.Automation;
@@ -17,49 +18,126 @@ using Msg=System.Windows.Forms.MessageBox;
 // Short, read-only preview. The benchmark and its stricter timing checks are independent.
 sealed class SessionChart {
     public double Real,Estimated,Tail,Low;
-    public int Min,Max;
+    public int Min,Max,Hitches;
+    public double Worst;
     public string Mode {get{return Min!=Max?"Mixed "+Min+"–"+Max+"×":Max==1?"1×  ·  No generation":Max+"× generation";}}
     public List<double> Values=new List<double>();
-    public static SessionChart Read(Game g,Live current){
+    public static SessionChart Read(Game g,Live current,Insights scene=null,bool running=true){
         string file=g.At(@"rtx-encore-logs\rtx-encore_perf.csv");
         Game.CheckPath(System.IO.Path.GetDirectoryName(file));
         if(!File.Exists(file)||(File.GetAttributes(file)&(FileAttributes.ReparsePoint|FileAttributes.Offline))!=0)return null;
         if(current!=null){
             DateTime last=File.GetLastWriteTimeUtc(file),start;
-            if((DateTime.UtcNow-last).Duration()>TimeSpan.FromSeconds(6)||!DateTime.TryParse(current.process.startedAt,CultureInfo.InvariantCulture,DateTimeStyles.AdjustToUniversal|DateTimeStyles.AssumeUniversal,out start)||last<start)return null;
+            if(running&&(DateTime.UtcNow-last).Duration()>TimeSpan.FromSeconds(6)||last>DateTime.UtcNow.AddSeconds(2)||!DateTime.TryParse(current.process.startedAt,CultureInfo.InvariantCulture,DateTimeStyles.AdjustToUniversal|DateTimeStyles.AssumeUniversal,out start)||last<start)return null;
         }
         using(var stream=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)){
-            stream.Position=Math.Max(0,stream.Length-512*1024);
-            using(var reader=new StreamReader(stream)){
-                reader.ReadLine();return Parse(reader);
+            // Read the small tail first. Expand only for unusually fast games or
+            // when a held foreground sample predates a spell in the background.
+            long size=stream.Length;
+            foreach(int bytes in new[]{256*1024,1024*1024}){
+                stream.Position=Math.Max(0,size-bytes);
+                using(var reader=new StreamReader(stream,System.Text.Encoding.UTF8,true,8192,true)){
+                    reader.ReadLine();var chart=Parse(reader,scene);
+                    if(chart!=null||size<=bytes)return chart;
+                }
             }
+            return null;
         }
     }
-    internal static SessionChart Parse(TextReader r){
-        string line;var frames=new Queue<Tuple<double,int>>();int last=-1;double total=0,prev=0;
+    internal static SessionChart Parse(TextReader r,Insights scene=null){
+        string line;var frames=new Queue<SessionHistory.Frame>();int last=-1;double total=0,prev=0;
         while((line=r.ReadLine())!=null){
-            var f=line.Split(',');double dt,t;int m,n;
-            if(r.Peek()<0&&f.Length<11)break;
-            if(f.Length<11||f[5]!="dlssg-getstate"||!int.TryParse(f[0],out n)||!int.TryParse(f[3],out m)||m<1||m>6||
-                !double.TryParse(f[1],NumberStyles.Float,CultureInfo.InvariantCulture,out t)||!(t>=0&&t<1e12)||
-                !double.TryParse(f[2],NumberStyles.Float,CultureInfo.InvariantCulture,out dt)||!(dt>0&&dt<=2000)){
+            int n;SessionHistory.Frame frame;
+            if(!SessionHistory.FrameRow(line,out n,out frame,true)){
+                if(r.Peek()<0)break;
                 frames.Clear();last=-1;total=0;continue;
             }
+            double t=frame.Time,dt=frame.Ms;
+            if(scene!=null&&t>scene.ToMs)break;
+            if(frame.Factor==0||dt>2000){frames.Clear();last=-1;total=0;continue;}
             if(last>=0&&(last+1!=n||Math.Abs(t-prev-dt)>1)){frames.Clear();total=0;}
-            last=n;prev=t;frames.Enqueue(Tuple.Create(dt,m));total+=dt;
-            while(frames.Count>1&&total-frames.Peek().Item1>=30000)total-=frames.Dequeue().Item1;
+            last=n;prev=t;frames.Enqueue(frame);total+=dt;
+            while(frames.Count>1&&total-frames.Peek().Ms>=30000)total-=frames.Dequeue().Ms;
         }
         if(total<29950||frames.Count<120)return null;
-        var sorted=frames.Select(x=>x.Item1).OrderByDescending(x=>x).ToArray();
+        var sorted=frames.Select(x=>x.Ms).OrderByDescending(x=>x).ToArray();
         int worst=(int)Math.Ceiling(sorted.Length/100.0);
-        var chart=new SessionChart{Min=frames.Min(x=>x.Item2),Max=frames.Max(x=>x.Item2),Real=1000*frames.Count/total,Estimated=1000*frames.Sum(x=>x.Item2)/total,Tail=sorted[worst-1],Low=1000/sorted.Take(worst).Average()};
+        if(scene!=null&&(prev-total<scene.FromMs-200||Math.Abs(prev-scene.ToMs)>150||frames.Any(x=>x.Factor!=scene.Factor)))return null;
+        var chart=new SessionChart{Worst=sorted[0],Hitches=sorted.Count(x=>x>=50),Min=frames.Min(x=>x.Factor),Max=frames.Max(x=>x.Factor),Real=1000*frames.Count/total,Estimated=1000*frames.Sum(x=>x.Factor)/total,Tail=sorted[worst-1],Low=1000/sorted.Take(worst).Average()};
         double elapsed=0;int count=0;
-        foreach(var pair in frames){elapsed+=pair.Item1;count+=pair.Item2;if(elapsed>=490){chart.Values.Add(count*1000/elapsed);count=0;elapsed=0;}}
+        foreach(var pair in frames){elapsed+=pair.Ms;count+=pair.Factor;if(elapsed>=490){chart.Values.Add(count*1000/elapsed);count=0;elapsed=0;}}
         return chart;
     }
 }
 
 partial class Deck {
+    // One read in flight across all games and tabs. Discard results after navigation.
+    bool sampling;
+    CancellationTokenSource reads=new CancellationTokenSource();
+    Preview cached;
+    Game cachedGame;
+    void CancelReads(){
+        CancelHistory();reads.Cancel();reads.Dispose();reads=new CancellationTokenSource();
+        cached=null;cachedGame=null;
+    }
+    sealed class Preview {
+        public Live State;
+        public bool Running;
+        public Insights Scene;
+        public SessionChart Chart;
+        string key;
+        static string Key(Game g,Live state){
+            string k=state.process.id+"|"+state.process.startedAt+"|"+state.Stamp.Ticks;
+            foreach(var name in new[]{"rtx-encore.log","rtx-encore_perf.csv"}){
+                var f=new FileInfo(g.At(@"rtx-encore-logs\"+name));
+                k+=f.Exists?"|"+f.Length+"|"+f.LastWriteTimeUtc.Ticks:"|-";
+            }
+            return k;
+        }
+        public static Preview Read(Game g,Preview old,CancellationToken token){
+            token.ThrowIfCancellationRequested();
+            var p=new Preview{State=Live.Read(g)};
+            if(p.State==null)return p;
+            p.Running=p.State.Running(g);
+            token.ThrowIfCancellationRequested();
+            if(!p.Running){
+                p.key=Key(g,p.State);
+                if(old!=null&&!old.Running&&p.key==old.key)return old;
+            }
+            p.Scene=Insights.Read(g,p.State,p.Running,token);
+            token.ThrowIfCancellationRequested();
+            if(p.Scene!=null&&old!=null&&old.Scene!=null&&old.Chart!=null&&p.State.process.id==old.State.process.id&&
+                p.State.process.startedAt==old.State.process.startedAt&&p.Scene.End==old.Scene.End&&p.Scene.Factor==old.Scene.Factor)
+                p.Chart=old.Chart;
+            else p.Chart=SessionChart.Read(g,p.State,p.Scene,p.Running);
+            return p;
+        }
+    }
+    void RequestPreview(Game g,Action<Preview> show){
+        if(diskStopped||sampling||busy||g!=profile||g.Deferred||page!=0)return;
+        var request=updatePage;
+        var token=reads.Token;
+        var previous=cachedGame==g?cached:null;
+        sampling=true;
+        var dispatcher=view.Dispatcher;
+        ThreadPool.QueueUserWorkItem(delegate{
+            Preview result=null;Exception error=null;
+            try{result=Preview.Read(g,previous,token);}catch(Exception ex){error=ex;}
+            if(dispatcher.HasShutdownStarted)return;
+            dispatcher.BeginInvoke(new Action(delegate{
+                sampling=false;
+                if(IsDisposed||Disposing)return;
+                if(error!=null&&Game.DiskFault(error)){HaltMonitoring();return;}
+                if(!Visible||busy||page!=0||diskStopped)return;
+                if(token.IsCancellationRequested||g!=profile||g!=Selected||request!=updatePage){UpdateDashboard();return;}
+                cached=result;cachedGame=g;
+                try{
+                    show(result??new Preview());
+                    if(error!=null)Notify("Timing unavailable. "+error.Message);
+                }catch(Exception ex){Notify(ex.Message);if(Game.DiskFault(ex))HaltMonitoring();}
+            }));
+        });
+    }
     StackPanel below,heroSlot;
     Game profile;
     Action updatePage;
@@ -88,6 +166,7 @@ partial class Deck {
     void DrawProfile(bool reset){
         var g=Selected;
         if(profile!=g||reset)Get<ScrollViewer>("sheet").ScrollToTop();
+        if(profile!=g)CancelReads();
         profile=g;body.Children.Clear();updatePage=null;
         if(g==null){
             var info=Stack();Gap(info,42);Put(info,Glyph(busy?"\uE895":"\uE721",32,Purple));Gap(info);
@@ -104,8 +183,9 @@ partial class Deck {
     }
     void Section(int tab,bool scroll=true){
         var g=Selected;if(g==null||g!=profile||heroSlot==null)return;
+        if(diskStopped)return;
         if(tab!=0&&(!g.HasEncore||g.Deferred||g.Incomplete||g.Blocked))return;
-        section=tab;updatePage=null;heroSlot.Children.Clear();below.Children.Clear();
+        CancelHistory();section=tab;updatePage=null;heroSlot.Children.Clear();below.Children.Clear();
         if(scroll)Get<ScrollViewer>("sheet").ScrollToTop();
         var hero=new Grid();
         var art=Cover.Read(g.AppId,true);
@@ -130,13 +210,14 @@ partial class Deck {
         gear.Background=InkBrush("#D61D202D");gear.HorizontalAlignment=HorizontalAlignment.Right;gear.VerticalAlignment=VerticalAlignment.Top;gear.Margin=new Thickness(0,18,17,0);
         gear.IsEnabled=!busy;Put(hero,gear);
         bool encore=g.HasEncore&&!g.Blocked&&!g.Deferred&&!g.Incomplete;
-        var actions=Put(heroCopy,Stack(true));
+        var actions=Put(heroCopy,new WrapPanel());
         if(encore){
             Gap(heroCopy,0);actions.Margin=new Thickness(0,21,0,0);
-            foreach(int i in new[]{0,1,2}){
+            foreach(int i in new[]{0,1,3,2}){
                 if(i==2&&!benchmark.Enabled)continue;
-                string[] labels={"Overview","Performance","Auto tune"};string[] icons={"\uE80F","\uE9D9","\uE9E9"};
-                var b=Put(actions,Btn(labels[i],icons[i],()=>Section(i),section==i));b.Margin=new Thickness(0,0,8,0);
+                string[] labels={"Overview","Performance","Auto tune","Session"};string[] icons={"\uE80F","\uE9D9","\uE9E9","\uE823"};
+                var b=Put(actions,Btn(labels[i],icons[i],()=>Section(i),section==i));b.Margin=new Thickness(0,2,6,2);b.Padding=new Thickness(11,7,11,7);
+                b.ToolTip=labels[i]+"   ·   Ctrl+"+(i==3?3:i==2?4:i+1);
                 if(section!=i)b.Background=InkBrush("#E1242734");
             }
         }else if(g.Deferred){
@@ -151,7 +232,7 @@ partial class Deck {
         Gap(below,18);
         if(!encore||busy){Basic(g);return;}
         try{
-            if(section==2)TuningPage(g);else Overview(g,section==1);
+            if(section==3)HistoryPage(g);else if(section==2)TuningPage(g);else Overview(g,section==1);
         }catch(Exception e){updatePage=null;Put(below,Box(CopyBlock("Profile unavailable",e.Message)));}
     }
     void UndoProfile(Game g){
@@ -204,8 +285,8 @@ partial class Deck {
         }
     }
     void UpdateDashboard(){
-        try{if(page==0&&updatePage!=null)updatePage();else if(page==1)UpdateLaunchers();}
-        catch(Exception ex){Notify(ex.Message);if(Game.DiskFault(ex))updatePage=null;}
+        try{if(diskStopped)return;if(page==0&&updatePage!=null)updatePage();else if(page==1)UpdateLaunchers();}
+        catch(Exception ex){Notify(ex.Message);if(Game.DiskFault(ex))HaltMonitoring();}
     }
     static string SizeLabel(int[] size){return size!=null&&size.Length==2?size[0]+" × "+size[1]:"—";}
     static void Graph(Grid plot,SessionChart chart){
@@ -213,9 +294,14 @@ partial class Deck {
         if(values.Count<2)return;
         var layer=new Canvas{Width=540,Height=95};
         double top=Math.Ceiling((values.Max()+3)/10)*10,bottom=Math.Max(0,Math.Floor((values.Min()-3)/10)*10);
+        if(chart.Max>=2&&top>=180&&bottom<240)top=Math.Max(top,250);
         var points=new PointCollection();
         for(int i=0;i<values.Count;i++)points.Add(new Point(i*540.0/(values.Count-1),(top-values[i])*93/(top-bottom)+1));
         for(int i=1;i<4;i++)Put(layer,new Line{X1=0,X2=540,Y1=23*i,Y2=23*i,Stroke=LineColor});
+        if(top>=240&&bottom<=240){
+            double y=(top-240)*93/(top-bottom)+1;
+            Put(layer,new Line{X1=0,X2=540,Y1=y,Y2=y,Stroke=Green,StrokeThickness=1.25,StrokeDashArray=new DoubleCollection{4,4}});
+        }
         var area=new PointCollection(points);area.Add(new Point(540,95));area.Add(new Point(0,95));
         Put(layer,new Polygon{Points=area,Fill=new LinearGradientBrush(Color.FromArgb(92,174,154,255),Color.FromArgb(0,174,154,255),90)});
         Put(layer,new Polyline{Points=points,Stroke=Purple,StrokeThickness=2,StrokeLineJoin=PenLineJoin.Round});
@@ -233,7 +319,15 @@ partial class Deck {
         Put(below,cards);
         var performance=Stack();var right=Stack();
         var a=Box(performance,20);var b=Box(right,20);
-        if(expanded){Put(below,a);Gap(below);Put(below,b);}
+        var evidence=Stack();var sampleLabel=Txt("",12,Muted);
+        var verdict=Txt("",17,White,true);var metering=Txt("",13,Green,true);
+        var load=Txt("",13,Muted);var adviceLine=Txt("",13,White);
+        var hitches=Txt("",12,Muted);
+        if(expanded){
+            Put(below,Box(evidence,18));Gap(below,14);Put(below,a);Gap(below);Put(below,b);
+            Put(evidence,Pair(verdict,sampleLabel));Gap(evidence,9);Put(evidence,metering);
+            Gap(evidence,6);Put(evidence,load);Gap(evidence,8);Put(evidence,adviceLine);
+        }
         else{Put(cards,a);Grid.SetColumn(b,1);Put(cards,b);a.Margin=new Thickness(0,0,8,0);b.Margin=new Thickness(8,0,0,0);}
         statusBadge=Txt("",12,Green,true);
         Put(performance,Pair(Heading("Frame rate","\uE9D9"),statusBadge));Gap(performance,16);
@@ -244,9 +338,10 @@ partial class Deck {
         Gap(performance,15);
         var plot=Put(performance,new Grid{Height=expanded?140:83,ClipToBounds=true});
         Gap(performance,9);
-        var graphNote=Put(performance,Txt("",12,Muted));
+        var graphNote=Put(performance,Txt("Reading local timing…",12,Muted));
         var lows=Txt("",13);var tail=Txt("",13);
-        if(expanded){Divider(performance,15);Put(performance,Pair(lows,tail));Gap(performance,8);Put(performance,Txt("Estimates use the reported multiplier. Displayed frames and input latency are unmeasured.",12,Muted));}
+        if(expanded){Divider(performance,15);Put(performance,Pair(lows,tail));Gap(performance,8);Put(performance,hitches);
+            Gap(performance,8);Put(performance,Txt("The line estimates output from rendered frames and generation. The dashed line marks 240 FPS when in range. Presentation batches measure software timing before the display.",12,Muted));}
         Put(right,Heading("Game profile","\uE713"));Gap(right,19);
         var fg=Fact(right,"Frame generation","Encore");Divider(right);
         var sr=Fact(right,"DLSS model",request);Divider(right);
@@ -281,20 +376,37 @@ partial class Deck {
                 }
             }));reset.HorizontalAlignment=HorizontalAlignment.Left;
         }
-        updatePage=delegate{
-            if(Selected!=g)return;
-            var live=Live.Read(g);isLive=live!=null&&live.Running(g);
-            var chart=live==null?null:SessionChart.Read(g,isLive?live:null);
-            statusBadge.Text=isLive?"●  Live":live==null?"No session":"Last session";statusBadge.Foreground=isLive?Green:Subtle;
+        DateTime due=DateTime.MinValue;
+        Action<Preview> paint=delegate(Preview snapshot){
+            var live=snapshot.State;isLive=snapshot.Running;
+            var chart=snapshot.Chart;var scene=snapshot.Scene;
+            due=DateTime.UtcNow.AddSeconds(isLive?4:live==null?6:12);
+            string at=scene==null?"":scene.End.ToLocalTime().ToString("HH:mm:ss");
+            if(expanded){
+                verdict.Text=scene==null?"Waiting for focused play":scene.Limit+"   ·   "+scene.Factor+"×";
+                sampleLabel.Text=scene==null?"240 FPS goal":"Focused sample   ·   "+at;
+                metering.Text=scene==null?"":scene.Batches<5?"Too few presentation batches":
+                    scene.BatchFps.ToString("F0")+" FPS median   ·   "+scene.HitRate.ToString("F0")+"% of "+scene.Batches+" batches reached 240";
+                load.Text=scene==null?"Play with generation active for about 40 seconds. A stable sample stays visible when you switch back here.":
+                    "GPU "+scene.Gpu.ToString("F1")+" ms at "+scene.Util.ToString("F0")+"%   ·   Simulation "+scene.Sim.ToString("F1")+" ms   ·   Budget "+scene.Budget.ToString("F2")+" ms"+
+                    (scene.Vram>0?"   ·   VRAM "+scene.Vram.ToString("F0")+"%":"");
+                load.ToolTip=scene==null?null:"Medians over 30 seconds of focused play. GPU P90 "+scene.P90.ToString("F1")+" ms. Memory covers the whole GPU.";
+                adviceLine.Text=scene==null?"Requires Encore GPU telemetry and fresh Reflex timings.":scene.Advice(g.AppId);
+                ShowPart(metering,scene!=null);
+            }
+            bool heldSample=isLive&&scene!=null&&(DateTime.UtcNow-scene.End).TotalSeconds>9;
+            statusBadge.Text=heldSample?"Last focused":isLive?"●  Live":live==null?"No session":"Last session";
+            statusBadge.Foreground=heldSample?Amber:isLive?Green:Subtle;
             estimateLabel.Text=chart!=null&&chart.Max==1?"Output FPS (est.)":"Estimated FPS";
             estimate.Text=chart==null?"—":chart.Estimated.ToString(chart.Max==1?"F1":"F0");real.Text=chart==null?"—":chart.Real.ToString("F1");
             plot.Children.Clear();
             if(chart!=null){
-                Graph(plot,chart);graphNote.Text=chart.Mode+"   ·   "+(isLive?"Last 30 seconds":"Previous 30 s sample");
+                Graph(plot,chart);graphNote.Text=chart.Mode+"   ·   "+(scene!=null?"30 s ending "+at:isLive?"Latest 30 seconds":"Previous 30 s sample");
+                hitches.Text=chart.Hitches+" rendered intervals ≥ 50 ms   ·   Slowest "+chart.Worst.ToString("F1")+" ms";
                 lows.Text=chart.Low.ToString("F1")+" FPS   ·   1% low";tail.Text=chart.Tail.ToString("F1")+" ms   ·   P99 frame time";
             }else{
                 var label=Put(plot,Txt(isLive?"Collecting a continuous 30-second sample…":"Start the game to see live timing.",13,Muted));label.HorizontalAlignment=HorizontalAlignment.Center;
-                graphNote.Text="Waiting for timing data";lows.Text=tail.Text="";
+                graphNote.Text="Waiting for timing data";hitches.Text=lows.Text=tail.Text="";
             }
             var gen=isLive?live.frameGeneration:null;
             fg.Text=gen==null?mode:gen.state!="active"?"Off in game":(gen.mode=="dynamic"?"Dynamic":"Active")+(gen.multiplier.HasValue?"  ·  "+gen.multiplier+"×":"");
@@ -304,18 +416,19 @@ partial class Deck {
             sr.Text=String.IsNullOrWhiteSpace(model)?request+" requested":model.ToUpperInvariant();
             res.Text=up==null?"—":(isLive?"":"Last  ")+SizeLabel(up.output);
             nr.Text=isLive&&live.neuralRendering!=null?(live.neuralRendering.state=="active"?"On":live.neuralRendering.state=="off"?"Off":live.neuralRendering.state):File.Exists(g.At(Neural.FileName))?"Runtime ready":"No runtime";
-            tuning.Text=q.Held?"Paused":!Quality.Enabled||!AutoNR.Enabled||!Neural.Enrolled?"Off":q.plan!=null&&q.plan.Final?"Complete":"Enabled";
+            tuning.Text=q.Held?"Paused":!Quality.Enabled||!AutoNR.Enabled||!Neural.Enrolled?"Off":q.Trial!=null&&q.Trial.Active?q.Trial.Phase:q.plan!=null&&(q.plan.Pending||q.plan.Queued!=null)?"Pending":q.plan!=null&&q.plan.Final?"Complete":"Enabled";
             tuning.Foreground=q.Held?Amber:White;
-            heading.Text=q.Held?"Tuning paused for this game":!isLive?"Ready for offline play":gen==null||gen.state!="active"?"Check frame generation":"Session details";
-            note.Text=q.Held?"FrameDeck is monitoring only. Your current settings stay in place.":isLive?live.Guidance(g):"Launch in DX12 with DLSS Frame Generation enabled. You can leave FrameDeck in the tray.";
+            heading.Text=!expanded&&scene!=null?scene.Limit+"   ·   "+(q.Held?"Monitoring only":"240 FPS goal"):q.Held?"Tuning paused for this game":!isLive?"Ready for offline play":gen==null||gen.state!="active"?"Check frame generation":"Session details";
+            note.Text=!expanded&&scene!=null?"GPU "+scene.Gpu.ToString("F1")+" ms   ·   "+scene.Budget.ToString("F2")+" ms budget"+(scene.Batches>=5?"   ·   "+scene.HitRate.ToString("F0")+"% of batches hit 240":"")+"   ·   "+at:q.Held?"FrameDeck is monitoring only. Your current settings stay in place.":isLive?live.Guidance(g):"Launch in DX12 with DLSS Frame Generation enabled. You can leave FrameDeck in the tray.";
             if(expanded){
                 input.Text=SizeLabel(up==null?null:up.render);
                 reset.IsEnabled=!q.Held&&Neural.Enrolled&&AutoNR.Enabled&&!busy&&!g.Comparison.InProgress;
                 comparison.Text=g.Comparison.Result==""?"No matched results yet.":g.Comparison.Result;
-                progress.Text=q.Held?"Neural Rendering tests are paused.":!Neural.Enrolled||!AutoNR.Enabled?"Turn on Neural Rendering tests in Settings.":g.Comparison.Progress;
+                progress.Text=q.MonitorOnly?"Live stats stay available. Automatic tests are off for this game.":q.Held?"Neural Rendering tests are paused.":!Neural.Enrolled||!AutoNR.Enabled?"Turn on Neural Rendering tests in Settings.":g.Comparison.Progress;
                 detailsLive.Text=mode+"   ·   Requested model "+request;
             }
         };
+        updatePage=delegate{if(Selected==g&&DateTime.UtcNow>=due)RequestPreview(g,paint);};
         updatePage();
     }
     bool Ask(string question,string caption){
@@ -331,8 +444,13 @@ partial class Deck {
         var grid=Stack();Gap(below,16);Put(below,Box(grid));
         Put(grid,Heading("Test results","\uE9D9"));Gap(grid);
         var data=Put(grid,Stack());Gap(grid,9);
-        Put(grid,Txt("Target 240 FPS including generated frames. Each result uses three matched 30-second samples.",12,Muted));
+        Put(grid,Txt("At goal shows the weakest of three 30 s tests. A pass needs 60 rendered and 240 estimated FPS in at least 90% of one-second intervals, plus stable frame times. Older results lack this check.",12,Muted));
         Gap(below,15);var row=Put(below,new WrapPanel());
+        var hold=Put(row,Btn(q.MonitorOnly?"Leave monitor mode":"Monitor only",null,()=>{
+            if(busy||Selected!=game)return;
+            if(q.MonitorOnly&&!Ask("Allow automated tests again when eligible? Any separate safety pause stays in place.","Leave monitor mode"))return;
+            q.SetMonitorOnly(!q.MonitorOnly);Section(2);
+        }));
         var enable=Put(row,Btn("Open settings","\uE713",()=>Navigate(2),true));
         var retest=Put(row,Btn("Retest game","\uE72C",()=>{
             if(!Neural.Enrolled||!AutoNR.Enabled||!Quality.Enabled){Navigate(2);return;}
@@ -354,31 +472,33 @@ partial class Deck {
         string key=null;
         updatePage=delegate{
             var s=Live.Read(game);bool running=s!=null&&s.Running(game);
-            label.Text=q.Held?"Paused for this game":Clean(q.Summary());
-            progress.Text=q.Held?"No automatic changes are scheduled. Retest after closing the game to resume.":q.CanTestMenu?"The next change applies after exit. To test sooner, apply only the queued change in the game, then choose Test menu edit.":Clean(q.Progress);
+            label.Text=q.MonitorOnly?"Monitor only":q.Held?"Paused for this game":Clean(q.Summary());
+            progress.Text=q.MonitorOnly?"Choose Leave monitor mode to allow tests again. A separate pause stays in place.":q.Held?"No automatic changes are scheduled. Retest after closing the game to resume.":q.CanTestMenu?"The next change applies after exit. To test sooner, apply only the queued change in the game, then choose Test menu edit.":Clean(q.Progress);
             graphics.Text=Clean(q.GraphicsSummary);load.Text=Clean(q.LastLoad);
             bool enabled=Neural.Enrolled&&AutoNR.Enabled&&Quality.Enabled;
             ShowPart(enable,!enabled);
-            ShowPart(retest,enabled&&q.plan!=null);
-            ShowPart(restore,q.plan!=null);
+            hold.IsEnabled=!busy;
+            ShowPart(hold,!q.Held||q.MonitorOnly);
+            ShowPart(retest,!q.MonitorOnly&&enabled&&q.plan!=null);
+            ShowPart(restore,!q.MonitorOnly&&q.plan!=null);
             ShowPart(load,!String.IsNullOrWhiteSpace(load.Text));
             retest.IsEnabled=restore.IsEnabled=!running&&!busy;undoNative.IsEnabled=!running&&!busy;
-            ShowPart(undoNative,q.Trial!=null&&q.Trial.Steps.Any(x=>x.Applied||x.Started)&&!q.plan.Pending);
+            ShowPart(undoNative,!q.MonitorOnly&&q.Trial!=null&&q.Trial.Steps.Any(x=>x.Applied||x.Started)&&!q.plan.Pending);
             ShowPart(test,q.CanTestMenu&&running);
             hint.Text=running?"Close the game before retesting or restoring settings.":"Global automation controls are in Settings.";
             string next=q.plan==null?"":q.plan.Rows.Count+"|"+q.plan.Ignored.Count+"|"+q.plan.Final+"|"+q.plan.Current;
             if(next==key)return;key=next;data.Children.Clear();
             if(q.plan==null||q.plan.Rows.Count+q.plan.Ignored.Count==0){Put(data,Txt("No completed trials yet.",14,Muted));return;}
             var best=q.plan.Best();
-            Scores(data,new[]{"Model & scale","Est. FPS","Real FPS","1% low","P99","Limit","Result"},Muted);
-            foreach(var r in q.plan.Rows)Scores(data,new[]{QualityPlan.Name(r.Actual),r.Output.ToString("F1"),r.Real.ToString("F1"),r.Low.ToString("F1"),r.Tail.ToString("F1")+" ms",r.Limit??"—",(r==best?"Best · ":"")+(r.Pass?"Pass":r.Output<240?"Below 240":"Pacing")},r==best?Green:White);
-            foreach(var skipped in q.plan.Ignored)Scores(data,new[]{QualityPlan.Name(skipped),"—","—","—","—","—","Unverified"},Muted);
+            Scores(data,new[]{"Model & scale","Est. FPS","Real FPS","1% low","P99","At goal","Limit","Result"},Muted);
+            foreach(var r in q.plan.Rows)Scores(data,new[]{QualityPlan.Name(r.Actual),r.Output.ToString("F1"),r.Real.ToString("F1"),r.Low.ToString("F1"),r.Tail.ToString("F1")+" ms",r.HasCoverage?r.Coverage.ToString("F0")+"%":"—",r.Limit??"—",(r==best?"Best · ":"")+(r.Pass?"Pass":r.Output<240?"Below 240":!r.HasCoverage?"Retest":"Pacing")},r==best?Green:White);
+            foreach(var skipped in q.plan.Ignored)Scores(data,new[]{QualityPlan.Name(skipped),"—","—","—","—","—","—","Unverified"},Muted);
         };
         updatePage();
     }
     static void Scores(StackPanel table,string[] values,Brush color){
         var grid=Put(table,new Grid());
-        double[] sizes={1.6,1,1,.85,.95,1.25,1.45};
+        double[] sizes={1.55,.88,.84,.76,.92,.8,1,1.38};
         for(int i=0;i<values.Length;i++){
             grid.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(sizes[i],GridUnitType.Star)});
             var t=Put(grid,Txt(values[i],12,color,true));t.Margin=new Thickness(0,6,5,6);Grid.SetColumn(t,i);
@@ -424,7 +544,7 @@ partial class Deck {
         Put(row,Btn("NVIDIA App","\uE8A7",()=>OpenNvidia(null,null)));
         Put(row,Btn("Encore guide","\uE8A7",()=>System.Diagnostics.Process.Start("https://github.com/SilyNoMeta/rtx-encore/blob/v2.7.0/docs/SETTINGS.md")));
         foreach(Button b in row.Children)b.Margin=new Thickness(0,0,9,4);
-        Gap(globalBody);Put(globalBody,Txt("FrameDeck 12    ·    Ctrl + F to search    ·    F5 to rescan    ·    Esc to go back",12,Muted));
+        Gap(globalBody);Put(globalBody,Txt("FrameDeck 13    ·    Ctrl + 1–4 for game tabs    ·    Ctrl + F to search    ·    F5 to rescan    ·    Esc to go back",12,Muted));
     }
     readonly TextBlock[] launcherConfig=new TextBlock[2],launcherReading=new TextBlock[2];
     void LauncherPage(){

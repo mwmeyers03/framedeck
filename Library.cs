@@ -24,7 +24,7 @@ partial class Deck : Form {
     List<string> drives=new List<string>(),extra=new List<string>();
     bool busy;
     readonly string prefs=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"FrameDeck","exclude.txt");
-    Game Selected {get{return list.SelectedItem as Game;}}
+    Game Selected {get{return busy||list==null?null:list.SelectedItem as Game;}}
     string Home {get{return Path.GetDirectoryName(prefs);}}
     readonly Timer watch=new Timer{Interval=2000};
     readonly NotifyIcon tray=new NotifyIcon{Text="FrameDeck  •  Click to open",Icon=SystemIcons.Application};
@@ -42,9 +42,16 @@ partial class Deck : Form {
     static bool playNow;
     void RestoreDeck(){
         if(IsDisposed)return;
-        Show();WindowState=FormWindowState.Normal;Activate();FollowGame();
+        if(view==null){
+            WindowState=FormWindowState.Normal;InitializeStudio();ShowInTaskbar=true;
+            BusyState();
+            if(busy)DrawProfile(true);
+        }
+        Show();WindowState=FormWindowState.Normal;Activate();
+        if(!busy&&indexed!=games)Filter();else FollowGame();
     }
     void MinimizeDeck(){
+        if(typing!=null&&typing.IsEnabled){typing.Stop();indexed=null;}
         tray.Visible=true;Hide();
         if(!announced){
             tray.ShowBalloonTip(3000,"FrameDeck is in the tray","Click the tray icon to reopen. Encore keeps logging with the game overlay hidden.",ToolTipIcon.Info);
@@ -56,10 +63,25 @@ partial class Deck : Form {
         RestoreDeck();
         Navigate(1);
     }
+    void OpenTrayTab(int tab){
+        RestoreDeck();
+        if(busy||diskStopped){Notify("Finish loading your game library first.");return;}
+        var candidate=VerifiedEncore(lastGame)&&games.Contains(lastGame)?lastGame:VerifiedEncore(Selected)?Selected:games.FirstOrDefault(VerifiedEncore);
+        if(candidate==null){Notify("Choose a verified Encore game first.");return;}
+        try{ShowGame(candidate,tab);}
+        catch(Exception ex){Notify(ex.Message);if(Game.DiskFault(ex))HaltMonitoring();}
+    }
+    bool diskStopped;
+    void HaltMonitoring(){
+        diskStopped=true;CancelReads();updatePage=null;
+        Notify("Disk error. Monitoring stopped. Exclude the affected drive before scanning again.");
+    }
     void WatchGame(object sender,EventArgs e){
-        if(Visible&&!busy)UpdateDashboard();
         if(wake!=null&&wake.WaitOne(0))RestoreDeck();
-        if(!busy&&DateTime.UtcNow>=recoveryDue){
+        if(busy||diskStopped)return;
+        if(view!=null&&Visible&&finder==null)UpdateDashboard();
+        if(diskStopped)return;
+        if(DateTime.UtcNow>=recoveryDue){
             recoveryDue=DateTime.UtcNow.AddSeconds(8);
             foreach(bool gta in new[]{true,false}){
                 var report=launchers.Poll(gta);
@@ -68,14 +90,14 @@ partial class Deck : Form {
                 tray.ShowBalloonTip(6000,gta?"FrameDeck   /   VODKA":"FrameDeck   /   Lichii",report,ToolTipIcon.Info);
                 Notify(report);
             }
-            foreach(var g in games.Where(x=>x.HasEncore&&!x.Deferred&&!x.Blocked&&x.Info.Eligible)){
+            foreach(var g in games.Where(VerifiedEncore)){
                 try{
                     if(AutoNR.Pending(g)!=null&&AutoNR.Recover(g)){
                         g.Comparison.Recovered();
                         Notify(g.Name+" • Interrupted NR test restored.");
                     }
-                    if(Neural.Enrolled&&AutoNR.Enabled&&Quality.Enabled&&!g.Incomplete&&Neural.Managed(g))g.Tuning.Closed();
-                }catch(Exception ex){Notify(ex.Message);g.PauseTuning(ex.Message);if(Game.DiskFault(ex)){watch.Stop();return;}}
+                    if(Neural.Enrolled&&AutoNR.Enabled&&Quality.Enabled&&!g.TuningPaused&&Neural.Managed(g))g.Tuning.Closed();
+                }catch(Exception ex){Notify(ex.Message);g.PauseTuning(ex.Message);if(Game.DiskFault(ex)){HaltMonitoring();return;}}
             }
         }
         var active=busy||!Neural.Enrolled||!AutoNR.Enabled?null:Compare.Focus(games);
@@ -91,11 +113,10 @@ partial class Deck : Form {
             if(msg==null)return;
             tray.Visible=true;
             tray.ShowBalloonTip(6000,"FrameDeck   /   "+active.Name,msg,ToolTipIcon.Info);
-            if(!busy&&!Visible&&list.Items.Contains(active))list.SelectedItem=active;
             Notify(msg);
         }catch(Exception ex){
             active.Comparison.Pause();active.Comparison.Progress=ex.Message;active.PauseTuning(ex.Message);
-            if(Game.DiskFault(ex)){watch.Stop();Notify("Disk error. Live monitoring stopped.");}
+            if(Game.DiskFault(ex)){HaltMonitoring();Notify("Disk error. Live monitoring stopped.");}
         }
     }
     void ToggleNeural(object sender,EventArgs e){
@@ -170,7 +191,10 @@ partial class Deck : Form {
 
 
     public Deck(){
-        InitializeStudio();
+        if(playNow){
+            // Keep the sign-in path free of WPF layout, decoding and chart work.
+            Text="FrameDeck";ShowInTaskbar=false;WindowState=FormWindowState.Minimized;announced=true;
+        }else InitializeStudio();
         Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath)??SystemIcons.Application;
         tray.Icon=Icon;
         if(AutoInstall.Dynamic(Home))encoreZip=AutoInstall.Read(Home)??encoreZip;else zip=AutoInstall.Read(Home)??zip;UpdateAuto();
@@ -178,28 +202,24 @@ partial class Deck : Form {
         var menu=new ContextMenuStrip{BackColor=PanelColor,ForeColor=Color.White,ShowImageMargin=false,Font=new Font("Segoe UI",10),Renderer=new TrayTheme()};
         menu.Items.Add("Open FrameDeck",null,delegate{RestoreDeck();});
         menu.Items.Add("GTA + Lichii FG",null,ShowLaunchers);
-        menu.Items.Add("Auto tune results",null,delegate{
-            RestoreDeck();
-            var candidate=lastGame??(Selected!=null&&Selected.HasEncore?Selected:games.FirstOrDefault(x=>x.HasEncore&&!x.Deferred));
-            if(candidate==null||busy){Notify("Choose a managed Encore game first.");return;}
-            try{ShowGame(candidate,2);}
-            catch(Exception ex){MessageBox.Show(this,ex.Message);}
-        });
+        menu.Items.Add("Session report",null,delegate{OpenTrayTab(3);});
+        menu.Items.Add("Auto tune results",null,delegate{OpenTrayTab(2);});
         menu.Items.Add("In-game shortcuts",null,delegate{
             try{
-                var keys=games.Where(x=>x.HasEncore&&!x.Deferred).Select(x=>x.Name+"\n"+Neural.Shortcuts(x,false)).ToArray();
+                if(busy){Notify("Wait for the scan to finish.");return;}
+                var keys=games.Where(VerifiedEncore).Select(x=>x.Name+"\n"+Neural.Shortcuts(x,false)).ToArray();
                 MessageBox.Show(keys.Length==0?"No managed Encore games loaded.":String.Join("\n\n",keys),"FrameDeck   /   In-game shortcuts");
             }catch(Exception ex){MessageBox.Show(ex.Message,"In-game shortcuts");}
         });
-        menu.Items.Add("Exit FrameDeck",null,delegate{RestoreDeck();Close();});
+        menu.Items.Add("Exit FrameDeck",null,delegate{if(busy)RestoreDeck();Close();});
         foreach(ToolStripItem item in menu.Items)item.Padding=new Padding(12,6,12,6);
         tray.ContextMenuStrip=menu;
         tray.MouseClick+=delegate(object sender,MouseEventArgs e){if(e.Button==MouseButtons.Left)RestoreDeck();};
         tray.BalloonTipClicked+=delegate{RestoreDeck();};
         Resize+=delegate{if(WindowState==FormWindowState.Minimized)MinimizeDeck();else if(Visible)tray.Visible=false;};
         watch.Tick+=WatchGame;
-        FormClosed+=delegate{watch.Dispose();tray.Visible=false;tray.Dispose();menu.Dispose();};
-        RefreshDetails();
+        FormClosed+=delegate{CancelReads();if(typing!=null)typing.Stop();watch.Dispose();tray.Visible=false;tray.Dispose();menu.Dispose();};
+        if(!playNow)RefreshDetails();
         Shown+=delegate{
             watch.Start();
             if(playNow){
@@ -211,8 +231,7 @@ partial class Deck : Form {
                         Notify("Choose Drives to load your library.");return;
                     }
                     drives=new List<string>{drive};primaryOnly=true;
-                    games=Catalog.Read(steam,null);
-                    Filter();
+                    LoadLibrary(true);
                 }catch(Exception ex){Notify(ex.Message);}
                 return;
             }
@@ -258,21 +277,48 @@ partial class Deck : Form {
             catch(Exception ex){Notify(ex.Message);return;}
         }
         if(drives.Count==0){ChooseDrives();return;}
+        LoadLibrary(false);
+    }
+    void LoadLibrary(bool trayStartup){
+        if(busy)return;
         var warnings=new List<string>();
-        busy=true;BusyState();
-        Notify("Checking libraries on "+String.Join(", ",drives)+" …");RefreshDetails();
+        var roots=new List<string>(drives);var folders=new List<string>(extra);
+        preferred=Selected;
+        busy=true;CancelReads();RetireLibrary();BusyState();
+        Notify("Checking libraries on "+String.Join(", ",roots)+" …");
         var worker=new System.ComponentModel.BackgroundWorker();
-        worker.DoWork+=delegate(object sender,System.ComponentModel.DoWorkEventArgs e){var found=Catalog.Scan(DefaultRoot(),drives,extra,warnings);
-            AutoInstall.Run(Home,found,warnings);
-            e.Result=found;};
+        worker.DoWork+=delegate(object sender,System.ComponentModel.DoWorkEventArgs e){
+            string steam=DefaultRoot();
+            if(trayStartup&&!roots.Contains(Path.GetPathRoot(steam),StringComparer.OrdinalIgnoreCase))
+                throw new IOException("Steam moved. Review selected libraries.");
+            var found=trayStartup?Catalog.Read(steam,null):Catalog.Scan(steam,roots,folders,warnings);
+            if(!trayStartup)AutoInstall.Run(Home,found,warnings);
+            foreach(var g in found)SnapshotMod(g);
+            e.Result=found;
+        };
         worker.RunWorkerCompleted+=delegate(object sender,System.ComponentModel.RunWorkerCompletedEventArgs e){
+            worker.Dispose();
             if(IsDisposed)return;
-            busy=false;BusyState();
             games=e.Error==null?(List<Game>)e.Result:new List<Game>();
+            if(e.Error==null)diskStopped=false;else if(Game.DiskFault(e.Error))HaltMonitoring();
+            busy=false;BusyState();
             Notify(e.Error!=null?(Game.DiskFault(e.Error)?"Disk error. Scan stopped. Exclude the affected drive before retrying. ":"")+e.Error.Message:warnings.Count>0?String.Join(" · ",warnings.Take(2)):"");
-            Filter();
+            if(view!=null&&Visible)Filter();
         };
         worker.RunWorkerAsync();
+    }
+    // This snapshot is presentation-only. Mutating actions always check the
+    // actual files and game identity through Package and Encore again.
+    static void SnapshotMod(Game g){
+        g.ListedManaged=!g.Deferred&&!g.HasEncore&&g.Dir!=null&&
+            (g.Current!=0||g.CanChange||Package.Managed(g));
+    }
+    static bool VerifiedEncore(Game g){
+        return g!=null&&g.HasEncore&&!g.Blocked&&!g.Deferred&&!g.Incomplete&&g.Info.Eligible;
+    }
+    void RefreshGame(Game g){
+        if(busy||!games.Contains(g))return;
+        g.Inspect();SnapshotMod(g);indexed=null;Filter();
     }
     void Browse(object sender,EventArgs e){
         if(busy)return;
@@ -282,20 +328,21 @@ partial class Deck : Form {
                 MessageBox.Show("Use Drives to enable the local disk, then choose a library folder.");return;
             }
             if(!extra.Contains(d.SelectedPath))extra.Add(d.SelectedPath);
-            search.Clear();filter=0;Scan();
+            filling=true;search.Clear();filling=false;filter=0;Scan();
         }
     }
     static string Drive(Game g){return Path.GetPathRoot(g.Library??g.Root??"").TrimEnd('\\');}
     internal static string Badge(Game g){
         if(g.External!="")return g.External+(g.Deferred?" (cached)":"");
         if(g.Deferred)return "Cached";
-        if(g.HasEncore)return "RTX Encore";
-        if(Package.Managed(g))return g.Current==0?"Check files":g.Current<0?"Trial active":"Installed "+TrialResult.Name(g.Current);
+        if(g.HasEncore)return VerifiedEncore(g)?"RTX Encore":"Check Encore";
+        if(g.ListedManaged||g.Current!=0||g.CanChange)return g.Current==0?"Check files":g.Current<0?"Trial active":"Installed "+TrialResult.Name(g.Current);
         if(g.Ready)return "Can install";
         if(g.FoundFG)return "FG blocked";
         return g.FoundSR?"SR only":"No FG";
     }
     void RefreshDetails(bool reset=true){
+        if(busy||view==null)return;
         var g=Selected;bool installed=Package.Managed(g),canEdit=installed&&g.CanChange;
         bool coexist=Encore.KnownLayout(g);
         bool dynamicEligible=g!=null&&(g.Ready||coexist)&&Encore.Candidate(g);
@@ -333,7 +380,6 @@ partial class Deck : Form {
         if(g!=null&&!installed&&!g.Deferred)activity.Text=Encore.DynamicReason(g);
         if(dynamicEligible&&factor.SelectedIndex==3){
             primary.Text="Install Encore";primary.Enabled=!busy;
-            activity.Text=Encore.DynamicReason(g);
             if(coexist){
                 primary.Text="Add Encore alongside";factor.Enabled=false;
                 reason.Text="Existing mods detected. You can add Encore separately. Check compatibility in game and use Remove mod for rollback.";
@@ -349,11 +395,11 @@ partial class Deck : Form {
         }
         if(g!=null&&g.HasEncore){
             activity.Text=g.Activity;
-            primary.Text="Live results   /   Auto NR";primary.Enabled=!busy;
+            primary.Text="Live results   /   Auto NR";primary.Enabled=VerifiedEncore(g);
             undo.Text="Restore SM86";undo.Enabled=!busy&&g.CanRestore;
             remove.Enabled=!busy;
-            choose.Visible=true;choose.Text="Use LSFG";choose.Enabled=!busy;
-            benchmark.Text="Auto tune · 240";benchmark.Enabled=!busy&&!g.Blocked&&!g.Incomplete&&g.Info.Eligible;
+            choose.Visible=true;choose.Text="Use LSFG";choose.Enabled=VerifiedEncore(g);
+            benchmark.Text="Auto tune · 240";benchmark.Enabled=VerifiedEncore(g);
         }
         if(RuntimeSet.Active(g)){
             undo.Text="Restore originals";undo.Enabled=!busy;
@@ -378,7 +424,7 @@ partial class Deck : Form {
         if(g.HasEncore){RestoreRuntime(true);return;}
         try{using(var dialog=new Fallback(g))dialog.ShowDialog(this);}
         catch(Exception ex){MessageBox.Show(this,ex.Message,"LSFG Adaptive");}
-        finally{g.Inspect();Filter();}
+        finally{RefreshGame(g);}
     }
     void RunBenchmark(object sender,EventArgs e){
         var g=Selected;if(busy||g==null)return;
@@ -390,7 +436,7 @@ partial class Deck : Form {
         if(!Package.Managed(g))return;
         try{using(var dialog=new Benchmark(g,Home))dialog.ShowDialog(this);}
         catch(Exception ex){MessageBox.Show(this,ex.Message,"Benchmark");}
-        finally{g.Inspect();Filter();}
+        finally{RefreshGame(g);}
     }
     void OpenFolder(object sender,EventArgs e){
         var g=Selected;
@@ -418,7 +464,7 @@ partial class Deck : Form {
     void Execute(Game g,Func<string> action){
         try{UseWaitCursor=true;string msg=action();if(msg!=null)MessageBox.Show(this,msg,"FrameDeck");}
         catch(Exception ex){MessageBox.Show(this,ex.Message,"Operation stopped");}
-        finally{UseWaitCursor=false;g.Decision="";g.Inspect();Filter();}
+        finally{UseWaitCursor=false;g.Decision="";RefreshGame(g);}
     }
     void Apply(object sender,EventArgs e){
         var g=Selected;if(busy||g==null)return;
@@ -505,6 +551,7 @@ static class AutoInstall {
             if(!g.Ready||g.Deferred||Package.Managed(g)||!g.Info.Eligible||g.Blocked||g.Incomplete||!g.FoundFG)continue;
             try{
                 if(File.Exists(HoldPath(home,g))){g.Reason="Auto-install paused after manual removal. Use Install to add this title again.";continue;}
+                if(g.TuningPaused){g.Reason="Tuning paused. No automatic setup changes.";continue;}
                 if(!File.Exists(zip)){warnings.Add("Auto paused. Choose the trusted ZIP again.");break;}
                 if(Lossless.Active(g)){g.Reason="Auto-install paused for Lossless Scaling Auto Scale.";continue;}
                 if(dynamicMode){

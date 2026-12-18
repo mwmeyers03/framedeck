@@ -42,8 +42,8 @@ class BenchTests {
                     neuralRendering=new Live.Feature{state=initial?"active":"off"}};
                 int sends=0,passes=0;
                 bool mode=initial;
-                var c=new Compare(g);
-                c.Fixture=delegate{passes++;return Sample(4,240,mode?(fits?14:24):13);};
+                var c=new Compare(g){DisplayRate=()=>144};
+                c.Fixture=delegate{passes++;return Sample(4,144,mode?(fits?14:24):13);};
                 c.Send=delegate(Live live,bool from){Check(mode==from,"toggle direction");sends++;return true;};
                 DateTime now=DateTime.UtcNow;
                 Action<int> tick=delegate(int seconds){s.neuralRendering.state=mode?"active":"off";c.Advance(s,now.AddSeconds(seconds),mode);};
@@ -54,11 +54,13 @@ class BenchTests {
                 if(fits==initial){mode=initial;tick(84);}
                 Check(passes==2&&sends==(fits==initial?2:1)&&AutoNR.Pending(g)==null,"two passes and verify final state");
                 Check(c.Result.StartsWith(fits?"NR ON":"NR OFF"),"winner");
-                var reload=new Compare(g){Fixture=c.Fixture,Send=c.Send};
+                var reload=new Compare(g){Fixture=c.Fixture,Send=c.Send,DisplayRate=()=>144};
                 s.process.id++;
                 for(int i=90;i<=144;i+=2)reload.Advance(s,now.AddSeconds(i),mode);
                 Check(passes==2&&reload.Result==c.Result,"no repeat at next launch");
-                reload.Reset();mode=initial;c=reload;
+                Check(reload.Matches(s),"saved comparison at 144 Hz");
+                reload.DisplayRate=()=>239;Check(!reload.Matches(s),"new monitor");
+                reload.DisplayRate=()=>144;reload.Reset();mode=initial;c=reload;
                 for(int i=150;i<=220;i+=2)tick(i);
                 Check(sends==(fits==initial?3:2)&&AutoNR.Pending(g)==initial&&c.Progress.Contains("did not confirm"),"no blind retries");
                 AutoNR.Clear(g);
@@ -67,7 +69,26 @@ class BenchTests {
                 s.superResolution.output=new[]{1920,1080};tick(262);
                 Check(c.Progress.Contains("discarded")&&AutoNR.Pending(g)==initial,"settings mismatch");
                 AutoNR.Clear(g);
+                c.Reset();mode=initial;s.process.id++;sends=0;
+                c.Send=delegate{sends++;return false;};
+                for(int i=300;i<=338;i+=2)tick(i);
+                Check(sends==1&&AutoNR.Pending(g)==null,"no pending journal on refused first send");
+                c.Send=delegate{sends++;return true;};tick(340);mode=!initial;tick(342);
+                c.Pause();mode=initial;tick(344);
+                Check(sends==2&&AutoNR.Pending(g)==null&&c.Progress.Contains("Manual"),"preserve user NR override after focus returns");
+                c.Reset();mode=initial;s.process.id++;sends=0;
+                c.Fixture=()=>Sample(4,144,15);
+                c.GuardFixture=()=>new TrialResult{Render=12};
+                for(int i=400;i<=438;i+=2)tick(i);
+                mode=!initial;for(int i=440;i<=450;i+=2)tick(i);
+                Check(sends==2&&AutoNR.Pending(g)==initial,"NR collapse returns once");
+                mode=initial;tick(452);tick(490);
+                Check(sends==2&&AutoNR.Pending(g)==null&&c.Progress.Contains("Major slowdown")&&!c.Selected.HasValue,"NR recovery verified without score");
             }
+            string telemetry="[2026-01-01 12:00:00.000] [GPU-PERF] sample=1 foreground=";
+            Check(!Compare.GameplayLine(telemetry+"0",DateTime.MinValue,false),"lost focus invalidates benchmark");
+            Check(!Compare.GameplayLine(telemetry+"1 fg_actual_multiplier=1",DateTime.MinValue,false)&&
+                Compare.GameplayLine(telemetry+"1 fg_actual_multiplier=1",DateTime.MinValue,true),"slowdown guard still sees 1x");
             Console.WriteLine("PASS • shortcut bindings, NR on/off wins from both initial states, verified switches, stale transitions, interrupted trials and restart memory");
         }finally{RuntimeSet.Home=home;Directory.Delete(path,true);}
     }
@@ -91,6 +112,28 @@ class BenchTests {
         Directory.CreateDirectory(path);RuntimeSet.Home=path;
         try{
             var g=new Game{AppId="1122"};var q=g.Tuning;
+            q.SetMonitorOnly(true);
+            Check(new Quality(g).MonitorOnly&&q.Held,"monitor preference persists before tuning");
+            q.SetMonitorOnly(false);Check(new Quality(g).plan==null,"clean release before first measurement");
+            var fake=new Game{AppId="3768760",Root=path,Dir=path,Exe=Path.Combine(path,"007FirstLight.exe")};
+            fake.Tuning.plan=Quality.Begin(live,"k/game","k/balanced");
+            fake.Tuning.plan.Paused=true;fake.Tuning.Save();
+            fake.Tuning.SetMonitorOnly(true);fake.Tuning.SetMonitorOnly(false);
+            var copy=new Game{AppId=fake.AppId,Exe=fake.Exe,Root=path,Dir=path,Plugin=path};
+            copy.Info.Id=copy.AppId;copy.Info.Type="Game";
+            Check(copy.TuningPaused&&Router.Choose(path,copy,null)==Route.Keep,"preserve separate pause on rescan");
+            copy.HasEncore=copy.FoundSR=copy.Info.OfflineEvidence=true;copy.Info.Tags.Add(2);
+            var warnings=new List<string>();Neural.Enroll(path,true);
+            Check(!Neural.CanAutomate(copy),"paused setup not eligible");
+            Neural.Run(path,new[]{copy},warnings);
+            Check(warnings.Count==0&&copy.NeuralStatus=="","skip paused neural setup");
+            File.WriteAllText(Path.Combine(path,"FrameDeck-Encore.txt"),"invalid");
+            copy.Inspect();Check(copy.HasEncore&&copy.Incomplete&&!copy.CanRestore&&copy.Reason.Contains("Encore check failed"),"unverified backup");
+            var factors=Enumerable.Range(0,2500).Select(i=>i*12/1000%2==0?4:2).ToList();
+            var jitter=TrialResult.Measure(Enumerable.Repeat(12.0,2500).ToList(),4,240,"G","R",factors);
+            Check(jitter.Output>240&&jitter.Coverage>45&&jitter.Coverage<55&&
+                !QualityRow.From("k/game","k/game",new[]{jitter,jitter,jitter}).Pass,"fast mean cannot mask weak seconds");
+            Check(Sample(4,240,1000.0/60).Coverage==100,"60 FPS bin boundary");
             q.plan=Quality.Begin(live,"k/game","k/balanced");
             q.Record("k/balanced",fail);
             var p=new Quality(g).plan;
@@ -126,6 +169,12 @@ class BenchTests {
         var miss=Sample(4,240,17);miss.GpuBusy=99;miss.HotThread=51;miss.Vram=92;
         var rows=new[]{miss,miss,miss};
         var baseline=QualityRow.From("k/balanced","k/game",rows);p.Rows.Add(baseline);p.Optimize();
+        var rescue=Quality.Begin(s,"k/game","k/balanced");rescue.Rows.Add(baseline);
+        Check(!rescue.ScheduleRecovery(new TrialResult{Render=12}),"skip current winner");
+        rescue.Current="m/performance";
+        Check(!rescue.ScheduleRecovery(null)&&!rescue.ScheduleRecovery(new TrialResult{Render=42}),"no noisy restore");
+        Check(rescue.ScheduleRecovery(new TrialResult{Render=12})&&rescue.StopAfterReturn&&rescue.Queued=="k/game"&&!Quality.MaySwap(rescue),"severe DLSS exit-only recovery");
+        rescue.Validate();
         Check(baseline.Limit=="GPU likely"&&p.Queued=="m/game"&&p.Target=="m/balanced","single variable trial");
         Check(!Quality.Matches(p,s)&&Quality.MaySwap(p),"verify live model");
         s.superResolution.preset="M";
@@ -169,18 +218,20 @@ class BenchTests {
         foreach(string label in new[]{"Mixed","Unknown","Cap / wait?","CPU likely"})Check(GameGraphics.Pick("3768760",label,v,empty)==null,"skip ambiguous loads and low detail");
         var basis=new QualityRow{Actual="k/balanced",Request="k/game",Real=55,Output=220,Low=39,Tail=23,Measured=true,Limit="GPU likely"};
         var trial=new GraphicsTrial();
-        Check(trial.Queue("3768760",basis,v)&&trial.Step.Name=="ShadowQuality"&&v["ShadowQuality"]==4,"one GPU step");
+        Check(trial.Queue("3768760",basis,v)&&trial.Step.Name=="VolumetricFogQuality"&&v["ShadowQuality"]==4,"one GPU step");
         Check(trial.MatchesEdit(trial.Step.After,basis.Request,basis.Actual)&&
             !trial.MatchesEdit(trial.Step.After,"j/game",basis.Actual)&&
             !trial.MatchesEdit(trial.Step.Before,basis.Request,basis.Actual),"exact live menu trial");
         var rows=Enumerable.Range(0,110).Select(i=>i+","+(i*80)+",80,"+(i<40?1:4)+",Ada,dlssg-getstate,NA,NA,NA,NA,NA").ToArray();
         var drop=Compare.Sample(new StringReader(String.Join("\n",rows)),240,"",null,true);
         trial.Phase="Testing";
-        Check(drop!=null&&trial.Slow(drop.Render)&&!trial.Slow(33)&&
+        Check(drop!=null&&!Quality.ReadyForSwap(drop)&&trial.Slow(drop.Render)&&!trial.Slow(33)&&
             Compare.Sample(new StringReader(String.Join("\n",rows.Take(70))),240,"",null,true)==null&&
             Compare.Sample(new StringReader(String.Join("\n",rows)),240,"")==null,"slowdown guard isolated from scoring");
         trial.Phase="Queued";
-        Check(trial.Queue("3768760",basis,v)&&trial.Step.Name=="VolumetricFogQuality"&&!trial.Queue("3768760",basis,v),"bounded fallback");
+        Check(!trial.Queue("3768760",basis,v),"preserve Ultra shadows");
+        v["ShadowQuality"]=3;trial=new GraphicsTrial();
+        Check(trial.Queue("3768760",basis,v)&&trial.Queue("3768760",basis,v)&&trial.Step.Name=="ShadowQuality"&&!trial.Queue("3768760",basis,v),"bounded fallback");
         var result=new QualityRow{Actual=basis.Actual,Request=basis.Request,Real=61,Output=244,Low=42,Tail=22};
         Check(GraphicsTrial.Improve(basis,result),"keep a clear gain");
         result.Low=34;Check(!GraphicsTrial.Improve(basis,result),"reject bad lows");
@@ -204,6 +255,31 @@ class BenchTests {
             !RendererFG.Generating(RendererFG.Activity(report+"\nFrame generation (LSFG) idle"))&&!RendererFG.Generating(RendererFG.Activity(ls)),"generation evidence");
         Console.WriteLine("PASS • launcher profiles, scoped rollback, confirmed generation, menu matches and 8-second slowdown guard");
     }
+    static void InsightTests(){
+        var start=new DateTime(2026,1,1,0,0,0,DateTimeKind.Utc);
+        var lines=new List<string>();
+        for(int i=0;i<45;i++){
+            string stamp="["+start.AddSeconds(i).ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss.fff",System.Globalization.CultureInfo.InvariantCulture)+"] ";
+            lines.Add(stamp+"[GPU-PERF] sample="+i+" foreground=1 fg_actual_multiplier=4 fg_on=1 latency_state=fresh latency_gpu_ms=19 latency_sim_ms=6 gpu_pct=98 vram_total_bytes=100 vram_used_bytes=80");
+            lines.Add(stamp+"[FLIP-METERING] window api=D3D12 factor=4x presents=300 meanMs="+(i%2==1?"4.00":"5.00"));
+        }
+        string log=String.Join("\n",lines);
+        Func<string,Insights> parse=(value)=>Insights.Parse(new StringReader(value),start,start.AddSeconds(50),start);
+        var report=parse(log);
+        Check(report!=null&&report.Limit=="Likely GPU limit"&&report.Factor==4&&report.Batches>=25&&report.Vram==80&&
+            Math.Abs(report.HitRate-50)<3&&report.ToMs-report.FromMs==30000,"focused meters and batch coverage");
+        Check(parse(log.Replace("gpu_ms=19","gpu_ms=13").Replace("sim_ms=6","sim_ms=20").Replace("gpu_pct=98","gpu_pct=75")).Limit=="Simulation pressure","avoid GPU rule for simulation");
+        Check(parse(log.Replace("sim_ms=6","sim_ms=18")).Limit=="Mixed load","mixed diagnosis");
+        Check(parse(log.Replace("sample=21 foreground=1","sample=21 foreground=0"))==null,"focus loss splits evidence");
+        Check(parse(log.Replace("latency_state=fresh","latency_state=old"))==null,"stale telemetry");
+        Check(parse(log.Replace("sample=17 foreground=1 fg_actual_multiplier=4","sample=17 foreground=1 fg_actual_multiplier=2"))==null,"generation switch splits evidence");
+        Check(parse(log.Replace("presents=300","presents=15")).Batches==0,"unsupported batches");
+        Check(Insights.Parse(new StringReader(log),start,start.AddMinutes(5),start)==null,"stale snapshot age");
+        var src=String.Join("\n",Enumerable.Range(1,2500).Select(i=>i+","+(i*20)+",20,4,Ada,dlssg-getstate,NA,NA,NA,NA,NA"));
+        Check(SessionChart.Parse(new StringReader(src),report)!=null,"chart matches focused telemetry");
+        report.Factor=2;Check(SessionChart.Parse(new StringReader(src),report)==null,"unrelated graph withheld");
+        Console.WriteLine("PASS • focused timing, limit evidence, presentation batches and chart alignment");
+    }
     static void DashboardTests(){
         var lines=Enumerable.Range(1,1500).Select(i=>i+","+(i*20)+",20,4,Ada,dlssg-getstate,NA,NA,NA,NA,NA").ToArray();
         var good=SessionChart.Parse(new StringReader(String.Join("\n",lines)+"\n1501,"));
@@ -216,10 +292,12 @@ class BenchTests {
         lines[750]="bad";
         Check(SessionChart.Parse(new StringReader(String.Join("\n",lines)))==null,"ignore discontinuous preview");
         Check(Deck.SearchMatches("Performance · FINAL FANTASY VII REBIRTH","performance ffvii")&&Deck.SearchMatches("007 First Light","firstlight")&&!Deck.SearchMatches("Settings","007"),"quick find");
+        Check(Deck.SearchMatches("Session report   ·   007 First Light","spikes 007")&&
+            Deck.SearchMatches("Performance   ·   007 First Light","fps 007")&&!Deck.SearchMatches("Session report   ·   007 First Light","fps"),"page aliases");
         Console.WriteLine("PASS • dashboard timing, incomplete data, mixed frame generation, aliases and search");
     }
     public static void Main(string[] args){
-        DashboardTests();
+        InsightTests();SessionHistoryTests.Run();DashboardTests();
         RendererTests();
         GraphicsTests();
         LiveTests();

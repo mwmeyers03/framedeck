@@ -57,8 +57,9 @@ static class AutoNR {
         }finally{if(File.Exists(part))File.Delete(part);}
     }
     public static void Prepare(Game g){
-        if(!Enabled||!Neural.Managed(g)||!Neural.Eligible(g)||!File.Exists(g.At(Neural.FileName)))return;
+        if(!Enabled||!Neural.CanAutomate(g)||!Neural.Managed(g)||!File.Exists(g.At(Neural.FileName)))return;
         if(File.Exists(g.At(Backup)))return;
+        if(!Neural.Eligible(g))return;
         g.Guard(true);Encore.Verify(g);
         string input=Neural.Settings(g);
         Replace(g,input,Bind(input),g.At(Backup));
@@ -123,7 +124,7 @@ static class AutoNR {
     [DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr window,out uint pid);
     static bool Held(int code){return (GetAsyncKeyState(code)&0x8000)!=0;}
     public static bool Press(Game g,Live previous,bool from){
-        if(!Enabled||!Neural.Enrolled||!Neural.Managed(g)||!Neural.Eligible(g)||!File.Exists(g.At(Neural.FileName))||
+        if(!Enabled||!Neural.Enrolled||!Neural.CanAutomate(g)||!Neural.Managed(g)||!Neural.Eligible(g)||!File.Exists(g.At(Neural.FileName))||
             Lossless.Active(g)||AutoInstall.Held(RuntimeSet.Home,g))throw new IOException("Automatic NR unavailable for this profile.");
         Encore.Verify(g);
         string input=Neural.Settings(g);

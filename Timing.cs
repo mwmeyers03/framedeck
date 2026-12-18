@@ -9,20 +9,53 @@ using System.Text.RegularExpressions;
 // Seconds, frame counts and per-frame milliseconds are kept separate throughout.
 public class TrialResult {
     public int Mode, Frames, Hz, MinFactor, MaxFactor;
+    public bool HasCoverage;
+    public double Coverage;
     public string GPU, Size, Label, Date;
     public double GpuBusy=-1,HotThread=-1,Vram=-1;
     public double Render, Low, Tail, Output, Stalls, Cost, Util;
     public static string Name(int mode){return mode==1?"Off":mode==5?"Game":mode+"x";}
-    public static TrialResult Measure(List<double> values,int mode,int hz,string gpu,string size){
+    // Distribute a frame across the one-second boundaries it spans. This prevents
+    // boundary rounding from classifying a constant 60 × 4 stream as alternating
+    // 59/61 source FPS. Credit only the multiplier observed for that frame.
+    static double TargetCoverage(List<double> values,int mode,int hz,IList<int> factors){
+        double elapsed=0,source=0,output=0;
+        int bins=0,met=0;
+        double floor=Math.Max(Math.Min(60,hz),hz/4.0);
+        for(int i=0;i<values.Count;i++){
+            double dt=values[i],remaining=dt;
+            int m=factors==null?mode:factors[i];
+            while(remaining>1e-8){
+                double part=Math.Min(1000-elapsed,remaining);
+                remaining-=part;elapsed+=part;source+=part/dt;output+=m*part/dt;
+                if(elapsed>=1000-1e-8){
+                    bins++;
+                    if(source+1e-6>=floor&&output+1e-6>=hz)met++;
+                    elapsed=source=output=0;
+                }
+            }
+        }
+        // CSV timestamps can drift by a few milliseconds over a 30 s pass.
+        if(elapsed>=950){
+            bins++;
+            if(source*1000/elapsed+1e-6>=floor&&output*1000/elapsed+1e-6>=hz)met++;
+        }
+        return bins==0?0:100.0*met/bins;
+    }
+    public static TrialResult Measure(List<double> values,int mode,int hz,string gpu,string size,IList<int> factors=null){
         if(values.Count<300||values.Sum()<29500||values.Any(x=>x<=0||x>2000||double.IsNaN(x)))
             throw new InvalidDataException("Need 30 continuous seconds and at least 300 valid frames. Repeat this pass.");
+        if(factors!=null&&(factors.Count!=values.Count||factors.Any(x=>x<1||x>6)))
+            throw new InvalidDataException("Incomplete frame generation timing.");
         double avg=values.Average();
         double[] ordered=values.OrderByDescending(x=>x).ToArray();
         int worst=(int)Math.Ceiling(values.Count/100.0);
+        bool known=hz>0&&(factors!=null||mode>=1&&mode<=4);
         return new TrialResult{Mode=mode,Hz=hz,Frames=values.Count,Label=Name(mode),GPU=gpu,Size=size,
+            HasCoverage=known,Coverage=known?TargetCoverage(values,mode,hz,factors):0,
             Render=1000/avg,Low=1000/ordered.Take(worst).Average(),Tail=ordered[worst-1],
             Stalls=values.Count(x=>x>Math.Max(33.33,avg*2))*100.0/values.Count,
-            Output=mode*1000/avg,Cost=-1,Util=-1,Date=DateTime.UtcNow.ToString("u")};
+            Output=factors==null?mode*1000/avg:1000*factors.Average()/avg,Cost=-1,Util=-1,Date=DateTime.UtcNow.ToString("u")};
     }
     public static bool Comparable(TrialResult a,TrialResult b){
         return String.Equals(a.GPU,b.GPU,StringComparison.OrdinalIgnoreCase)&&a.Size==b.Size&&a.Hz==b.Hz;
@@ -66,6 +99,7 @@ class FrameReader {
     double warmup,elapsed,fg;
     int costCount;
     int[] counts=new int[7];
+    readonly List<int> factors=new List<int>();
     List<double> times=new List<double>(),util=new List<double>();
     public bool Ready{get{return matching&&session>0&&size.Length>0;}}
     public int Target{get{return hz;}}
@@ -104,7 +138,7 @@ class FrameReader {
     }
     public void Arm(){
         if(!Ready)throw new IOException("Wait for the game to enter a DLSS scene.");
-        times.Clear();util.Clear();elapsed=fg=warmup=0;costCount=0;Array.Clear(counts,0,counts.Length);seq=-1;armed=true;Problem="";Result=null;
+        times.Clear();factors.Clear();util.Clear();elapsed=fg=warmup=0;costCount=0;Array.Clear(counts,0,counts.Length);seq=-1;armed=true;Problem="";Result=null;
     }
     public void Fail(string error){armed=false;Problem=error;}
     static bool Number(string s,out double d){
@@ -154,12 +188,12 @@ class FrameReader {
         if(warmup<2000){warmup+=dt;return;}
         if(!int.TryParse(fields[5],out n)){if(fields[5]=="-")n=0;else{Fail("Unknown frame count.");return;}}
         if(n<0||n>5||(mode!=5&&n!=mode-1)||line.Contains("orphan")){Fail("Expected "+TrialResult.Name(mode)+", saw "+TrialResult.Name(n+1)+". Check the game menu or skip this pass.");return;}
-        counts[n+1]++;
+        counts[n+1]++;factors.Add(n+1);
         times.Add(dt);elapsed+=dt;
         if(Number(fields[4],out cost)&&cost>=0){fg+=cost;costCount++;}
         if(elapsed>=30000){
             armed=false;
-            try{Result=TrialResult.Measure(times,mode,hz,gpu,size);}
+            try{Result=TrialResult.Measure(times,mode,hz,gpu,size,factors);}
             catch(InvalidDataException ex){Fail(ex.Message);return;}
             if(mode==5){
                 // Require sustained use of multiple generated counts. An occasional reset is not enough.
