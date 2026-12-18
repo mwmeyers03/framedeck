@@ -7,13 +7,14 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml;
 
-// Only existing, explicit user preferences. No console commands, save data,
-// executable files, registry guesses, or changes to a game's defaults.
-static class GraphicsSwitch {
+// Write only user preferences. Project defaults are read-only evidence.
+static partial class GraphicsSwitch {
     internal sealed class MatchFile {
         internal string Path,Key,Before,On,Text,Problem="";
+        internal string Section="",Evidence="";
+        internal bool Conflict,Insert,Create;
         internal int Offset;
-        internal bool Enabled {get{return Before==On;}}
+        internal bool Enabled {get{return Key!=null&&Before==On;}}
         internal string Replace(string token){return Text.Remove(Offset,Before.Length).Insert(Offset,token);}
     }
     static readonly string[] subfolders={"","Config","Settings",@"Saved\Config\Windows",@"Saved\Config\WindowsNoEditor",@"Saved\Config\WindowsClient"};
@@ -26,9 +27,11 @@ static class GraphicsSwitch {
     }
     static IEnumerable<string> Roots(Game g){
         var titles=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach(string name in new[]{g.Name,Path.GetFileName(g.Root),Regex.Replace(Path.GetFileNameWithoutExtension(g.Exe),@"(?i)(?:-Win64-Shipping|-Steam|_x64)$","")}){
+        foreach(string name in new[]{g.Name,Path.GetFileName(g.Root)}){
             if(SafeName(name))titles.Add(name);
         }
+        string project=Project(g);
+        if(project!=null&&SafeName(Path.GetFileName(project)))titles.Add(Path.GetFileName(project));
         string docs=Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
         string profile=Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         foreach(string parent in new[]{Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -47,12 +50,8 @@ static class GraphicsSwitch {
             string path=GameGraphics.IniPath(g.AppId);
             if(Path.IsPathRooted(path))yield return Path.GetDirectoryName(path);
         }
-        foreach(string folder in new[]{g.Root,g.Dir}.Distinct(StringComparer.OrdinalIgnoreCase)){
-            yield return folder;
-            yield return Path.Combine(folder,"Settings");
-            yield return Path.Combine(folder,"Config");
-            yield return Path.Combine(folder,@"Saved\Config\Windows");
-        }
+        foreach(string folder in new[]{g.Root,Project(g)}.Where(p=>p!=null).Distinct(StringComparer.OrdinalIgnoreCase))
+            foreach(string sub in subfolders.Where(s=>s.StartsWith(@"Saved\")))yield return Path.Combine(folder,sub);
     }
     internal static IEnumerable<string> Files(IEnumerable<string> folders){
         int count=0;
@@ -100,6 +99,13 @@ static class GraphicsSwitch {
                     while(reader.Read()){}
             }catch(XmlException){throw new IOException("Could not validate graphics JSON.");}
         }
+        if(xml||json){
+            // A nested object, attribute or other unparsed shape could conceal
+            // an active generator, even when another file has a known key.
+            string other=(xml?XmlValue:Json).Replace(text,"");
+            if(Regex.IsMatch(Normalize(other),@"framegen|frameinterpolation|dlssfg|streamlinedlssg|fsr3?fg|xefg|fidelityfxfi"))
+                issue="Unrecognized frame generation setting. Other generators left alone.";
+        }
         MatchFile result=null;
         foreach(Match entry in (xml?XmlValue:json?Json:Ini).Matches(text)){
             string key=entry.Groups["key"].Value,k=Normalize(key);
@@ -111,8 +117,11 @@ static class GraphicsSwitch {
                     k=="benablefsr3"||k=="rstreamlinedlssgmode")&&
                     v!="false"&&v!="0"&&v!="off"&&v!="\"off\""&&v!="disabled")
                     issue="Another frame generation setting needs review.";
-                if((k=="benabledlss"||k=="dlssenabled"||k=="busedlss"||k=="rngxdlssenable")&&
-                    (v=="0"||v=="false"||v=="off"))issue="DLSS is explicitly disabled. Upscaling choice preserved.";
+                if(k=="dlss"||k=="bdlss"||k=="benabledlss"||k=="enabledlss"||k=="usedlss"||k=="dlssenabled"||k=="busedlss"||k=="rngxdlssenable"){
+                    string choice=v.Trim('"','\'');
+                    if(choice=="0"||choice=="false"||choice=="off"||choice=="disabled")
+                        issue="DLSS is explicitly disabled. Upscaling choice preserved.";
+                }
                 continue;
             }
             if(result!=null)throw new IOException("Multiple DLSS FG controls. No automatic change.");
@@ -121,15 +130,18 @@ static class GraphicsSwitch {
             if(!json&&(k.StartsWith("benable")||k.StartsWith("buse")||k=="rstreamlinedlssgenable")&&(v=="0"||v=="1"))on="1";
             if(!json&&(v=="off"||v=="on"))on=v=="on"?token.Value:token.Value=="Off"?"On":token.Value=="OFF"?"ON":"on";
             if(on==null)throw new IOException("Unknown DLSS FG value. Preserving the game's choice.");
-            result=new MatchFile{Path=file,Text=text,Key=key,Before=token.Value,Offset=token.Index,On=on};
+            string section=xml||json?"":SectionAt(text,entry.Index);
+            if(UnsafeScope(section)||((xml||json)&&UnsafeDocument(text)))
+                throw new IOException("Multiple profiles or default graphics values. Keeping your settings.");
+            result=new MatchFile{Path=file,Text=text,Key=key,Before=token.Value,Offset=token.Index,On=on,Section=section};
         }
         if(result!=null)result.Problem=issue;
         return result;
     }
-    static string Read(string path,out bool bom){
+    static string Read(string path,out bool bom,bool readOnly=false){
         Game.CheckPath(Path.GetDirectoryName(path));
         if(!SteamInstall.Regular(path)||new FileInfo(path).Length>524288||
-           (File.GetAttributes(path)&(FileAttributes.Encrypted|FileAttributes.ReadOnly))!=0)
+           (File.GetAttributes(path)&(FileAttributes.Encrypted|(readOnly?0:FileAttributes.ReadOnly)))!=0)
             throw new IOException("Nonlocal or custom game settings preserved.");
         var bytes=File.ReadAllBytes(path);
         bom=bytes.Take(3).SequenceEqual(Encoding.UTF8.GetPreamble());
@@ -148,31 +160,51 @@ static class GraphicsSwitch {
             if(found!=null)throw new IOException("Multiple games or profiles match. Settings left alone.");
             found=entry;
         }
-        if(found!=null&&conflict!="")found.Problem=conflict;
+        if(conflict!=""){
+            var item=found??first;
+            item.Problem=conflict;item.Conflict=true;return item;
+        }
         return found??first??new MatchFile{Problem="Waiting for a supported graphics file. FrameDeck checks again after play."};
     }
-    internal static MatchFile Find(Game g){return Find(Files(Folders(g)));}
-    internal static string Status(MatchFile entry){
+    internal static MatchFile Find(Game g){
+        var files=Files(Folders(g)).ToArray();
+        var entry=Find(files);
+        if(entry.Key!=null&&Normalize(entry.Key)=="rstreamlinedlssgenable"&&!CanRestore(entry,g.AppId)){
+            if(!Eq(Path.GetFileName(entry.Path),"Engine.ini")||!Eq(entry.Section,ConsoleSection)||
+               g.AppId=="2909400"&&!RebirthReader(g,Path.Combine(Path.GetDirectoryName(entry.Path),"GameUserSettings.ini")))
+                entry.Problem="Streamline setting requires a recognized Engine.ini reader and ConsoleVariables section.";
+        }
+        if(entry.Key!=null||entry.Conflict)return entry;
+        return Missing(g,files,entry);
+    }
+    internal static string Status(MatchFile entry,string id){
         string prefix=entry.Path==null?"":Path.GetFileName(entry.Path)+" · ";
-        return prefix+(entry.Problem!=""?entry.Problem:"DLSS FG "+(entry.Enabled?"on":"off")+" · "+entry.Key);
+        if(entry.Key!=null&&entry.Problem==""&&!entry.Enabled&&!Pending(entry,id))
+            return prefix+"DLSS FG preference changed since setup. Automatic edits paused for this file.";
+        if(entry.Insert)return prefix+"Can add "+entry.Key+" using "+entry.Evidence+".";
+        if(entry.Problem==""&&entry.Enabled&&entry.Key==StreamlineKey)return prefix+"DLSS FG requested via Streamline. Activation needs gameplay evidence.";
+        return prefix+(entry.Problem!=""?entry.Problem:"Saved DLSS FG "+(entry.Enabled?"on":"off")+" · "+entry.Key);
     }
     static string Backup(MatchFile entry,string id){
         if(!Regex.IsMatch(id??"",@"\A[0-9]{1,32}\z"))throw new IOException("Missing game identifier.");
         return entry.Path+".FrameDeck-DLSSFG-"+id+".bak";
     }
     internal static bool Pending(MatchFile entry,string id){
-        return entry.Key!=null&&entry.Problem==""&&!entry.Enabled&&!Game.Exists(Backup(entry,id));
+        return entry.Key!=null&&entry.Problem==""&&!entry.Enabled&&!Game.Exists(Backup(entry,id))&&!Added(entry,id);
     }
     internal static bool Write(MatchFile entry,string id,bool restore,Action recheck){
         if(entry.Key==null||entry.Problem!=""||entry.Enabled!=restore)return false;
+        if(entry.Insert||Added(entry,id))return WriteAddition(entry,id,restore,recheck);
         string path=entry.Path,backup=Backup(entry,id);
         if(restore!=Game.Exists(backup))return false;
         bool bom,ignored;
         string before=Read(path,out bom),token=entry.On;
         if(before!=entry.Text)throw new IOException("Graphics settings changed. Waiting for a fresh scan.");
+        string original=null;
         if(restore){
-            var prior=Parse(path,Read(backup,out ignored));
-            if(prior==null||prior.Key!=entry.Key||prior.Enabled||prior.On!=entry.Before||prior.Problem!="")
+            original=Read(backup,out ignored);
+            var prior=Parse(path,original);
+            if(prior==null||prior.Key!=entry.Key||prior.Section!=entry.Section||prior.Enabled||prior.On!=entry.Before||prior.Problem!="")
                 throw new IOException("Graphics backup no longer matches. Manual edits preserved.");
             token=prior.Before;
         }
@@ -184,7 +216,7 @@ static class GraphicsSwitch {
             using(var file=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write))
             using(var output=new StreamWriter(file,new UTF8Encoding(bom,true)))output.Write(after);
             recheck();
-            if(before!=Read(path,out ignored)||ignored!=bom||restore!=Game.Exists(backup))
+            if(before!=Read(path,out ignored)||ignored!=bom||restore!=Game.Exists(backup)||restore&&original!=Read(backup,out ignored))
                 throw new IOException("Graphics settings changed during setup.");
             string saved=restore?tmp+".bak":backup;
             File.Replace(tmp,path,saved);

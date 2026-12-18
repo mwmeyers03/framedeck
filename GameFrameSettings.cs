@@ -94,7 +94,7 @@ static class GameFrameSettings {
     }
     internal static string ReadSetting(Game g){
         if(!Known(g))return "";
-        if(!Control(g))return GraphicsSwitch.Status(GraphicsSwitch.Find(g));
+        if(!Control(g))return GraphicsSwitch.Status(GraphicsSwitch.Find(g),g.AppId);
         if(!File.Exists(ControlFile))return "Waiting for the game's first graphics settings file.";
         string input=Read(Bytes(ControlFile));
         Edit(input,240);
@@ -117,38 +117,48 @@ static class GameFrameSettings {
         return File.Exists(ControlFile)&&BackupRate()==0&&Value(Read(Bytes(ControlFile)),"m_eDLSSFGMode")=="0";
     }
     internal static string Configure(Game g,string autoHome=null){
+        bool retry;
+        return Configure(g,autoHome,out retry);
+    }
+    internal static string Configure(Game g,string autoHome,out bool retry){
+        retry=false;
         try{
             if(!Known(g))return "";
             if(autoHome!=null&&!Automatic(autoHome))return "Automatic graphics preferences are off.";
             if(!Control(g)){
                 var entry=GraphicsSwitch.Find(g);
-                if(!GraphicsSwitch.Pending(entry,g.AppId))return GraphicsSwitch.Status(entry);
-                Change(g,entry,false,autoHome);
+                if(!GraphicsSwitch.Pending(entry,g.AppId))return GraphicsSwitch.Status(entry,g.AppId);
+                if(!Change(g,entry,false,autoHome))return "Existing graphics preference preserved.";
             }else if(Pending(g)){
                 var display=DisplayTarget.Primary(false);
                 if(!display.Known)return "Check the display refresh rate first.";
                 Apply(g,display.Target,false,autoHome);
             }
             return ReadSetting(g);
-        }catch(Exception ex){if(Game.DiskFault(ex))throw;return "Check the in-game DLSS FG setting. "+ex.Message;}
+        }catch(Exception ex){if(Game.DiskFault(ex))throw;retry=true;return "Graphics settings unchanged or need review. "+ex.Message;}
     }
-    internal static void Restore(Game g,bool fallback){
+    internal static string Restore(Game g,bool fallback){
         try{
             if(!Control(g)){
-                if(!Known(g))return;
+                if(!Known(g))return "";
                 var entry=GraphicsSwitch.Find(g);
+                if(fallback&&entry.Conflict)throw new IOException(entry.Problem);
                 if(entry.Key!=null&&entry.Enabled){
                     bool restored=Change(g,entry,true,null);
                     if(!restored&&fallback)throw new IOException("Check in-game DLSS FG before switching to LSFG. Your own setting was preserved.");
+                    return restored?"Graphics preference restored.":"Existing DLSS FG preference preserved.";
                 }
-                if(fallback&&entry.Key!=null&&entry.Problem!="")throw new IOException(entry.Problem);
-                return;
+                return "";
             }
             int rate=BackupRate();
-            if(rate!=0&&File.Exists(ControlFile))Apply(g,rate,true);
+            bool reset=rate!=0&&File.Exists(ControlFile)&&Apply(g,rate,true);
             if(fallback&&File.Exists(ControlFile)&&Value(Read(Bytes(ControlFile)),"m_eDLSSFGMode")!="0")
                 throw new IOException("Turn off DLSS FG before switching to LSFG.");
-        }catch(Exception ex){if(fallback||Game.DiskFault(ex))throw;}
+            return reset?"Graphics preference restored.":rate!=0?"Edited graphics preference preserved.":"";
+        }catch(Exception ex){
+            if(fallback||Game.DiskFault(ex))throw;
+            return "Graphics rollback needs review. "+ex.Message;
+        }
     }
     static void Check(Game g,bool restore,string autoHome){
         g.Install.RequireCurrent(g);
@@ -173,7 +183,8 @@ static class GameFrameSettings {
         return GraphicsSwitch.Write(entry,g.AppId,restore,delegate{
             Check(g,restore,autoHome);
             var current=GraphicsSwitch.Find(g);
-            if(current.Path!=entry.Path||current.Key!=entry.Key||current.Problem!="")
+            if(current.Path!=entry.Path||current.Key!=entry.Key||current.Problem!=""||current.Insert!=entry.Insert||
+                current.Section!=entry.Section||current.Evidence!=entry.Evidence||current.On!=entry.On||current.Create!=entry.Create)
                 throw new IOException("The active graphics settings file changed.");
         });
     }

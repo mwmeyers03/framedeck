@@ -62,6 +62,123 @@ static class DiscoveryTests {
             "production DLSS-G only");
         Console.WriteLine("PASS unlisted Streamline inventories, sibling paths, version ceilings and component identity");
     }
+    static void Rebirth(string home){
+        string root=Directory.CreateDirectory(Path.Combine(home,"RebirthFixture")).FullName;
+        string dir=Directory.CreateDirectory(Path.Combine(root,@"End\Binaries\Win64")).FullName;
+        var game=new Game{AppId="2909400",Install=new SteamInstall{Build="23447986"},Root=root,Dir=dir,
+            Exe=Path.Combine(dir,"ff7rebirth_.exe"),Plugin=Path.Combine(root,@"Engine\Plugins\StreamlineSubset\Binaries\ThirdParty\Win64")};
+        Check(!GraphicsSwitch.RebirthLayout(game),"missing INI reader");
+        // Only an inert header and a name marker. Nothing is loaded.
+        string file=game.At("xinput1_3.dll");
+        using(var w=new BinaryWriter(File.Create(file))){
+            w.Write((ushort)0x5a4d);w.BaseStream.Position=60;w.Write(64);
+            w.Write(0x4550);w.Write((ushort)0x8664);w.BaseStream.Position=86;
+            w.Write((ushort)0x2002);w.Write((ushort)0x20b);w.BaseStream.SetLength(129);
+        }
+        Check(!GraphicsSwitch.RebirthLayout(game),"foreign reader filename");
+        using(var w=new BinaryWriter(File.Open(file,FileMode.Append)))w.Write(Encoding.Unicode.GetBytes("FFVIIHook"));
+        Check(GraphicsSwitch.RebirthLayout(game),"recognized reader layout");
+        game.Install.Build="future";
+        Check(!GraphicsSwitch.RebirthLayout(game),"untested Rebirth build");
+        Console.WriteLine("PASS Rebirth layout, INI reader marker, unrelated controller proxy and build change");
+    }
+    static void DisplayDefault(string home){
+        var game=new Game{Root=Directory.CreateDirectory(Path.Combine(home,"OtherEngine")).FullName,AppId="9876129"};
+        string source=Path.Combine(Directory.CreateDirectory(Path.Combine(game.Root,"Config")).FullName,"DefaultVideo.cfg");
+        string user=Path.Combine(Directory.CreateDirectory(Path.Combine(home,"OtherPrefs")).FullName,"Video.cfg");
+        string original="[Display]\nVSync=False\nTextureQuality=Ultra\n";
+        string defaults="[Display]\nVSync=True\nTextureQuality=High\nDLSSFGEnabled=Off\n";
+        File.WriteAllText(user,original);
+        var noKey=GraphicsSwitch.Find(new[]{user});
+        Func<GraphicsSwitch.MatchFile> infer=()=>GraphicsSwitch.Missing(game,new[]{user},noKey);
+        File.WriteAllText(source,defaults.Replace("VSync","Unrelated"));
+        Check(infer()==noKey,"one common key insufficient");
+        File.WriteAllText(source,defaults.Replace("[Display]","[Video]"));
+        Check(infer()==noKey,"different graphics section");
+        File.WriteAllText(source,defaults);
+        foreach(string disabled in new[]{"DLSS=Off","bDLSS=Disabled","EnableDLSS=False"}){
+            File.WriteAllText(user,original+disabled+"\n");
+            Check(GraphicsSwitch.Find(new[]{user}).Conflict&&infer()==noKey,"preserve explicitly disabled upscaler");
+        }
+        File.WriteAllText(user,original);
+        var option=infer();
+        Check(option.Insert&&GraphicsSwitch.Write(option,game.AppId,false,delegate{}),"match non-Unreal setting");
+        Check(File.ReadAllText(user)=="[Display]\nDLSSFGEnabled=On\nVSync=False\nTextureQuality=Ultra\n"&&
+            File.ReadAllText(source)==defaults,"copy only the declared control");
+        Check(GraphicsSwitch.Write(GraphicsSwitch.Find(new[]{user}),game.AppId,true,delegate{})&&
+            File.ReadAllText(user)==original,"restore display file");
+        Console.WriteLine("PASS cross-engine graphics defaults, neighboring settings, section mismatch and rollback");
+    }
+    static void Missing(string home){
+        string root=Directory.CreateDirectory(Path.Combine(home,"MissingSetting")).FullName;
+        string dir=Directory.CreateDirectory(Path.Combine(root,@"Saved\Config\WindowsNoEditor")).FullName;
+        string user=Path.Combine(dir,"GameUserSettings.ini"),engine=Path.Combine(dir,"Engine.ini");
+        string section="[/Script/Future.FutureGameUserSettings]\r\n";
+        string defaults=section+"bEnableDLSSFrameGeneration=False\r\n",original=section+"Volume=31\r\n";
+        string id="9876123";
+        File.WriteAllText(user,original,new UTF8Encoding(true));
+        var game=new Game{AppId=id,Dir=root,Root=root};
+        var noKey=GraphicsSwitch.Find(new[]{user});
+        Check(noKey.Key==null&&!noKey.Enabled&&!noKey.Conflict,"absence is not activation");
+        Func<GraphicsSwitch.MatchFile> infer=()=>GraphicsSwitch.Missing(game,new[]{user},noKey);
+        Check(infer()==noKey,"no project evidence");
+        game.AppId="2909400";
+        Check(infer().Problem.Contains("FFVIIHook")&&!File.Exists(engine),"unrecognized Rebirth setup left alone");
+        game.AppId=id;
+        string sources=Directory.CreateDirectory(Path.Combine(root,"Config")).FullName;
+        string first=Path.Combine(sources,"DefaultGameUserSettings.ini"),second=Path.Combine(sources,"DefaultEngine.ini");
+        File.WriteAllText(second,"[ConsoleVariables]\nr.Streamline.DLSSG.Enable=0\n");
+        Check(infer().Create&&infer().Path==engine,"project declares a Streamline override");
+        File.WriteAllText(first,defaults);
+        Check(infer()==noKey,"two defaults conflict");
+        File.WriteAllText(second,"[Other]\nSize=3\n");
+        var plan=infer();
+        Check(plan!=null&&plan.Insert&&GraphicsSwitch.Pending(plan,id),"missing setting inferred from declared default");
+        Check(GraphicsSwitch.FromDefaults(user,original,defaults.Replace("Future.","Different."))==null,"wrong section");
+        Reject(()=>GraphicsSwitch.FromDefaults(user,original,defaults.Replace("False","2")),"unknown mode");
+        Check(GraphicsSwitch.FromDefaults(user,original+";bEnableDLSSFrameGeneration=False",defaults)==null,"commented override preserved");
+        Check(GraphicsSwitch.FromDefaults(user,original,defaults+"bUseFSR3FrameGeneration=True\r\n")==null,"conflicting default");
+        Check(GraphicsSwitch.Write(plan,id,false,delegate{}),"append one declared key");
+        Check(File.ReadAllText(user)==section+"bEnableDLSSFrameGeneration=True\r\nVolume=31\r\n","exact insertion");
+        Check(File.ReadAllText(first)==defaults,"factory defaults preserved");
+        var snapshot=File.ReadAllText(user);
+        File.WriteAllText(user,snapshot.Replace("bEnable","bUse"));
+        Reject(()=>GraphicsSwitch.Write(GraphicsSwitch.Parse(user,File.ReadAllText(user)),id,true,delegate{}),"changed key");
+        File.WriteAllText(user,snapshot,new UTF8Encoding(true));
+        File.AppendAllText(user,"Brightness=2\r\n");
+        var active=GraphicsSwitch.Parse(user,File.ReadAllText(user));
+        Check(GraphicsSwitch.CanRestore(active,id)&&GraphicsSwitch.Write(active,id,true,delegate{})&&
+            File.ReadAllText(user)==original+"Brightness=2\r\n","unrelated edits retained");
+        const string cvar="r.Streamline.DLSSG.Enable";
+        var fresh=GraphicsSwitch.Plan(engine,"",cvar,"1","ConsoleVariables","fixture",true);
+        Check(GraphicsSwitch.Plan(engine,"","other.command","1","ConsoleVariables","fixture",true)==null,"no foreign commands");
+        Check(GraphicsSwitch.Plan(engine,"; "+cvar+"=0",cvar,"1","ConsoleVariables","fixture",false)==null,"commented Streamline command preserved");
+        Check(GraphicsSwitch.Write(fresh,id,false,delegate{})&&File.ReadAllText(engine)=="[ConsoleVariables]\r\n"+cvar+"=1\r\n","new Engine.ini");
+        var created=GraphicsSwitch.Parse(engine,File.ReadAllText(engine));
+        Check(GraphicsSwitch.Write(created,id,true,delegate{})&&!File.Exists(engine),"archive unchanged created file");
+        Reject(()=>GraphicsSwitch.Write(fresh,id,false,()=>File.WriteAllText(engine,"new user settings")),"new file race");
+        Check(File.ReadAllText(engine)=="new user settings","never overwrite a concurrently created file");
+        string old="[ConsoleVariables]\nOther=3\n";
+        File.WriteAllText(engine,old.ToLowerInvariant());
+        var lower=GraphicsSwitch.Plan(engine,File.ReadAllText(engine),cvar,"1","ConsoleVariables","fixture",false);
+        Check(GraphicsSwitch.Write(lower,id,false,delegate{})&&
+            GraphicsSwitch.Write(GraphicsSwitch.Parse(engine,File.ReadAllText(engine)),id,true,delegate{})&&
+            File.ReadAllText(engine)==old.ToLowerInvariant(),"case-insensitive section receipt");
+        File.WriteAllText(engine,old);
+        var add=GraphicsSwitch.Plan(engine,old,cvar,"1","ConsoleVariables","fixture",false);
+        Check(GraphicsSwitch.Write(add,id,false,delegate{})&&File.ReadAllText(engine)=="[ConsoleVariables]\n"+cvar+"=1\nOther=3\n","existing section and line endings");
+        File.WriteAllText(engine,old);
+        Check(!GraphicsSwitch.Pending(add,id)&&GraphicsSwitch.Status(add,id).Contains("paused"),"manual key removal held");
+        File.WriteAllText(engine,"bUseFSR3FrameGeneration=True");
+        Check(GraphicsSwitch.Find(new[]{user,engine}).Conflict,"competing-only file blocks insertion");
+        string xml=Path.Combine(dir,"video.xml"),json=Path.Combine(dir,"settings.json");
+        File.WriteAllText(xml,"<video><FSR3FrameGeneration value='true'/></video>");
+        File.WriteAllText(json,"{\"FrameGeneration\":{\"enabled\":true}}");
+        Check(GraphicsSwitch.Find(new[]{user,xml}).Conflict&&GraphicsSwitch.Find(new[]{user,json}).Conflict,"nested and custom competing controls");
+        Reject(()=>GraphicsSwitch.Parse(user,"[Defaults]\nDLSSFG=False"),"defaults section");
+        Reject(()=>GraphicsSwitch.Parse("settings.json","{\"defaults\":{\"DLSSFG\":false}}"),"default graphics JSON");
+        Console.WriteLine("PASS missing DLSS FG key, Engine.ini creation, concurrent changes, manual removal and selective rollback");
+    }
     static void Generation(string home){
         var folder=Directory.CreateDirectory(Path.Combine(home,"GraphicsFixture")).FullName;
         string ini=Path.Combine(folder,"GameUserSettings.ini"),json=Path.Combine(folder,"graphics.json");
@@ -134,6 +251,9 @@ static class DiscoveryTests {
         Directory.CreateDirectory(root);
         try{
             RuntimeSet.Home=home;
+            Rebirth(home);
+            DisplayDefault(home);
+            Missing(home);
             Components(root);
             Generation(home);
             string drive=Path.GetPathRoot(home);

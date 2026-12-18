@@ -133,7 +133,8 @@ sealed class InstallWatch {
     internal bool Revisit(string home,Game g){
         if(!g.FoundFG||!Includes(g)||g.Deferred||!g.Info.Eligible||g.Ambiguous||g.Blocked||g.Incomplete||
             g.TuningPaused||AutoInstall.Held(home,g)||g.Install.Id!=g.AppId||g.Info.Id!=g.AppId)return false;
-        if(GameFrameSettings.Known(g)&&(g.HasEncore||Hardware.Current.Native)&&g.External==""){
+        if(GameFrameSettings.Known(g)&&(g.HasEncore?Hardware.Current.Legacy&&g.OnlyEncoreConfig:
+            Hardware.Current.Native&&!g.OtherGenerator&&!g.UnresolvedLoader)&&g.External==""){
             // First-run files can appear only after exit. A backup records an applied choice.
             try{return GameFrameSettings.Automatic(home)&&GameFrameSettings.Pending(g);}
             catch(Exception ex){if(Game.DiskFault(ex))throw;return false;}
@@ -153,7 +154,7 @@ sealed class InstallWatch {
         var missed=new HashSet<string>();
         var consent=home==null?null:AutoInstall.Load(home);
         if(consent!=null&&inventory!=null&&consent.Full&&(!consent.External||GameFrameSettings.Automatic(home)))
-            foreach(var g in inventory.Where(g=>g.Install!=null&&Done.Contains(g.Install.Key)&&prior.Contains(g.Install.Key)))
+            foreach(var g in inventory.Where(g=>g.Install!=null&&Done.Contains(g.Install.Key)&&prior.Contains(g.Install.Key)&&!backoff.ContainsKey(g.Install.Key)))
                 if(Revisit(home,g))missed.Add(g.Install.Key);
         var due=valid.Where(x=>prior.Contains(x.Key)&&!backoff.ContainsKey(x.Key)&&(!Done.Contains(x.Key)||missed.Contains(x.Key)||
             inventory!=null&&x.Launcher!=null&&x.Launcher.Store=="RecompLauncher"&&
@@ -264,7 +265,7 @@ sealed class InstallWatch {
                 }else if(GameFrameSettings.Known(g)&&GameFrameSettings.Automatic(home)&&!g.TuningPaused&&
                     !AutoInstall.Held(home,g)&&g.External==""&&(g.HasEncore||Hardware.Current.Native)){
                     RequireEvidence(g);
-                    message=GameFrameSettings.Configure(g,home);
+                    message=GameFrameSettings.Configure(g,home,out retry);
                 }else if(!promote&&AdaptiveCoverage.Apply(home,this,new[]{g},inventory,notes,true)>0)message=g.Decision;
                 else if(!promote&&g.Scaling!=null&&g.Scaling.ExternalOnly)message="LSFG Adaptive already configured.";
                 else if(g.Incomplete||g.Blocked||g.Info.Protected)message=g.Reason;

@@ -202,7 +202,8 @@ static class Router {
                 if(ScalingApp.Pending||Lossless.Running("LosslessScaling"))
                     throw new IOException("Exit Lossless Scaling from the tray before switching generators.");
             }
-            if(GameFrameSettings.Known(g))GameFrameSettings.Restore(g,fallback);
+            string graphics="";
+            if(GameFrameSettings.Known(g))graphics=GameFrameSettings.Restore(g,fallback);
             else if(fallback&&g.AppId=="3669870")throw new IOException("This CONTROL build changed. Restore originals and check in-game FG first.");
             AutoInstall.Hold(home,g,true);
             string backup=g.HasEncore?Encore.Remove(g,false):null;
@@ -221,7 +222,7 @@ static class Router {
                 throw new IOException("Encore was removed. The switch to LSFG could not be confirmed. Check the saved profile before playing.\n"+
                     ex.Message+"\n\nEncore backup\n"+backup,ex);
             }
-            g.Decision="Manual choice preserved.";
+            g.Decision=("Manual choice preserved. "+graphics).Trim();
         }
     }
     public static int Run(string home,string zip,List<Game> games,List<string> warnings,bool background=false){

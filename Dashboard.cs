@@ -825,7 +825,7 @@ partial class Deck {
         if(!diskStopped)try{
             if(setup.Full&&(gpu.Native||gpu.Legacy&&!setup.External)){
                 bool automatic=GameFrameSettings.Automatic(Home);
-                SettingRow(controls,"Enable DLSS FG in game settings","Back up a recognized graphics file and turn on its DLSS FG switch while the game is closed. Requires Game watch for background checks.",automatic,delegate{
+                SettingRow(controls,"Enable DLSS FG in game settings","Game watch backs up settings after exit. It can add a missing switch or create Engine.ini when it recognizes the game's format.",automatic,delegate{
                     if(busy||polling)return;
                     try{GameFrameSettings.SetAutomatic(Home,!automatic);SettingsPage();}
                     catch(Exception error){if(Game.DiskFault(error))HaltMonitoring();else Notify(error.Message);}

@@ -164,7 +164,8 @@ partial class Deck : Form {
         if(!Confirm(g,"Use RTX Encore 2.7.0 Dynamic following the game monitor? Any managed SM86 installation will be backed up for rollback. This third-party DLL runs inside the game and can crash or add lag. Only use where permitted in offline games without anti-cheat. Timing logs stay local.\n\n"+encoreZip))return;
         Execute(g,delegate{Encore.Install(g,encoreZip,coexist);AutoInstall.Hold(Home,g,false);g.Inspect();
             var notes=new List<string>();Neural.Run(Home,new[]{g},notes);
-            return "Dynamic requested. Enable DLSS Frame Generation in game. Insert opens the menu.\n"+String.Join("\n",notes);});
+            var graphics=GameFrameSettings.Known(g)?GameFrameSettings.Configure(g,Home):"Check the in-game DLSS FG setting.";
+            return "Dynamic requested. "+graphics+" Insert opens the menu.\n"+String.Join("\n",notes);});
     }
     void RestoreRuntime(bool fallback){
         var g=Selected;if(busy||g==null)return;
@@ -172,11 +173,11 @@ partial class Deck : Form {
             (fallback?"Switch to LSFG Adaptive. Lossless Scaling may restart. Turn off in-game FG.":"Leave generation off.")+
             "\n\nAuto setup will respect this choice. Close the game first.";
         if(!Confirm(g,note))return;
-        Execute(g,delegate{Router.Restore(g,Home,fallback);return fallback?"LSFG Adaptive configured. Use borderless mode. FrameDeck will keep LSFG for this game. Check the overlay during play.":"Original files restored. This title is paused for Auto setup.";});
+        Execute(g,delegate{Router.Restore(g,Home,fallback);return fallback?"LSFG Adaptive configured. Use borderless mode. FrameDeck will keep LSFG for this game. Check the overlay during play.":"Encore and runtime changes removed. Auto setup paused. "+g.Decision;});
     }
     void RemoveEncore(bool restore){
         var g=Selected;
-        if(RuntimeSet.Active(g)){RestoreRuntime(false);return;}
+        if(g!=null&&(RuntimeSet.Active(g)||!restore&&g.HasEncore)){RestoreRuntime(false);return;}
         if(g==null||!g.HasEncore||busy||!Confirm(g,restore?"Back up Encore and restore the previous verified SM86 installation?":"Move Encore and its settings and logs to a backup? Automatic installation will pause for this game."))return;
         Execute(g,delegate{AutoInstall.Hold(Home,g,true);string folder=Encore.Remove(g,restore);return (restore?"SM86 restored. ":"")+"Encore backup saved in\n"+folder;});
     }

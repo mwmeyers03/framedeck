@@ -54,7 +54,7 @@ partial class Deck {
     void ChooseInGame(Game g){
         bool native=Hardware.Current.Native&&GameFrameSettings.Known(g)&&g.FGPair;
         if(!Confirm(g,"Use the game’s own frame generation? This removes only its matching FrameDeck Auto Scale rule and pauses automatic setup for this game. Lossless Scaling may briefly restart. "+
-            (native?"FrameDeck will back up compatible settings before enabling an existing DLSS FG switch.":"Select a supported generator in the game’s graphics menu.")+" No mod is installed."))return;
+            (native?"This also requests DLSS FG once, even if automatic edits are off. FrameDeck can back up and edit settings or create Engine.ini for a recognized switch.":"Select a supported generator in the game’s graphics menu.")+" No mod is installed."))return;
         Execute(g,delegate{
             AutoInstall.UseGame(Home,g);
             if(native)return "In-game controls selected. "+GameFrameSettings.Configure(g);
@@ -64,7 +64,7 @@ partial class Deck {
     void ChooseEncore(Game g,bool update){
         if(update&&g.Upgrade==null)return;
         if(!Confirm(g,(update?"Back up and update the detected NVIDIA files and install Encore Dynamic?\n\n"+g.Upgrade.Details+"\n\n":"Use Encore Dynamic for this game? ")+
-            "This third-party mod runs inside the game and may cause crashes or artifacts. Use only for permitted offline play. FrameDeck removes the matching LSFG rule and may restart Lossless Scaling. Close the game first."))return;
+            "This third-party mod runs inside the game and may cause crashes or artifacts. Use only for permitted offline play. FrameDeck removes the matching LSFG rule and may restart Lossless Scaling. This also requests DLSS FG once, even if automatic edits are off. FrameDeck can back up and edit settings or create Engine.ini for a recognized switch. Close the game first."))return;
         Execute(g,delegate{
             if(!SelectEncore())return null;
             Router.ManualEncore(Home,g,encoreZip,update);

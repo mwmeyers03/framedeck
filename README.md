@@ -12,12 +12,21 @@ Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
 
+## Version 43 · Fill in missing DLSS Frame Generation settings
+
+With **Game watch** and **Enable DLSS FG in game settings** on, FrameDeck can add a missing switch while an eligible game is closed. **Game setup → Check files** shows what it found. A saved request and a log recording generated frames are shown separately. [Encore's native FG route](https://github.com/SilyNoMeta/rtx-encore/blob/v2.7.0/docs/FRAME-GENERATION.md) still depends on the game enabling frame generation.
+
+* **Unreal games** can declare a switch in a loose `Config/DefaultGameUserSettings.ini`. FrameDeck looks for the same section in the player's settings. A matching `DefaultEngine.ini` declaration can also identify the Streamline switch for the player's `Engine.ini`. See [Unreal configuration files](https://dev.epicgames.com/documentation/en-us/unreal-engine/configuration-files-in-unreal-engine).
+* **Other INI and CFG games** can supply a matching default file, such as `Config/DefaultVideo.cfg` for `Video.cfg`. FrameDeck requires a single player file, a matching graphics section, at least two shared graphics controls and a recognized DLSS FG boolean or On/Off switch. It copies no other settings.
+* **Final Fantasy VII Rebirth** has an experimental rule for Steam build 23447986. It checks the renderer, Streamline location, player settings and a marker for an existing [FFVIIHook installation](https://www.nexusmods.com/finalfantasy7rebirth/mods/4) in the standard location. When those checks pass, FrameDeck can create or update `Engine.ini` beside `GameUserSettings.ini` and request `r.Streamline.DLSSG.Enable=1` in `[ConsoleVariables]`. The marker cannot verify hook compatibility. FrameDeck does not install the hook. Actual activation on this build remains unverified.
+* **Rollback** uses a backup or creation marker and a receipt beside the settings file. Removing Encore attempts to undo only FrameDeck's matching edit. If a game resets the setting or you change it, FrameDeck leaves the choice alone. Unknown layouts, conflicting generators and multiple possible switches need review. Games with settings stored only in saves, packed assets or private formats can still lack a usable switch.
+
 ## Version 42 · Automatic in-game DLSS FG and LSFG 4
 
 **Settings → Enable DLSS FG in game settings** lets Game watch enable an existing DLSS Frame Generation switch after an eligible offline game closes. Full Encore setup includes this by default. On a native RTX 40 or 50 setup with external profiles only, opt in separately to enable native graphics preferences. Switching this option off pauses future automatic edits. No game launches or menu clicks are required for a file check.
 
 * Open **Game setup → Check files** to see the detected file, switch or reason for skipping. Some games write preferences only after their first session. FrameDeck checks again after play.
-* FrameDeck looks for common INI, CFG, JSON and XML files under matching game, executable and Unreal project names in local or roaming app data, Documents, My Games, Saved Games and the installation. It accepts explicit controls such as `bEnableDLSSFrameGeneration`. It does not add keys, edit save data, infer numeric modes or force a different upscaler. CONTROL keeps its versioned editor.
+* FrameDeck looks for common INI, CFG, JSON and XML files under matching game and Unreal project names in local or roaming app data, Documents, My Games, Saved Games and recognized Saved/Config folders. It accepts explicit controls such as `bEnableDLSSFrameGeneration`. It leaves save data, ambiguous numeric modes and upscaler choices alone. CONTROL keeps its versioned editor.
 * Automatic edits require a verified generator, a closed game and no matching active Auto Scale rule. Ambiguous profiles, conflicting settings and unsupported formats stay untouched. The file is checked again before replacement. A nearby `.FrameDeck-DLSSFG-<id>.bak` preserves the original and prevents repeat edits over later choices. Removing Encore attempts to restore just the matching switch. A saved setting cannot confirm gameplay FPS.
 * **Lossless Scaling** recognizes both LSFG 3 and LSFG 4 Adaptive. New games inherit the shared profile or the default model. Target edits retain the model and other options. Both versions currently use the same mode and target fields.
 
