@@ -73,22 +73,26 @@ class Deck : Form {
                         g.Comparison.Recovered();
                         notice.Text=g.Name+" • Interrupted NR test restored.";
                     }
-                }catch(Exception ex){notice.Text=ex.Message;if(Game.DiskFault(ex)){watch.Stop();return;}}
+                    if(Neural.Enrolled&&AutoNR.Enabled&&Quality.Enabled&&!g.Incomplete&&Neural.Managed(g))g.Tuning.Closed();
+                }catch(Exception ex){notice.Text=ex.Message;g.PauseTuning(ex.Message);if(Game.DiskFault(ex)){watch.Stop();return;}}
             }
         }
         var active=busy||!Neural.Enrolled||!AutoNR.Enabled?null:Compare.Focus(games);
-        if(lastGame!=null&&lastGame!=active)lastGame.Comparison.Pause();
+        if(lastGame!=null&&lastGame!=active){lastGame.Comparison.Pause();lastGame.PauseTuning();}
         lastGame=active;
         if(active==null)return;
         try{
-            string msg=active.Comparison.Tick();
+            var tuning=Quality.Enabled?active.Tuning:null;
+            string msg=tuning!=null&&tuning.OwnsNR()?null:active.Comparison.Tick();
+            if(tuning!=null&&msg==null&&active.Comparison.Selected.HasValue&&!active.Comparison.InProgress)
+                msg=tuning.Tick();
             if(msg==null)return;
             tray.Visible=true;
             tray.ShowBalloonTip(6000,"FrameDeck   /   "+active.Name,msg,ToolTipIcon.Info);
             if(!busy&&list.Items.Contains(active))list.SelectedItem=active;
             notice.Text=msg;
         }catch(Exception ex){
-            active.Comparison.Pause();active.Comparison.Progress=ex.Message;
+            active.Comparison.Pause();active.Comparison.Progress=ex.Message;active.PauseTuning(ex.Message);
             if(Game.DiskFault(ex)){watch.Stop();notice.Text="Disk error. Live monitoring stopped.";}
         }
     }
@@ -138,7 +142,7 @@ class Deck : Form {
     }
     void UpdateAuto(){
         Neural.Enrolled=Neural.Enabled(Home);
-        AutoNR.Load();
+        AutoNR.Load();Quality.Load();
         neural.Text=Neural.Enrolled&&AutoNR.Enabled?"Auto NR · On":"Auto NR · Off";
         neural.ForeColor=Neural.Enrolled&&AutoNR.Enabled?Mint:Color.White;
         automatic.Text=AutoInstall.Full(Home)?"Auto setup · On":AutoInstall.Read(Home)==null?"Auto setup · Off":"Upgrade auto setup";
@@ -167,7 +171,7 @@ class Deck : Form {
 
 
     public Deck(){
-        Text="FrameDeck   /   Library   •   v7";
+        Text="FrameDeck   /   Library   •   v8";
         Font=new Font("Segoe UI",10); BackColor=Ink;ForeColor=Color.White;
         FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;AutoScroll=true;
         StartPosition=FormStartPosition.CenterScreen;ClientSize=new Size(1010,680);
@@ -208,7 +212,7 @@ class Deck : Form {
         remove=ActionButton("Remove mod",817,486,165,Remove);
         location=Line("",490,535,492,44,9,Dim);
         ActionButton("NVIDIA App",490,600,141,OpenNvidia);
-        Line("RTX 30 • Auto NR requests preset K for compatible Encore games. Other games use NVIDIA App overrides.",643,587,342,89,9.5f,Dim);
+        Line("Auto DLSS tests models and quality levels between launches. Select an Encore game to see its results.",643,587,342,89,9.5f,Dim);
         list.SelectedIndexChanged+=delegate{RefreshDetails();};
         filter.SelectedIndexChanged+=delegate{Filter();};search.TextChanged+=delegate{Filter();};
         factor.SelectedIndexChanged+=delegate{if(!rendering)RefreshDetails(false);};
@@ -222,6 +226,13 @@ class Deck : Form {
         };
         var menu=new ContextMenuStrip();
         menu.Items.Add("Open FrameDeck",null,delegate{RestoreDeck();});
+        menu.Items.Add("Auto DLSS results",null,delegate{
+            RestoreDeck();
+            var candidate=lastGame??(Selected!=null&&Selected.HasEncore?Selected:games.FirstOrDefault(x=>x.HasEncore&&!x.Deferred));
+            if(candidate==null||busy){notice.Text="Choose a managed Encore game first.";return;}
+            try{using(var d=new QualityView(candidate))d.ShowDialog(this);}
+            catch(Exception ex){MessageBox.Show(this,ex.Message);}
+        });
         menu.Items.Add("In-game shortcuts",null,delegate{
             try{
                 var keys=games.Where(x=>x.HasEncore&&!x.Deferred).Select(x=>x.Name+"\n"+Neural.Shortcuts(x,false)).ToArray();
@@ -423,7 +434,7 @@ class Deck : Form {
             undo.Text="Restore SM86";undo.Enabled=!busy&&g.CanRestore;
             remove.Enabled=!busy;
             choose.Visible=true;choose.Text="Use LSFG";choose.Enabled=!busy;
-            benchmark.Text="Encore guide";benchmark.Enabled=!busy;benchmark.BackColor=PanelColor;benchmark.ForeColor=Color.White;
+            benchmark.Text="Auto DLSS · 240";benchmark.Enabled=!busy&&!g.Blocked&&!g.Incomplete&&g.Info.Eligible;
         }
         if(RuntimeSet.Active(g)){
             undo.Text="Restore originals";undo.Enabled=!busy;
@@ -437,7 +448,7 @@ class Deck : Form {
                 bool ready=File.Exists(g.At(Neural.FileName));
                 activity.Text="SR request   "+model+"    /    "+(ready?"NR file present":"NR file absent")+(RuntimeSet.Active(g)?"    /    Upgraded runtime":"")+"\n"+Neural.Shortcuts(g,false);
                 if(g.NeuralStatus!=""&&g.NeuralStatus!="Already set up"&&!g.NeuralStatus.StartsWith("NR file ready"))activity.Text=g.NeuralStatus;
-                if(g.Reason.StartsWith("Encore verified"))reason.Text="Play offline in DX12 with DLSS Frame Generation on. Auto NR tests both settings in the background and saves the winner for this game.";
+                if(g.Reason.StartsWith("Encore verified"))reason.Text="Play offline in DX12 with DLSS Frame Generation on. Auto NR compares both settings. Auto DLSS checks which model and scale can sustain 240 FPS.";
             }catch(Exception ex){activity.Text=ex.Message;}
         }
         if(CanResume(g)){undo.Text="Resume auto";undo.Enabled=!busy;}
@@ -461,7 +472,7 @@ class Deck : Form {
     void RunBenchmark(object sender,EventArgs e){
         var g=Selected;if(busy||g==null)return;
         if(g.HasEncore){
-            try{Process.Start("https://github.com/SilyNoMeta/rtx-encore/blob/v2.7.0/docs/FRAME-GENERATION.md");}
+            try{using(var d=new QualityView(g))d.ShowDialog(this);RefreshDetails();}
             catch(Exception ex){MessageBox.Show(this,ex.Message);}
             return;
         }
@@ -521,6 +532,7 @@ class Deck : Form {
         Execute(g,delegate{AutoInstall.Hold(Home,g,true);return "Automatic installation paused for this title. Backup saved in\n"+Package.Remove(g);});
     }
     [STAThread] public static void Main(){
+        // Keep the v7 event name so older shortcuts wake the current monitor.
         bool first;
         using(var signal=new System.Threading.EventWaitHandle(false,System.Threading.EventResetMode.AutoReset,@"Local\FrameDeck7.Open",out first)){
             if(!first){signal.Set();return;}

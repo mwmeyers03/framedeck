@@ -79,7 +79,7 @@ static class Neural {
             g.FoundSR&&Encore.Candidate(g)&&Source(g)!=null;
     }
     // Edit only known properties of FrameDeck-created settings. Leave JSONC comments and custom keys intact.
-    static string Set(string json,string key,string value,string section){
+    internal static string Set(string json,string key,string value,string section){
         var pattern=new Regex("(?m)^(\\s*\""+key+"\"\\s*:\\s*)(true|false|\"[a-zA-Z0-9_-]+\")(?=\\s*[,}])");
         int count=pattern.Matches(json).Count;
         if(count==1)return pattern.Replace(json,m=>m.Groups[1].Value+value);

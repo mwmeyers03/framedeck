@@ -19,6 +19,13 @@ class Game {
     public bool CanChange,HasEncore,CanRestore;
     public string Activity="",External="",Decision="",NeuralStatus="";
     Compare comparison;
+    Quality tuning;
+    public void PauseTuning(string reason=null){
+        if(tuning==null)return;
+        tuning.Pause();
+        if(reason!=null)tuning.Progress=reason;
+    }
+    public Quality Tuning {get{return tuning??(tuning=new Quality(this));}}
     public Compare Comparison {get{return comparison??(comparison=new Compare(this));}}
     public List<string> Shipping=new List<string>();
     public bool OtherGenerator;

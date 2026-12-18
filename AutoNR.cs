@@ -45,7 +45,7 @@ static class AutoNR {
         if(!Bound(input))throw new IOException("Custom or conflicting F8 shortcut. Automatic NR paused.");
         return input;
     }
-    static void Replace(Game g,string old,string next,string backup){
+    internal static void Replace(Game g,string old,string next,string backup){
         if(next==old)return;
         string file=g.At(Neural.Config),part=file+"."+Guid.NewGuid().ToString("N");
         try{

@@ -77,13 +77,13 @@ sealed class Compare {
         return "Earlier gameplay   /   "+n+" × 30 s   /   "+median.ToString("F1")+" median real FPS\n"+recommendation+
             "\nTiming alone cannot identify the active model or measure the cost of NR.";
     }
-    static long Cursor(Game g){
+    internal static long Cursor(Game g){
         string folder=g.At("rtx-encore-logs");
         Game.CheckPath(folder);
         var f=new DirectoryInfo(folder).GetFiles("*perf*.csv").OrderByDescending(x=>x.LastWriteTimeUtc).FirstOrDefault();
         return f==null?0:f.Length;
     }
-    static TrialResult Read(Game g,int target,string size,long offset){
+    internal static TrialResult Read(Game g,int target,string size,long offset){
         string folder=g.At("rtx-encore-logs");
         Game.CheckPath(folder);
         var f=new DirectoryInfo(folder).GetFiles("*perf*.csv").OrderByDescending(x=>x.LastWriteTimeUtc).FirstOrDefault();
@@ -115,6 +115,8 @@ sealed class Compare {
     TrialResult off,on;
     public string Progress="Ready. Play normally with DLSS and FG on. Both passes run automatically.";
     public string Result="";
+    internal bool? Selected { get {return winner;} }
+    internal bool Matches(Live s){return locked==Profile(s,240);}
     public bool InProgress {get{return original.HasValue;}}
     readonly Game game;
     string Report{

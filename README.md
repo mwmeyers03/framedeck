@@ -6,7 +6,17 @@ An English Windows helper for RTX 30 series gamers. Runs locally without a servi
 
 Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit Windows with .NET Framework 4.x. Open **FrameDeck.exe** as a standard user. The build uses Windows' Framework C# compiler. No third-party binary or mod is included.
 
-## Version 7 · Hands-free Neural Rendering
+## Version 8 · Auto DLSS at 240 FPS
+
+Select a managed RTX Encore game, open **Auto DLSS · 240** and enable it once. Keep Auto NR on and play offline with DLSS and Dynamic Frame Generation active. FrameDeck holds the saved Neural Rendering choice steady while testing different combinations. The tray menu has **Auto DLSS results**. A primary-library tray session only loads the primary Steam library until you rescan.
+
+* FrameDeck measures your starting setup first. It checks the reported model and both dimensions of the input and output, with at least 720p output. It uses three separate 30-second foreground timing windows after warm-up. Interrupted samples and unconfirmed overrides do not score. Short sessions can require another launch. Different scenes, menus and caps can influence the result.
+* Every window needs at least 240 estimated FPS including generated frames, 60 real FPS, 35 FPS for the 1% low, P99 frame time at most 30 ms and at most 1% stalls. Each column shows its weakest value. Encore timing estimates throughput from real frames and reported multipliers. Only independent display measurements can confirm delivered FPS.
+* The search steps down after a miss and probes higher detail after a pass. It ranks passing candidates by render scale, from Ultra Performance through Performance, Balanced, Quality, Ultra (75%) and DLAA. It tests J and K on recognized 310.2+ SR libraries in the 310 series and considers M and L on newer builds. It favors K at higher scales, M at Performance and L at Ultra Performance when available, guided by [NVIDIA’s model recommendations](https://www.nvidia.com/en-us/geforce/news/nvidia-app-dlss-4-5-dynamic-multi-frame-generation-available-now/). This is a search heuristic. It can skip combinations and cannot judge artifacts or personal preference. If all tested settings miss, it labels the miss and keeps the best compromise for throughput, pacing and detail.
+* Each normal game exit can prepare one new [Encore preset and render scale](https://github.com/SilyNoMeta/rtx-encore/blob/v2.7.0/docs/SETTINGS.md). FrameDeck never restarts a game. Reopen it normally to test the next pair or verify the saved choice. Results stay in `%LOCALAPPDATA%\FrameDeck\Benchmarks\DLSS240-<SteamID>.json`. Nearby `FrameDeck-DLSS-*.bak` files in the game directory preserve the previous settings. **Pause all DLSS trials** leaves the current pair in place. Close the game to **Retest game** or **Restore & pause**. External preset and scale edits take priority.
+* Only FrameDeck-managed, reviewed offline profiles with a verified NR result, working Dynamic FG and live SR telemetry qualify. LSFG, online and protected games are excluded.
+
+## Hands-free Neural Rendering
 
 **Auto NR** is a separate opt-in for FrameDeck-managed RTX Encore games. Close games before enabling it. On a scan, eligible offline games with recognized native DLSS Super Resolution and Frame Generation files get the following setup.
 

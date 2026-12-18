@@ -71,7 +71,54 @@ class BenchTests {
             Console.WriteLine("PASS • shortcut bindings, NR on/off wins from both initial states, verified switches, stale transitions, interrupted trials and restart memory");
         }finally{RuntimeSet.Home=home;Directory.Delete(path,true);}
     }
+    static void QualityTests(){
+        var sr=new Live.Feature{output=new[]{2560,1440},render=new[]{1485,835},preset="K",dll="310.7.128"};
+        var live=new Live{superResolution=sr,neuralRendering=new Live.Feature{state="off"},frameGeneration=new Live.Feature{mode="dynamic",state="active"}};
+        string config=Neural.Tune("{\n  \"other\": true // keep\n}",true);
+        Check(QualityPlan.Detect(sr)=="k/balanced"&&QualityPlan.Pair(config)=="k/game","observed vs requested");
+        sr.render[0]=1700;Check(QualityPlan.Detect(sr)==null,"both axes required");sr.render[0]=1485;
+        string updated=QualityPlan.Edit(config,"m/performance");
+        Check(QualityPlan.Pair(updated)=="m/performance"&&updated.Contains("// keep")&&QualityPlan.Pair(QualityPlan.Edit(updated,"k/game"))=="k/game","edit/restore");
+        bool rejected=false;
+        try{QualityPlan.Edit(updated,"m/custom");}catch(IOException){rejected=true;}
+        Check(rejected,"custom scale");
+        var good=Sample(4,240,16);var miss=Sample(4,240,17);
+        var pass=new[]{good,good,good};var fail=new[]{good,miss,good};
+        Check(!QualityRow.From("k/balanced","k/game",fail).Pass,"one weak window");
+        var slow=QualityRow.From("m/performance","m/performance",pass);slow.Low=30;Check(!slow.Pass,"pacing floor");
+        string home=RuntimeSet.Home;
+        string path=Path.GetFullPath("quality-fixture-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(path);RuntimeSet.Home=path;
+        try{
+            var g=new Game{AppId="1122"};var q=g.Tuning;
+            q.plan=Quality.Begin(live,"k/game","k/balanced");
+            q.Record("k/balanced",fail);
+            var p=new Quality(g).plan;
+            Check(p.Queued=="m/performance"&&p.Rows.Count==1,"next trial after restart");
+            p.Current=p.Queued;p.Queued=null;
+            p.Rows.Add(QualityRow.From(p.Current,p.Current,pass));p.Choose();
+            Check(p.Queued=="m/balanced","test higher detail with another model");
+            p.Ignored.Add(p.Queued);p.Choose();Check(p.Queued=="j/balanced","skip unapplied model");
+            p.Current=p.Queued;p.Rows.Add(QualityRow.From(p.Current,p.Current,fail));p.Choose();
+            Check(p.Final&&p.Queued=="m/performance","return to winner");
+            foreach(bool modern in new[]{true,false})foreach(int target in new[]{-1,0,1,2,3,4,5}){
+                var plan=Quality.Begin(live,"k/game","k/balanced");plan.Modern=modern;
+                for(int i=0;i<25&&!plan.Final;i++){
+                    string a=plan.Expected;
+                    Check(modern||a.StartsWith("k/")||a.StartsWith("j/"),"old runtime guard");
+                    Check(!plan.Rows.Any(x=>x.Actual==a),"no repeated trials");
+                    bool fits=Array.IndexOf(QualityPlan.Modes,a.Split('/')[1])<=target;
+                    plan.Rows.Add(QualityRow.From(a,plan.Current,fits?pass:fail));plan.Choose();plan.Validate();
+                    if(plan.Queued!=null)plan.Current=plan.Queued;
+                }
+                Check(plan.Final&&plan.Best().Pass==(target>=0),"finite search including no pass");
+                if(target>=0)Check(plan.Best().Actual.EndsWith("/"+QualityPlan.Modes[target]),"highest passing tier");
+            }
+            Console.WriteLine("PASS • DLSS model and scale detection, timing floor, ranking, ignored requests, persistence, recovery, old runtimes and all target tiers");
+        }finally{RuntimeSet.Home=home;Directory.Delete(path,true);}
+    }
     public static void Main(string[] args){
+        QualityTests();
         AutoTests();
         string settings="{\n  \"overlay\": {\n    \"showOverlay\": true, // keep this comment\n    \"overlayGraph\": true\n  }\n}";
         string tuned=Neural.Tune(settings,true);
