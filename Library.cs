@@ -220,7 +220,7 @@ partial class Deck : Form {
         FormClosing+=delegate(object sender,FormClosingEventArgs e){if(busy&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;Notify("Wait for the scan to finish before closing.");}};
         var menu=new ContextMenuStrip{BackColor=PanelColor,ForeColor=Color.White,ShowImageMargin=false,Font=new Font("Segoe UI",10),Renderer=new TrayTheme()};
         menu.Items.Add("Open FrameDeck",null,delegate{RestoreDeck();});
-        menu.Items.Add("Game watch & settings",null,delegate{RestoreDeck();Navigate(2);});
+        menu.Items.Add("Game watch & settings",null,delegate{RestoreDeck();OpenSettings(0);});
         menu.Items.Add("RecompLauncher sessions",null,delegate{RestoreDeck();ShowRecomp();});
         menu.Items.Add("Check LSFG",null,delegate{RestoreDeck();ShowScaling();});
         menu.Items.Add("Launchers",null,ShowLaunchers);

@@ -20,7 +20,6 @@ partial class Game {
     internal string ModeLabel {get{return RecompListing?"Location unverified":Recomp&&RecompMode=="native"?"Built-in generation":Launcher==null?Info.Mode:Blocked?"Protected":Incomplete?"Incomplete scan":Info.Eligible?"Offline likely":External!=""||ExternalTarget?"External only":"Renderer unverified";}}
     public string CardName {get{return Name;}}
     public string Initial {get{return String.IsNullOrWhiteSpace(Name)?"?":Name.Substring(0,1).ToUpperInvariant();}}
-    public string CardStatus {get{return RecompListing?"RecompLauncher  ·  Check location":(Deferred?"Cached  ·  ":"")+(ReviewLaunch?Deck.Badge(this):ReviewScaling?"Check LSFG":External!=""?External.Replace(" Adaptive",""):Deferred?"Library":Deck.Badge(this))+"  ·  "+Path.GetPathRoot(Library??Root??"").TrimEnd('\\').ToUpperInvariant();}}
     public string Dot {get{return Deferred?"#777F94":RecompCrash||ReviewScaling||ReviewLaunch?"#FFBD82":HasEncore||Recomp&&RecompMode=="native"||External!=""||CanChange?"#63E6BB":Ready||EncoreReady?"#BAACFF":Blocked?"#FFBD82":"#828A9D";}}
     public ImageSource Artwork {get{return RecompListing||Launcher!=null?null:Cover.Read(AppId,false);}}
 }
@@ -102,7 +101,7 @@ partial class Deck {
     bool filling;
     readonly List<Button> navigation=new List<Button>();
     readonly List<Button> scanning=new List<Button>();
-    static readonly Brush White=InkBrush("#F5F5FA"),Muted=InkBrush("#A8AFBF"),Subtle=InkBrush("#939BB1"),Purple=InkBrush("#B9A9FF"),Surface=InkBrush("#191C25"),LineColor=InkBrush("#2B2F3D"),Green=InkBrush("#63E6BB"),Amber=InkBrush("#FFD397"),ClearBrush=Brushes.Transparent,Dark=InkBrush("#12141B");
+    static readonly Brush White=InkBrush("#F5F5FA"),Muted=InkBrush("#AEB6CA"),Subtle=InkBrush("#939BB1"),Purple=InkBrush("#BAACFF"),Surface=InkBrush("#171B26"),LineColor=InkBrush("#282E3D"),Green=InkBrush("#63E6BB"),Amber=InkBrush("#FFD397"),ClearBrush=Brushes.Transparent,Dark=InkBrush("#12141B");
     static Brush InkBrush(string hex){var brush=(SolidColorBrush)new BrushConverter().ConvertFromString(hex);brush.Freeze();return brush;}
     T Get<T>(string name) where T:class{return (T)view.FindName(name);}
     static T Put<T>(Panel parent,T child) where T:UIElement{parent.Children.Add(child);return child;}
@@ -194,8 +193,10 @@ partial class Deck {
         });
     }
     Action updatePicker,updateFinder;
+    TextBlock pickerNote;
+    Button playButton;
     void AddPlayButton(WrapPanel actions,Game g){
-        updatePicker=null;
+        updatePicker=null;pickerNote=null;playButton=null;
         if(GamePlay.Route(g)==null){
             string name=LaunchPadApps.Picker(g);
             if(name==null||busy||diskStopped)return;
@@ -204,17 +205,34 @@ partial class Deck {
             actions.Margin=new Thickness(0,18,0,0);
             openApp.Margin=new Thickness(0,2,8,2);
             AutomationProperties.SetName(openApp,"Open "+name+" to choose "+g.Name);
-            updatePicker=delegate{ShowPart(openApp,Selected==g&&LaunchPadApps.Picker(g)==name&&launcherApps.TryGetValue(name,out file));};
+            var unavailable=Put(actions,Btn("Find launcher","\uE721",()=>Navigate(1),false,false,"Check launcher shortcuts on the selected drives"));
+            unavailable.Margin=new Thickness(0,2,8,2);
+            updatePicker=delegate{
+                if(Selected!=g)return;
+                string current=null;
+                bool found=LaunchPadApps.Picker(g)==name&&launcherApps.TryGetValue(name,out current);
+                if(found){
+                    if(openApp.IsKeyboardFocused&&!String.Equals(file,current,StringComparison.OrdinalIgnoreCase))navigation[0].Focus();
+                    file=current;
+                }
+                ShowPart(openApp,found);
+                ShowPart(unavailable,!found&&!readingApps);
+                if(pickerNote!=null)pickerNote.Text=found?"Choose "+g.Name+" in "+name+".":readingApps?"Checking shortcuts for "+name+"…":
+                    "No verified "+name+" shortcut. Open the app yourself or check your selected drives in Launchers.";
+            };
             ReadApps(false);updatePicker();
             return;
         }
-        var play=Put(actions,Btn("Play","\uE768",()=>PlayGame(g),true,false,"Launch through "+g.Platform));
-        play.Margin=new Thickness(0,2,8,2);play.Padding=new Thickness(15,7,15,7);play.IsEnabled=!busy&&!diskStopped;
+        var play=playButton=Put(actions,Btn("Play via "+g.Platform,"\uE768",()=>PlayGame(g),true,false,"Launch through "+g.Platform));
+        actions.Margin=new Thickness(0,17,0,0);play.Margin=new Thickness(0,2,9,2);play.Padding=new Thickness(19,9,19,9);play.MinHeight=40;play.FontSize=14;play.IsEnabled=!busy&&!diskStopped;
         AutomationProperties.SetName(play,"Play "+g.Name+" through "+g.Platform);
     }
     void ActivateGame(Game game){
         if(game==null||game!=Selected||page!=0||busy||diskStopped||checkingLaunch)return;
-        if(GamePlay.Route(game)!=null){PlayGame(game);return;}
+        if(GamePlay.Route(game)!=null){
+            if(profile==game&&playButton!=null&&!playButton.IsEnabled){Notify("This game is already running.");return;}
+            PlayGame(game);return;
+        }
         string picker=LaunchPadApps.Picker(game),file;
         if(picker!=null&&launcherApps.TryGetValue(picker,out file)){
             OpenApp(new KeyValuePair<string,string>(picker,file),game);return;
@@ -288,10 +306,14 @@ partial class Deck {
         navigation.Add(Put(tabs,Btn("Library","\uE8F1",()=>Navigate(0))));
         navigation.Add(Put(tabs,Btn("Launchers","\uECAA",()=>Navigate(1))));
         navigation.Add(Put(tabs,Btn("Settings","\uE713",()=>Navigate(2))));
-        foreach(var b in navigation)b.Margin=new Thickness(0,0,5,0);
+        foreach(var b in navigation)PageLink(b,false,true);
         var tools=Get<StackPanel>("utilities");
-        Put(tools,Btn("Quick find   Ctrl K","\uE721",QuickFind,false,true,"Search games and pages (Ctrl+K)"));
-        Put(tools,Btn("To tray","\uE896",MinimizeDeck,false,true,"Hide FrameDeck and keep monitoring"));
+        var find=Put(tools,Btn("Quick find","\uE721",QuickFind,false,false,"Search games and pages (Ctrl+K)"));
+        find.Background=Dark;find.BorderBrush=LineColor;find.Foreground=Muted;find.Padding=new Thickness(11,5,7,5);
+        var key=Put((StackPanel)find.Content,Chip("Ctrl K",Muted,InkBrush("#252937")));
+        key.Margin=new Thickness(17,0,0,0);key.Padding=new Thickness(6,2,6,2);
+        Put(tools,Btn("To tray","\uE896",MinimizeDeck,false,true,"Hide FrameDeck and keep monitoring")).Margin=new Thickness(6,0,0,0);
+        Get<Button>("clearFilter").Click+=delegate{if(!busy){filter=0;Filter();search.Focus();}};
         var side=Get<StackPanel>("libraryTools");
         scanning.Add(Put(side,Btn("","\uE72C",Scan,false,true,"Rescan selected drives (F5)")));
         scanning.Add(Put(side,Btn("","\uE710",()=>Browse(null,null),false,true,"Add a game library")));
@@ -308,7 +330,7 @@ partial class Deck {
             if(Keyboard.Modifiers==System.Windows.Input.ModifierKeys.Control&&e.Key==Key.K){QuickFind();e.Handled=true;return;}
             if(finder!=null)return;
             if(Keyboard.Modifiers==System.Windows.Input.ModifierKeys.Control&&e.Key>=Key.D1&&e.Key<=Key.D4&&page==0&&!busy&&UsableEncore(Selected)){
-                Section(new[]{0,1,3,2}[(int)e.Key-(int)Key.D1]);
+                ChooseGameTab(new[]{0,1,3,2}[(int)e.Key-(int)Key.D1]);
             }else if(Keyboard.Modifiers==System.Windows.Input.ModifierKeys.Control&&e.Key==Key.F){Navigate(0);search.Focus();search.SelectAll();}
             else if(e.Key==Key.Escape){if(page!=0)Navigate(0);else if(search.Text!=""||filter!=0)ClearSearch();else Section(0);}
             else if(e.Key==Key.F5)Scan();
@@ -331,17 +353,14 @@ partial class Deck {
         if(index!=0&&page==0&&section==3)CancelHistory();
         page=index;
         ShowPart(Get<Grid>("library"),page==0);ShowPart(Get<ScrollViewer>("globalPage"),page!=0);
-        for(int i=0;i<navigation.Count;i++){
-            navigation[i].Background=i==index?InkBrush("#302A46"):ClearBrush;
-            navigation[i].Foreground=i==index?Purple:Muted;
-        }
+        for(int i=0;i<navigation.Count;i++)SelectLink(navigation[i],i==index);
         Get<ScrollViewer>("globalPage").ScrollToTop();
         if(index==1)LauncherPage();else if(index==2)SettingsPage();else if(Selected!=null&&profile!=Selected)RefreshDetails();else if(!busy&&Visible){if(section==3&&Selected!=null&&historyRead==null)Section(3);else UpdateDashboard();}
     }
     void BusyState(){
         if(view==null)return;
         foreach(var b in scanning)b.IsEnabled=!busy;
-        list.IsEnabled=search.IsEnabled=Get<StackPanel>("filters").IsEnabled=!busy;
+        Get<Button>("clearFilter").IsEnabled=list.IsEnabled=search.IsEnabled=Get<StackPanel>("filters").IsEnabled=!busy;
         if(page==2)SettingsPage();else if(page==1)LauncherPage();
     }
     static string Fold(string phrase){
@@ -391,8 +410,8 @@ partial class Deck {
         public Listing(Game g){
             Game=g;
             string badge=Badge(g);
-            Library=new SearchKey(g.Name+" "+(g.Recomp?Path.GetFileName(g.Exe):"")+" "+Drive(g)+" "+g.ModeLabel+" "+badge+" "+(g.Scaling!=null?Path.GetFileName(g.Scaling.File):"")+" "+g.Features+" "+g.Platform+" "+g.AppId);
-            Quick=new SearchKey(g.Name+"   ·   "+badge);
+            Library=new SearchKey(g.Name+" "+(g.Recomp?Path.GetFileName(g.Exe):"")+" "+Drive(g)+" "+g.ModeLabel+" "+badge+" "+DisplayBadge(g)+" "+(g.Scaling!=null?Path.GetFileName(g.Scaling.File):"")+" "+g.Features+" "+g.Platform+" "+g.AppId);
+            Quick=new SearchKey(g.Name+"   ·   "+g.CardStatus);
         }
     }
     List<Game> indexed;
@@ -425,7 +444,7 @@ partial class Deck {
         if(busy||checkingLaunch)return;
         FlushSearch();
         if(finder!=null){CloseFind();return;}
-        var panel=Stack();var box=Box(panel,18);box.Width=548;
+        var panel=Stack();var box=Box(panel,20);box.Width=618;
         box.VerticalAlignment=VerticalAlignment.Top;box.HorizontalAlignment=HorizontalAlignment.Center;
         box.Margin=new Thickness(0,Math.Max(8,Math.Min(70,view.ActualHeight*.09)),0,0);
         finder=new Border{Background=InkBrush("#B5080911"),Child=box};
@@ -442,11 +461,12 @@ partial class Deck {
         var field=Put(row,new Grid());
         var placeholder=Put(field,Txt("Find a game or action…",17,Subtle));placeholder.IsHitTestVisible=false;Put(field,input);
         Divider(panel,11);
-        Put(panel,Txt("Try “play” with a game title or “open” with a launcher name",13,Muted));Gap(panel,10);
-        var choices=Put(panel,new ListBox{Background=ClearBrush,BorderThickness=new Thickness(0),Height=FinderHeight(view.ActualHeight)});
+        Put(panel,Txt("Type “play” and a game, or “open” and a launcher",13,Muted));Gap(panel,10);
+        var choices=Put(panel,new ListBox{Background=ClearBrush,BorderThickness=new Thickness(0),Height=Math.Floor(FinderHeight(view.ActualHeight)/39)*39});
         AutomationProperties.SetName(choices,"Games and actions");
         ScrollViewer.SetHorizontalScrollBarVisibility(choices,ScrollBarVisibility.Disabled);
-        Put(panel,Txt("↑ ↓   Navigate          Enter   Open          Esc   Close",12,Subtle));
+        Divider(panel,9);
+        Put(panel,Txt("↑ ↓    Navigate             Enter    Select             Esc    Close",12,Subtle));
         Action select=delegate{
             var picked=choices.SelectedItem as ListBoxItem;
             if(picked==null||picked.Tag==null)return;
@@ -465,7 +485,9 @@ partial class Deck {
             if(Longshot.CanOfferPlay())items.Add(Tuple.Create(new SearchKey("Play Longshot"),(Action)(()=>RunLongshot(false))));
             items.Add(Tuple.Create(new SearchKey("Open Longshot Launcher"),(Action)(()=>RunLongshot(true))));
         }
-        items.Add(Tuple.Create(new SearchKey("Settings   ·   Game watch, Steam, Epic, GOG, Xbox & DLSS"),(Action)(()=>Navigate(2))));
+        items.Add(Tuple.Create(new SearchKey("Settings   ·   General and Game watch"),(Action)(()=>OpenSettings(0))));
+        items.Add(Tuple.Create(new SearchKey("Settings   ·   Libraries, tools and shortcuts"),(Action)(()=>OpenSettings(2))));
+        if(Hardware.Current.Legacy)items.Add(Tuple.Create(new SearchKey("Settings   ·   Auto tune, DLSS and Neural Rendering"),(Action)OpenTuningSettings));
         if(games.Any(g=>g.Recomp||g.RecompListing))
             items.Add(Tuple.Create(new SearchKey("RecompLauncher   ·   Games and session reports"),(Action)ShowRecomp));
         items.Add(Tuple.Create(new SearchKey("Check LSFG   ·   Review startup issues"),(Action)ShowScaling));
@@ -494,7 +516,7 @@ partial class Deck {
             var results=String.IsNullOrWhiteSpace(query)?items.Take(initial):
                 pool.Where(t=>t.Item1.Matches(terms)).OrderByDescending(t=>t.Item1.Text.StartsWith(query,StringComparison.OrdinalIgnoreCase));
             foreach(var entry in results.Take(45)){
-                var item=new ListBoxItem{Content=Txt(entry.Item1.Text,14,White,true),Tag=entry.Item2};
+                var item=new ListBoxItem{Content=FinderRow(entry.Item1.Text),Tag=entry.Item2,Height=35};
                 AutomationProperties.SetName(item,entry.Item1.Text);
                 item.PreviewMouseLeftButtonUp+=delegate{choices.SelectedItem=item;select();};
                 choices.Items.Add(item);
@@ -640,7 +662,12 @@ partial class Deck {
     static Tuple<string,Action> Entry(string text,Action action){return Tuple.Create(text,action);}
     void FilterBar(){
         shownFilter=filter;
-        string prompt=filter==StoreFilter?"Search "+selectedStore:"Search games";
+        var clear=Get<Button>("clearFilter");
+        ShowPart(clear,filter!=0&&filter!=8);
+        clear.Content=FilterLabel()+"     ×";
+        AutomationProperties.SetName(clear,"Clear filter "+FilterLabel());
+        clear.IsEnabled=!busy;
+        string prompt="Search games";
         Get<TextBlock>("placeholder").Text=prompt;
         AutomationProperties.SetName(search,prompt);
         var p=Get<StackPanel>("filters");p.Children.Clear();

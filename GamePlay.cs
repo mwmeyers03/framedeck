@@ -71,7 +71,17 @@ static class GamePlay {
         if(g.HasEncore!=Encore.Managed(g)||!g.HasEncore&&g.ListedManaged!=Package.Managed(g))
             throw new IOException("The installed mod changed. Rescan the library with F5.");
         if(g.HasEncore||g.ListedManaged)VerifyModified(g);
+        if(g.HasEncore)CheckRunning(g);
         return url;
+    }
+    // All Play entry points share this background check. A status file alone
+    // cannot prove the game is running. Match the EXE, process and fresh timing.
+    internal static void CheckRunning(Game game){
+        Live state;
+        try{state=Live.Read(game);}
+        catch(System.Runtime.Serialization.SerializationException){return;} // incomplete or old telemetry
+        if(state!=null&&state.Running(game))
+            throw new IOException("This game is already running. Switch back to its window to continue.");
     }
     // Probe a separate game. Discovery resets mutable fields used by the live library.
     internal static void VerifyModified(Game g){

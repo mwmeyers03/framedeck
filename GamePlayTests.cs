@@ -42,6 +42,12 @@ static class GamePlayTests {
             var root=(Grid)System.Windows.Markup.XamlReader.Load(stream);
             var list=(ListBox)root.FindName("gamesList");
             Check(list.ItemContainerStyle!=null&&System.Windows.Automation.AutomationProperties.GetName(list)=="Games","accessible library");
+            var clear=(Button)root.FindName("clearFilter");
+            Check(clear.Visibility==System.Windows.Visibility.Collapsed,"no filter pill on first run");
+            clear.Visibility=System.Windows.Visibility.Visible;clear.Content="Waiting for gameplay     ×";
+            var tabs=(StackPanel)root.FindName("nav");
+            foreach(var name in new[]{"Library","Launchers","Settings"})
+                tabs.Children.Add(new Button{Content=name,Height=67,Style=(System.Windows.Style)root.Resources["PageLink"]});
             var cancel=(Button)root.FindName("cancelCheck");
             Check(System.Windows.Automation.AutomationProperties.GetName(cancel).Contains("Cancel"),"named cancel");
             ((Border)root.FindName("alert")).Visibility=cancel.Visibility=System.Windows.Visibility.Visible;
@@ -51,6 +57,45 @@ static class GamePlayTests {
             }
         }
         Console.WriteLine("PASS embedded WPF layout without a window, keyboard navigation and compact search");
+    }
+    static void Presentation(){
+        Check(Deck.LauncherName("Ubisoft")=="Ubisoft Connect"&&Deck.LauncherName("Epic")=="Epic Games"&&
+            Deck.LauncherName("GOG")=="GOG Galaxy"&&Deck.LauncherName("Steam")=="Steam","link stores with the correct app");
+        Check(Deck.LauncherInitials("Epic Games")=="EG"&&Deck.LauncherInitials("EA")=="EA"&&
+            Deck.LauncherInitials("")=="?"&&Deck.TileColor(null).IsFrozen,"local artwork fallback");
+        var g=new Game{Name="Sample",AppId="11"};
+        Check(Deck.DisplayBadge(g)=="No DLSS FG found"&&g.CardStatus.StartsWith("Steam"),"no blanket claims about integrated generation");
+        g.FoundSR=true;
+        Check(Deck.DisplayBadge(g)=="DLSS upscaling found","scope upscaling evidence");
+        g.Incomplete=true;
+        Check(Deck.DisplayBadge(g)=="Check game files","partial scan caution");
+        g.RestoreOriginals=true;
+        Check(Deck.DisplayBadge(g)=="Restore originals","recovery takes priority over compatibility");
+        var scene=new Insights{Batches=20,HitRate=75};
+        Check(!Deck.FocusedSummary(scene).Contains("%"),"no unverified target percentage");
+        scene.Target=240;scene.Batches=4;
+        Check(!Deck.FocusedSummary(scene).Contains("%"),"suppress insufficient sampling");
+        scene.Batches=20;
+        Check(Deck.FocusedSummary(scene)=="75% of samples reached 240 FPS","goal and sample count semantics");
+        Console.WriteLine("PASS store identities, artwork, graphics evidence and frame timing summaries");
+    }
+    static void DuplicatePlay(string root){
+        string dir=Directory.CreateDirectory(Path.Combine(root,"Timing")).FullName;
+        string folder=Directory.CreateDirectory(Path.Combine(dir,"rtx-encore-logs")).FullName;
+        string file=Path.Combine(folder,"rtx-encore-status.json");
+        using(var self=System.Diagnostics.Process.GetCurrentProcess()){
+            var g=new Game{Dir=dir,Exe=self.MainModule.FileName};
+            GamePlay.CheckRunning(g);
+            string status="{\"state\":\"running\",\"process\":{\"id\":"+self.Id+",\"executable\":\""+Path.GetFileName(g.Exe)+"\"}}";
+            File.WriteAllText(file,status);
+            try{GamePlay.CheckRunning(g);throw new Exception("duplicate launch accepted");}
+            catch(IOException error){Check(error.Message.Contains("already running"),"active session feedback");}
+            File.SetLastWriteTimeUtc(file,self.StartTime.ToUniversalTime().AddMinutes(-1));
+            GamePlay.CheckRunning(g);
+            File.WriteAllText(file,status.Replace("running","closed"));
+            GamePlay.CheckRunning(g);
+        }
+        Console.WriteLine("PASS duplicate launch check ignores absent, earlier and closed sessions");
     }
     static void Browse(string home){
         Check(Deck.BrowseScope(new[]{@"C:\",@"D:\"},new[]{@"c:\",@"E:\"}).SequenceEqual(new[]{@"C:\"}),"a broader rescan cannot expand session consent");
@@ -98,7 +143,7 @@ static class GamePlayTests {
         string oldHome=RuntimeSet.Home;
         try{
             RuntimeSet.Home=home;
-            Shortcuts();HeadlessLayout();Browse(home);Hardware.Current=before;
+            Shortcuts();HeadlessLayout();Presentation();DuplicatePlay(home);Browse(home);Hardware.Current=before;
             var interrupted=Path.Combine(home,@"steamapps\appmanifest_2272250.acf");
             DiscoveryTests.Manifest(interrupted,"1");
             File.WriteAllText(interrupted,File.ReadAllText(interrupted).Replace("987654321","2272250"));

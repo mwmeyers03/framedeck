@@ -12,6 +12,7 @@ using System.Threading;
 using Forms=System.Windows.Forms;
 using ShapePath=System.Windows.Shapes.Path;
 using System.Windows.Automation;
+using System.Windows.Input;
 using W=System.Windows;
 using Msg=System.Windows.Forms.MessageBox;
 
@@ -166,7 +167,7 @@ partial class Deck {
     }
     static string Clean(string value){return Regex.Replace(value??"",@"\s+/\s+","  ·  ").Trim();}
     void DrawProfile(bool reset){
-        updatePicker=null;
+        updatePicker=null;playButton=null;pickerNote=null;
         var g=Selected;
         if(profile!=g||reset)Get<ScrollViewer>("sheet").ScrollToTop();
         if(profile!=g)CancelReads();
@@ -182,8 +183,21 @@ partial class Deck {
             }
             if(!busy){Gap(info,18);var action=Put(info,Btn(searched?"Clear search and filters":"Select drives",null,()=>{if(searched)ClearSearch();else ChooseDrives();},true));action.HorizontalAlignment=HorizontalAlignment.Left;}
             if(!busy&&!searched&&!diskStopped){
-                Gap(info,12);
-                Put(info,Btn("Browse launchers","\uECAA",()=>Navigate(1))).HorizontalAlignment=HorizontalAlignment.Left;
+                info.Children.Clear();
+                var intro=Stack();intro.Margin=new Thickness(26);
+                Put(intro,Txt("Welcome to FrameDeck",29,White,true));Gap(intro,9);
+                var hint=Put(intro,Txt("Choose the drives where you keep your games. You can browse a library without turning on automatic setup.",15,White));
+                hint.MaxWidth=392;hint.HorizontalAlignment=HorizontalAlignment.Left;
+                Gap(intro,23);
+                var choices=Put(intro,new WrapPanel());
+                Put(choices,Btn("Select drives","\uEDA2",ChooseDrives,true)).Margin=new Thickness(0,0,10,5);
+                Put(choices,Btn("Browse launchers","\uECAA",()=>Navigate(1))).Margin=new Thickness(0,0,0,5);
+                var banner=Box(new Border{Child=intro,Background=Gradient("#D6101220","#00101220"),CornerRadius=new CornerRadius(15)},0,landscape.Value,16);
+                Put(body,banner);Gap(body,18);
+                var help=Stack();Put(body,Box(help,22));
+                Put(help,Heading("Playing a game","\uE768"));Gap(help,10);
+                Put(help,Txt("Select a game and choose Play to start through its store. If you see Open, choose the title inside the launcher. Press Ctrl + K anywhere to find games and actions.",14,Muted));
+                return;
             }
             info.HorizontalAlignment=HorizontalAlignment.Center;Put(body,info);return;
         }
@@ -192,54 +206,48 @@ partial class Deck {
             heroSlot=Put(body,Stack());below=Put(body,Stack());Section(section,false);
         }catch(Exception ex){Notify(ex.Message);}
     }
+    Button activeGameLink;
     void Section(int tab,bool scroll=true){
         var g=Selected;if(g==null||g!=profile||heroSlot==null)return;
         if(diskStopped)return;
         if(tab!=0&&!UsableEncore(g))return;
-        CancelHistory();section=tab;updatePage=null;heroSlot.Children.Clear();below.Children.Clear();
+        CancelHistory();activeGameLink=null;section=tab;updatePage=null;heroSlot.Children.Clear();below.Children.Clear();
         if(scroll)Get<ScrollViewer>("sheet").ScrollToTop();
         var hero=new Grid();
         var art=g.Launcher!=null?null:Cover.Read(g.AppId,true);
-        var outer=Box(hero,0,Gradient("#28223C","#252B41"),17);
+        var outer=Box(hero,0,art==null?landscape.Value:new ImageBrush(art){Stretch=Stretch.UniformToFill,AlignmentY=AlignmentY.Center},17);
         Put(heroSlot,outer);
-        if(art!=null)outer.Background=new ImageBrush(art){Stretch=Stretch.UniformToFill,AlignmentY=AlignmentY.Center};
-        if(g.Recomp||g.RecompListing){
-            outer.Background=Gradient("#222040","#263F52");
-            var waves=new Canvas{Width=294,Height=164,HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Center,IsHitTestVisible=false,ClipToBounds=true};
-            for(int i=0;i<12;i++){
-                var arc=new System.Windows.Shapes.Path{Data=Geometry.Parse("M 0,170 C 88,162 52,24 154,67 S 252,12 304,14"),Stroke=Gradient("#9285F6","#66E0C7"),StrokeThickness=1.45,Opacity=.33+i*.03};
-                Canvas.SetTop(arc,i*6-36);Canvas.SetLeft(arc,i*2);Put(waves,arc);
-            }
-            Put(hero,waves);
-        }
         var shade=new LinearGradientBrush();
         shade.StartPoint=new Point(0,.5);shade.EndPoint=new Point(1,.5);
         shade.GradientStops.Add(new GradientStop(Color.FromArgb(249,13,15,24),0));
-        shade.GradientStops.Add(new GradientStop(Color.FromArgb(183,13,15,24),.4));
-        shade.GradientStops.Add(new GradientStop(Color.FromArgb(33,13,15,24),1));
+        shade.GradientStops.Add(new GradientStop(Color.FromArgb(192,13,15,24),.43));
+        shade.GradientStops.Add(new GradientStop(Color.FromArgb(14,13,15,24),1));
         Put(hero,new Border{Background=shade,CornerRadius=new CornerRadius(16)});
-        var heroCopy=Put(hero,Stack());heroCopy.Margin=new Thickness(27,24,62,24);
-        var meta=Put(heroCopy,Stack(true));
-        Put(meta,Chip(Badge(g),Purple,InkBrush("#EE332D4B")));
-        var info=Put(meta,Txt(g.Platform+"   ·   "+Drive(g)+"   ·   "+g.ModeLabel,13,InkBrush("#DFE2ED")));info.Margin=new Thickness(12,0,0,0);
-        Gap(heroCopy,section==0?18:9);
-        var name=Put(heroCopy,Txt(g.Name,section==0?(g.Name.Length>33?29:35):25,White,true));name.MaxWidth=660;name.HorizontalAlignment=HorizontalAlignment.Left;
-        name.ToolTip=g.Name;name.TextTrimming=TextTrimming.CharacterEllipsis;name.MaxHeight=96;
+        bool compact=section!=0&&UsableEncore(g);
+        var heroCopy=Put(hero,Stack());heroCopy.Margin=compact?new Thickness(20,14,61,14):new Thickness(26,20,61,20);
+        var meta=Put(heroCopy,new WrapPanel());
+        bool warning=g.ReviewLaunch||g.ReviewScaling||g.RecompCrash||g.RecompListing||g.Incomplete;
+        Put(meta,Chip(DisplayBadge(g),warning?Amber:Purple,InkBrush(warning?"#EF443125":"#ED30294E")));
+        var info=Put(meta,Txt(g.Platform+"   ·   "+Drive(g)+(g.ModeLabel==""||g.ModeLabel==Badge(g)||g.ModeLabel=="Unknown"?"":"   ·   "+g.ModeLabel),13,InkBrush("#DFE2ED")));info.Margin=new Thickness(12,0,0,0);
+        Gap(heroCopy,compact?6:11);
+        var name=Put(heroCopy,Txt(g.Name,compact?24:g.Name.Length>33?28:34,White,true));name.MaxWidth=660;name.HorizontalAlignment=HorizontalAlignment.Left;
+        name.ToolTip=g.Name;name.TextTrimming=TextTrimming.CharacterEllipsis;name.MaxHeight=94;
         Button gear=null;
         gear=Btn("","\uE712",()=>Manage(g,gear),false,false,"Manage game");
         gear.Background=InkBrush("#D61D202D");gear.HorizontalAlignment=HorizontalAlignment.Right;gear.VerticalAlignment=VerticalAlignment.Top;gear.Margin=new Thickness(0,18,17,0);
         gear.IsEnabled=!busy;Put(hero,gear);
         bool encore=UsableEncore(g);
         var actions=Put(heroCopy,new WrapPanel());
-        AddPlayButton(actions,g);
+        if(!compact)AddPlayButton(actions,g);
+        else{playButton=null;updatePicker=null;pickerNote=null;}
         if(encore){
-            Gap(heroCopy,0);actions.Margin=new Thickness(0,21,0,0);
+            var tabs=TabStrip(heroSlot);
             foreach(int i in new[]{0,1,3,2}){
                 if(i==2&&!benchmark.Enabled)continue;
                 string[] labels={"Overview","Performance","Auto tune","Session"};string[] icons={"\uE80F","\uE9D9","\uE9E9","\uE823"};
-                var b=Put(actions,Btn(labels[i],icons[i],()=>Section(i),section==i));b.Margin=new Thickness(0,2,6,2);b.Padding=new Thickness(11,7,11,7);
+                var b=Put(tabs,Btn(labels[i],icons[i],()=>ChooseGameTab(i)));
+                PageLink(b,section==i);if(section==i)activeGameLink=b;
                 b.ToolTip=labels[i]+"   ·   Ctrl+"+(i==3?3:i==2?4:i+1);
-                if(section!=i)b.Background=InkBrush("#E1242734");
             }
         }else if(g.RecompListing){
             // A shared folder is never a game target.
@@ -258,6 +266,12 @@ partial class Deck {
             else if(!factor.Enabled&&primary.Enabled)Put(actions,Btn(primary.Text,"\uE713",()=>Apply(null,null),true));
             else if(lsfg.Enabled&&!factor.Enabled&&!g.HasEncore)Put(actions,Btn("LSFG options","\uE713",()=>OpenLossless(null,null)));
             if(actions.Children.Count>0)actions.Margin=new Thickness(0,18,0,0);
+        }
+        // Reserve the strongest color for the launch action, even when setup is also available.
+        if(GamePlay.Route(g)!=null||LaunchPadApps.Picker(g)!=null){
+            foreach(Button action in actions.Children.Cast<Button>().Skip(1)){
+                action.Background=InkBrush("#EE2D3041");action.Foreground=White;
+            }
         }
         Gap(below,18);
         if(encore&&g.ReviewScaling){Put(below,Box(CopyBlock("Check Lossless Scaling before playing",g.Scaling.Issue+" Review Auto Scale in Lossless Scaling.")));Gap(below);}
@@ -337,16 +351,24 @@ partial class Deck {
     void Basic(Game g){
         if(g.BrowseOnly){
             string picker=LaunchPadApps.Picker(g);
-            Put(below,Box(CopyBlock("Library only",GamePlay.Route(g)!=null?"Play opens "+g.Platform+". FrameDeck leaves graphics settings alone.":
-                picker!=null?"Select this title in "+picker+". Use its standard Windows shortcut if no Open button appears.":
-                g.ReviewLaunch?"Resolve the installation warning before playing.":"Open this game in its original launcher. FrameDeck leaves graphics settings alone."),16));Gap(below);
+            var start=Stack();
+            bool direct=GamePlay.Route(g)!=null;
+            Put(start,Heading(g.ReviewLaunch?"Check installation":direct?"Session only":picker==null?"Open manually":"Choose in "+picker,
+                g.ReviewLaunch?"\uE7BA":direct?"\uE768":"\uE8A7"));Gap(start,7);
+            if(picker!=null&&updatePicker!=null){
+                pickerNote=Put(start,Txt("",14,White));updatePicker();Gap(start,5);
+            }
+            Put(start,Txt(g.ReviewLaunch?"Resolve the installation warning before playing.":
+                !direct&&picker==null?"Open the game in its original launcher. FrameDeck leaves graphics settings alone.":
+                "This game stays in your library until you exit FrameDeck. Its graphics settings stay unchanged.",13,Muted));
+            Put(below,Box(start,19));Gap(below);
         }
         if(g.Recomp)RecompPanel(g);
         if(!g.Deferred&&!g.Desktop&&g.External!=""&&!Hardware.Current.Legacy){
             Put(below,Box(CopyBlock(Hardware.Current.Name,Hardware.Current.Guide(g))));Gap(below);
         }
         var panel=Stack();Put(below,Box(panel,23));
-        Put(panel,Heading(g.RecompListing?"RecompLauncher":g.Recomp&&g.External==""?(g.Exe==null?"Waiting for setup":"Game graphics"):g.Desktop?"Desktop profile":g.Deferred?"Cached game":g.External!=""?"Lossless Scaling":g.Ready||g.EncoreReady||Package.Managed(g)?"Frame generation":"Compatibility","\uE946"));
+        Put(panel,Heading(g.RecompListing?"RecompLauncher":g.Recomp&&g.External==""?(g.Exe==null?"Waiting for setup":"Game graphics"):g.Desktop?"Desktop profile":g.Deferred?"Cached game":g.External!=""?"Lossless Scaling":g.Ready||g.EncoreReady||Package.Managed(g)?"Frame generation":g.BrowseOnly&&!g.ReviewLaunch?"Graphics advice":"Compatibility","\uE946"));
         Gap(panel,14);
         if(g.Scaling!=null&&!busy)ScalingPanel(g,panel);
         Put(panel,Txt(g.RecompListing?g.Reason:g.Desktop?"External LSFG profile. Select the same executable again to remove it.":g.Deferred?"This library is listed in Steam. Game files have not been checked on "+Drive(g)+" and installation is disabled.":Clean(reason.Text),14,Muted));
@@ -383,10 +405,12 @@ partial class Deck {
             if(undo.Enabled){var b=Put(controls,Btn(undo.Text,null,()=>UndoProfile(g),false,true));b.Margin=new Thickness(7,0,0,0);}
         }
         if(!g.Deferred){
-            Divider(panel,17);
-            Put(panel,Txt(g.Features==""?"Local installation":g.Features.Trim(),13,White,true));
-            Gap(panel,5);Put(panel,Txt(location.Text,13,Muted));
             if(g.Ready||g.EncoreReady||g.HasEncore||Package.Managed(g)){Gap(panel,15);Put(panel,Txt("Use mods only in permitted offline games without anti-cheat.",13,Amber));}
+            Divider(panel,13);
+            var files=Stack();Gap(files,9);
+            Put(files,Txt(g.Features==""?"Local installation":g.Features.Trim(),13,White,true));
+            Gap(files,5);Put(files,Txt(location.Text,13,Muted));
+            Details(panel,"Installation details",files);
         }
     }
     void UpdateDashboard(){
@@ -420,8 +444,7 @@ partial class Deck {
         string cfg=Neural.Settings(g),mode=Clean(Encore.Mode(g));
         string request=Neural.Setting(cfg,"dlssSrPreset","game").ToUpperInvariant();
         var q=g.Tuning;
-        var cards=Columns(1.12,1);
-        Put(below,cards);
+        var cards=Columns(1.07,1);
         var performance=Stack();var right=Stack();
         var a=Box(performance,20);var b=Box(right,20);
         var evidence=Stack();var sampleLabel=Txt("",12,Muted);
@@ -429,11 +452,12 @@ partial class Deck {
         var load=Txt("",13,Muted);var adviceLine=Txt("",13,White);
         var hitches=Txt("",12,Muted);
         if(expanded){
-            Put(below,Box(evidence,18));Gap(below,14);Put(below,a);Gap(below);Put(below,b);
+            Put(below,Box(evidence,18));Gap(below,14);
             Put(evidence,Pair(verdict,sampleLabel));Gap(evidence,9);Put(evidence,metering);
             Gap(evidence,6);Put(evidence,load);Gap(evidence,8);Put(evidence,adviceLine);
         }
-        else{Put(cards,a);Grid.SetColumn(b,1);Put(cards,b);a.Margin=new Thickness(0,0,8,0);b.Margin=new Thickness(8,0,0,0);}
+        Put(below,cards);Put(cards,a);Grid.SetColumn(b,1);Put(cards,b);
+        a.Margin=new Thickness(0,0,8,0);b.Margin=new Thickness(8,0,0,0);
         statusBadge=Txt("",12,Green,true);
         Put(performance,Pair(Heading("Frame rate","\uE9D9"),statusBadge));Gap(performance,16);
         var metrics=Put(performance,Columns());
@@ -441,12 +465,12 @@ partial class Deck {
         var estimate=Put(first,Txt("—",32,Purple,true));var estimateLabel=Put(first,Txt("Estimated FPS",13,Muted));
         var real=Put(last,Txt("—",32,White,true));Put(last,Txt("Rendered FPS",13,Muted));
         Gap(performance,15);
-        var plot=Put(performance,new Grid{Height=expanded?140:83,ClipToBounds=true});
+        var plot=Put(performance,new Grid{Height=expanded?111:83,ClipToBounds=true});
         Gap(performance,9);
         var graphNote=Put(performance,Txt("Reading local timing…",12,Muted));
         var lows=Txt("",13);var tail=Txt("",13);
         if(expanded){Divider(performance,15);Put(performance,Pair(lows,tail));Gap(performance,8);Put(performance,hitches);
-            Gap(performance,8);Put(performance,Txt("The line estimates output from rendered frames and generation. A dashed line marks the observed refresh target when in range. Presentation batches measure software timing before the display.",12,Muted));}
+            Gap(performance,8);Put(performance,Txt("The dashed line marks your target when in range. FPS estimates use software timing before display.",12,Muted));}
         Put(right,Heading("Game profile","\uE713"));Gap(right,19);
         var fg=Fact(right,"Frame generation","Encore");Divider(right);
         var sr=Fact(right,"DLSS model",request);Divider(right);
@@ -459,7 +483,7 @@ partial class Deck {
         var heading=Txt("",15,White,true);var note=Txt("",13,Muted);
         var text=Stack();Put(text,heading);Gap(text,5);Put(text,note);text.Margin=new Thickness(0,0,17,0);
         bool held=q.Held&&benchmark.Enabled;
-        var manage=Btn(expanded?"Overview":held?"View trials":"Settings",expanded?"\uE80F":held?"\uE9D9":"\uE713",()=>{if(expanded)Section(0);else if(held)Section(2);else Navigate(2);});
+        var manage=Btn(expanded?"Overview":held?"View trials":"Performance",expanded?"\uE80F":"\uE9D9",()=>ChooseGameTab(expanded?0:held?2:1));
         Put(advice,Pair(text,manage));
         Gap(below,18);
         var keyrow=Put(below,new WrapPanel{HorizontalAlignment=HorizontalAlignment.Center});
@@ -485,6 +509,18 @@ partial class Deck {
         Action<Preview> paint=delegate(Preview snapshot){
             var live=snapshot.State;isLive=snapshot.Running;
             var chart=snapshot.Chart;var scene=snapshot.Scene;
+            if(playButton!=null){
+                playButton.IsEnabled=!isLive&&!busy&&!diskStopped;
+                playButton.Background=isLive?InkBrush("#173C36"):Purple;
+                playButton.Foreground=isLive?Green:Dark;
+                playButton.Opacity=1;
+                playButton.ToolTip=isLive?"Already running":"Launch through "+g.Platform;
+                AutomationProperties.SetItemStatus(playButton,isLive?"Running":"");
+                var playRow=(StackPanel)playButton.Content;
+                ((TextBlock)playRow.Children[0]).Text=isLive?"\uE9D9":"\uE768";
+                var caption=(TextBlock)playRow.Children[1];
+                caption.Text=isLive?"In game":"Play via "+g.Platform;
+            }
             string goal=snapshot.Target>0?snapshot.Target+" FPS goal":"Target unverified";
             due=DateTime.UtcNow.AddSeconds(isLive?4:live==null?6:12);
             string at=scene==null?"":scene.End.ToLocalTime().ToString("HH:mm:ss");
@@ -505,27 +541,32 @@ partial class Deck {
             statusBadge.Foreground=heldSample?Amber:isLive?Green:Subtle;
             estimateLabel.Text=chart!=null&&chart.Max==1?"Output FPS (est.)":"Estimated FPS";
             estimate.Text=chart==null?"—":chart.Estimated.ToString(chart.Max==1?"F1":"F0");real.Text=chart==null?"—":chart.Real.ToString("F1");
-            plot.Children.Clear();
+            ShowPart(metrics,chart!=null);plot.Height=expanded?111:chart==null?143:83;
+            plot.Children.Clear();plot.ToolTip=null;
             if(chart!=null){
                 Graph(plot,chart,snapshot.Target);graphNote.Text=chart.Mode+"   ·   "+(scene!=null?"30 s ending "+at:isLive?"Latest 30 seconds":"Previous 30 s sample")+"   ·   "+goal;
                 hitches.Text=chart.Hitches+" rendered intervals ≥ 50 ms   ·   Slowest "+chart.Worst.ToString("F1")+" ms";
                 lows.Text=chart.Low.ToString("F1")+" FPS   ·   1% low";tail.Text=chart.Tail.ToString("F1")+" ms   ·   P99 frame time";
             }else{
-                var label=Put(plot,Txt(isLive?"Collecting a continuous 30-second sample…":"Start the game to see live timing.",13,Muted));label.HorizontalAlignment=HorizontalAlignment.Center;
-                graphNote.Text="Waiting for timing data";hitches.Text=lows.Text=tail.Text="";
+                var empty=Stack();empty.VerticalAlignment=VerticalAlignment.Center;
+                Put(empty,Glyph("\uE9D9",24,Purple)).HorizontalAlignment=HorizontalAlignment.Center;Gap(empty,9);
+                Put(empty,Txt(isLive?"Collecting 30 seconds of play…":"Play to see frame timing",14,White,true)).TextAlignment=TextAlignment.Center;
+                Put(plot,new Border{Background=Dark,CornerRadius=new CornerRadius(9),Child=empty});
+                graphNote.Text=isLive?"Keep the game in focus.":"Monitoring can run in the tray.";hitches.Text=lows.Text=tail.Text="";
             }
             var gen=isLive?live.frameGeneration:null;
             fg.Text=gen==null?mode:gen.state!="active"?"Off in game":(gen.mode=="dynamic"?"Dynamic":"Active")+(gen.multiplier.HasValue?"  ·  "+gen.multiplier+"×":"");
             fg.Foreground=gen!=null&&gen.state=="active"?Green:White;
             var up=live==null?null:live.superResolution;
             string model=isLive&&up!=null?up.preset:null;
-            sr.Text=String.IsNullOrWhiteSpace(model)?request+" requested":model.ToUpperInvariant();
+            sr.Text=String.IsNullOrWhiteSpace(model)?request=="GAME"?"Game default":request+" requested":model.ToUpperInvariant();
             res.Text=up==null?"—":(isLive?"":"Last  ")+SizeLabel(up.output);
-            nr.Text=isLive&&live.neuralRendering!=null?(live.neuralRendering.state=="active"?"On":live.neuralRendering.state=="off"?"Off":live.neuralRendering.state):File.Exists(g.At(Neural.FileName))?"Runtime ready":"No runtime";
+            nr.Text=isLive&&live.neuralRendering!=null?(live.neuralRendering.state=="active"?"On":live.neuralRendering.state=="off"?"Off":live.neuralRendering.state):File.Exists(g.At(Neural.FileName))?"File present":"Not installed";
             tuning.Text=q.Held?"Paused":!Quality.Enabled||!AutoNR.Enabled||!Neural.Enrolled?"Off":q.plan!=null&&!q.Observed(DateTime.UtcNow)?"Waiting":q.Trial!=null&&q.Trial.Active?q.Trial.Phase:q.plan!=null&&(q.plan.Pending||q.plan.Queued!=null)?"Pending":q.plan!=null&&q.plan.Final?"Complete":"Enabled";
             tuning.Foreground=q.Held?Amber:White;
-            heading.Text=!expanded&&scene!=null?scene.Limit+(scene.Target>0?"   ·   "+goal:""):q.Held?"Tuning paused for this game":!isLive?"Ready for offline play":gen==null||gen.state!="active"?"Check frame generation":"Session details";
-            note.Text=!expanded&&scene!=null?"GPU "+scene.Gpu.ToString("F1")+" ms"+(scene.Target>0?"   ·   "+scene.Budget.ToString("F2")+" ms budget":"")+(scene.Target>0&&scene.Batches>=5?"   ·   "+scene.HitRate.ToString("F0")+"% of batches hit "+scene.Target:"")+"   ·   "+at:q.Held?"FrameDeck is monitoring only. Your current settings stay in place.":isLive?live.Guidance(g):"Launch in DX12 with DLSS Frame Generation enabled. You can leave FrameDeck in the tray.";
+            heading.Text=!expanded&&scene!=null?FocusedSummary(scene):q.Held?"Tuning paused for this game":!isLive?"Before you play":gen==null||gen.state!="active"?"Check frame generation":"Session details";
+            note.ToolTip=scene==null?null:"Based on software presentation batches during 30 seconds of focused play. Actual display output can differ.";
+            note.Text=!expanded&&scene!=null?scene.Advice(g.AppId):q.Held?"FrameDeck is monitoring only. Your current settings stay in place.":isLive?live.Guidance(g):"Use DirectX 12 and turn on DLSS Frame Generation in the game.";
             if(expanded){
                 input.Text=SizeLabel(up==null?null:up.render);
                 reset.IsEnabled=!q.Held&&Neural.Enrolled&&AutoNR.Enabled&&!busy&&!g.Comparison.InProgress;
@@ -557,9 +598,9 @@ partial class Deck {
             if(q.MonitorOnly&&!Ask("Allow automated tests again when eligible? Any separate safety pause stays in place.","Leave monitor mode"))return;
             q.SetMonitorOnly(!q.MonitorOnly);Section(2);
         }));
-        var enable=Put(row,Btn("Open settings","\uE713",()=>Navigate(2),true));
+        var enable=Put(row,Btn("Open settings","\uE713",()=>OpenTuningSettings(),true));
         var retest=Put(row,Btn("Retest game","\uE72C",()=>{
-            if(!Neural.Enrolled||!AutoNR.Enabled||!Quality.Enabled){Navigate(2);return;}
+            if(!Neural.Enrolled||!AutoNR.Enabled||!Quality.Enabled){OpenTuningSettings();return;}
             if(Ask("Reset this game’s DLSS history and restart trials? Managed graphics changes will be restored first. Close the game before continuing.","Retest game")){q.Reset(false);Section(2);}
         },true));
         var restore=Put(row,Btn("Restore & pause",null,()=>{
@@ -621,9 +662,17 @@ partial class Deck {
         globalBody.Children.Clear();Put(globalBody,Txt(heading,29,White,true));Gap(globalBody,6);
         Put(globalBody,Txt(caption,14,Muted));Gap(globalBody,23);
     }
+    readonly Dictionary<string,Button> settingButtons=new Dictionary<string,Button>();
     void SettingRow(Panel parent,string name,string info,bool on,Action change,bool first=false){
         if(!first)Divider(parent,15);
-        var toggle=Btn(on?"On":"Off",null,()=>{change();SettingsPage();});
+        var toggle=Btn(on?"On":"Off",null,()=>{
+            int previous=settingsTab;
+            change();SettingsPage();
+            Button replacement;
+            if(previous==settingsTab&&settingButtons.TryGetValue(name,out replacement))replacement.Focus();
+            else activeSettingsLink.Focus();
+        });
+        settingButtons[name]=toggle;
         var switchTrack=new Border{Width=33,Height=18,CornerRadius=new CornerRadius(9),Background=on?Purple:InkBrush("#595F72"),Margin=new Thickness(10,0,0,0),Child=new Ellipse{Fill=on?Dark:White,Width=12,Height=12,Margin=new Thickness(3),HorizontalAlignment=on?HorizontalAlignment.Right:HorizontalAlignment.Left}};
         Put((StackPanel)toggle.Content,switchTrack);
         toggle.Padding=new Thickness(6);toggle.ToolTip=on?"Turn off":"Turn on";
@@ -649,7 +698,10 @@ partial class Deck {
         string state=health.State(DateTime.UtcNow,steamWatch!=null,diskStopped,lastGame!=null,polling||busy);
         healthTitle.Text="Game watch    ·    "+state;
         healthTitle.Foreground=state=="Watching"?Green:state=="Check failed"||state=="Check overdue"||diskStopped?Amber:Purple;
-        healthDetail.Text=health.Summary();
+        healthDetail.Text=diskStopped?"Check your drives before scanning again.":steamWatch==null?"Turn on Watch Steam installs below to check for new games in the background.":
+            health.Failed||health.Overdue(DateTime.UtcNow)?health.Summary():
+            health.Checks==0?"Waiting for the first library check.":"Last checked "+health.Last.ToLocalTime().ToString("t")+"    ·    "+(WatchingStores?"Steam and other launchers":"Steam only");
+        healthDetail.ToolTip=health.Summary();
         foreach(var pair in healthButtons){
             int count=games.Count(g=>HealthMatch(g,pair.Key));
             var button=pair.Value;
@@ -663,28 +715,46 @@ partial class Deck {
         }
     }
     void SettingsPage(){
-        GlobalTitle("Settings","Automation applies across eligible offline games. A game you’ve paused stays paused.");
+        globalBody.Children.Clear();
+        healthTitle=healthDetail=null;healthButtons.Clear();settingButtons.Clear();
+        var gpu=Hardware.Current;
+        var setup=AutoInstall.Load(Home);
+        Put(globalBody,Txt("Settings",29,White,true));Gap(globalBody,6);
+        SettingsTabs(gpu.Legacy&&setup.AllowNeural);
+        if(settingsTab==2){LibraryTools();return;}
+        var controls=Stack();
+        if(settingsTab==1){
+            var intro=Stack();Put(globalBody,Box(intro,19));Gap(globalBody);
+            Put(intro,Heading("Automatic testing","\uE9D9"));Gap(intro,7);
+            Put(intro,Txt("Tests run in eligible offline Encore games. Paused games stay paused. You can review results in each game’s Auto tune tab.",13,Muted));
+            Put(globalBody,Box(controls,22));
+            TuningSettings(controls);
+            return;
+        }
+        var output=DisplayTarget.Primary(false);
+        var device=Stack();
+        Put(device,Txt(gpu.Name,16,White,true));Gap(device,4);Put(device,Txt(gpu.Guide(null),13,Muted));
+        var display=Chip(output.Known?output.Width+" × "+output.Height+"    ·    "+output.Hz+" Hz":"Display unknown",Purple,InkBrush("#27233D"));
+        display.Margin=new Thickness(15,0,0,0);
+        var hardware=Pair(device,display);
+        Put(globalBody,hardware);Gap(globalBody,20);
         var status=Stack();Put(globalBody,Box(status,18));Gap(globalBody);
         Put(status,healthTitle=Txt("",15,Purple,true));Gap(status,5);
         Put(status,healthDetail=Txt("",13,Muted));Gap(status,14);
-        var totals=new Grid();Put(status,totals);healthButtons.Clear();
+        var totals=new Grid();Put(status,totals);
         HealthButton(totals,0,VerifiedFilter,"Encore verified","Verified installation files. Check in-game activation during play.",Green);
         HealthButton(totals,1,MatchedFilter,"LSFG matched","A profile matches the game. Actual frame generation requires gameplay evidence.",Green);
         HealthButton(totals,2,WaitingFilter,"Needs gameplay","Play normally to let FrameDeck identify the rendering process.",Purple);
         HealthButton(totals,3,ReviewFilter,"Needs review","See conflicting profiles, unverified installations and launcher errors.",Amber);
         RefreshHealth();
-        var controls=Stack();Put(globalBody,Box(controls,23));
-        var gpu=Hardware.Current;
-        var output=DisplayTarget.Primary(false);
-        Put(controls,Txt(gpu.Name+(output.Known?"    ·    "+output.Width+" × "+output.Height+"    ·    "+output.Hz+" Hz":""),16,Purple,true));
-        Gap(controls,6);Put(controls,Txt(gpu.Guide(null),13,Muted));Divider(controls);
-        var setup=AutoInstall.Load(Home);
-        SettingRow(controls,"Auto setup",setup.Invalid?"Saved preference unreadable or outdated. Enable Auto setup to review and replace it.":setup.Enabled&&!setup.Full?"Legacy mode is enabled. Select On to upgrade or turn it off.":gpu.Legacy&&!setup.External?"Select a compatible frame generator when scanning your libraries.":"External profiles only. Leave game files unchanged. No mod download required.",setup.Enabled,()=>ToggleAuto(null,null),true);
+        Put(globalBody,Box(controls,22));
+        SettingRow(controls,"Auto setup",setup.Invalid?"Saved preference unreadable or outdated. Enable Auto setup to review and replace it.":setup.Enabled&&!setup.Full?"Legacy mode is enabled. Select On to upgrade or turn it off.":gpu.Legacy&&!setup.External?"Choose a compatible frame generator automatically when scanning your libraries.":"External profiles only. Leave game files unchanged. No mod download required.",setup.Enabled,()=>ToggleAuto(null,null),true);
         SettingRow(controls,"Watch Steam installs",WatchDescription(),steamWatch!=null,ToggleWatch);
-        SettingRow(controls,"Watch non-Steam games",WatchingStores?"Check RecompLauncher, GOG, Epic, Ubisoft, Xbox and supported game folders for updates.":"Requires Auto setup and Steam watch. To browse without automation, use Launchers → Find games.",WatchingStores,ToggleStores);
-        SettingRow(controls,"Start Lossless Scaling with games","Ask Steam to open it once per game session for verified LSFG profiles. Requires Auto setup and Game watch.",ScalingEnabled,ToggleScaling);
-        if(gpu.Legacy&&setup.AllowNeural){
-        SettingRow(controls,"Neural Rendering tests","Compare on and off during gameplay, then save the better result.",Neural.Enrolled&&AutoNR.Enabled,()=>ToggleNeural(null,null));
+        SettingRow(controls,"Watch non-Steam games",WatchingStores?"Check RecompLauncher, GOG, Epic, Ubisoft, Xbox and supported game folders for updates.":"Requires Auto setup and Steam monitoring. You can also find games manually in Launchers.",WatchingStores,ToggleStores);
+        SettingRow(controls,"Start Lossless Scaling with games",setup.Full&&steamWatch!=null?"Open once per game session for verified profiles.":"Waiting for Auto setup and Steam monitoring. Only verified profiles can start automatically.",ScalingEnabled,ToggleScaling);
+    }
+    void TuningSettings(StackPanel controls){
+        SettingRow(controls,"Neural Rendering tests","Compare on and off during gameplay, then save the better result.",Neural.Enrolled&&AutoNR.Enabled,()=>ToggleNeural(null,null),true);
         SettingRow(controls,"Auto DLSS","Find the highest tested quality that meets the estimated FPS goal. Requires Neural Rendering tests.",Quality.Enabled,()=>{
             if(!Quality.Enabled&&!Ask("Allow model and scale changes in managed offline Encore games on the game's display at 60–360 Hz?","Auto DLSS"))return;
             Quality.Enable(!Quality.Enabled);foreach(var g in games)g.ForgetTuningOutput();
@@ -699,9 +769,9 @@ partial class Deck {
         SettingRow(controls,"Game graphics","Test individual graphics settings after exit. Requires Auto DLSS and Neural Rendering tests.",Quality.GraphicsEnabled,()=>{
             if(Quality.GraphicsEnabled||Ask("Edit existing supported graphics settings after game exit? FrameDeck backs up edits and rolls back weak results.","Game graphics"))Quality.EnableGraphics(!Quality.GraphicsEnabled);
         });
-        }
-        Gap(globalBody,17);
-        var link=Stack();Put(globalBody,Box(link,21));Put(link,Heading("Libraries & tools","\uE8B7"));Gap(link,10);
+    }
+    void LibraryTools(){
+        var link=Stack();Put(globalBody,Box(link,21));Put(link,Heading("Game libraries","\uEDA2"));Gap(link,10);
         Put(link,Txt(games.Count(g=>g.HasEncore)+" Encore   ·   "+games.Count(g=>!g.Deferred&&g.FoundFG)+" with DLSS Frame Generation   ·   "+games.Count(g=>g.Launcher!=null)+" non-Steam   ·   "+games.Count(g=>g.Deferred)+" cached",13,Purple));Gap(link,7);
         Put(link,Txt(primaryOnly?"Startup reads selected libraries. Use Filters → Non-Steam games to see detected launcher installs.":"Selected drives   "+String.Join("   ",drives),13,Muted));Gap(link,14);
         var row=Put(link,new WrapPanel());
@@ -710,7 +780,15 @@ partial class Deck {
         Put(row,Btn("NVIDIA App","\uE8A7",()=>OpenNvidia(null,null)));
         Put(row,Btn("Encore guide","\uE8A7",()=>System.Diagnostics.Process.Start("https://github.com/SilyNoMeta/rtx-encore/blob/v2.7.0/docs/SETTINGS.md")));
         foreach(Button b in row.Children)b.Margin=new Thickness(0,0,9,4);
-        Gap(globalBody);Put(globalBody,Txt("FrameDeck "+BuildNumber+"    ·    Ctrl + 1–4 for game tabs    ·    Ctrl + F to search    ·    F5 to rescan    ·    Esc to go back",12,Muted));
+        Gap(globalBody);var keys=Stack();Put(globalBody,Box(keys,21));
+        Put(keys,Heading("Keyboard shortcuts","\uE765"));Gap(keys,18);
+        string[] functions={"Find games, apps and actions","Search your library","Play or open the selected game","Change game tabs","Check selected drives again","Go back or cancel a check"};
+        string[] bindings={"Ctrl + K","Ctrl + F","Enter","Ctrl + 1–4","F5","Esc"};
+        for(int i=0;i<functions.Length;i++){
+            if(i!=0)Divider(keys,7);
+            Put(keys,Pair(Txt(functions[i],14,Muted),Chip(bindings[i],White,InkBrush("#262A36"))));
+        }
+        Gap(globalBody);Put(globalBody,Txt("FrameDeck   ·   Build "+BuildNumber,12,Subtle));
     }
     readonly TextBlock[] launcherConfig=new TextBlock[2],launcherReading=new TextBlock[2];
     TextBlock longshotStatus;
@@ -718,7 +796,7 @@ partial class Deck {
     void LongshotControls(){
         longshotStatus=null;longshotAction=null;
         if(!File.Exists(Longshot.Index)&&!File.Exists(Longshot.LauncherPath))return;
-        var p=Stack();Put(globalBody,Box(p,22));Gap(globalBody);
+        var p=Stack();Put(globalBody,Box(p,22,Gradient("#232037","#171B26")));Gap(globalBody,22);
         Put(p,Heading("Longshot","\uE7FC"));Gap(p,10);
         longshotStatus=Put(p,Txt("Checking the default profile…",14,Purple));
         Gap(p,8);Put(p,Txt(!Hardware.Current.Legacy?"Use Open Launcher to manage game versions. Restore any RTX 30 trial before switching to native graphics.":Longshot.HasLayer?"Close Insert to resume DLSS FG. For 240 FPS from 60 base, use V-Sync Off in Display. This can cause tearing.":"The game may request 4× while the mod applies 2×. Check output with Insert closed.",13,Muted));
@@ -737,7 +815,7 @@ partial class Deck {
                     UpdateLaunchers();
                 });
             }
-        },true));
+        }));
         longshotRepair.Margin=new Thickness(0,0,9,0);
         longshotAction=Put(actions,Btn("Restore backup",null,()=>{
             if(busy||checkingLaunch||diskStopped)return;
@@ -763,7 +841,7 @@ partial class Deck {
     Dictionary<string,string> launcherApps=new Dictionary<string,string>();
     bool appsLoaded,readingApps;
     int appGeneration;
-    WrapPanel appButtons;
+    StackPanel appButtons;
     void ReadApps(bool refresh){
         if(busy||diskStopped||readingApps||appsLoaded&&!refresh)return;
         int generation=appGeneration;
@@ -813,49 +891,95 @@ partial class Deck {
         };
         worker.RunWorkerAsync();
     }
-    void FillApps(){
-        appButtons.Children.Clear();
-        foreach(var app in launcherApps){
-            var item=app;
-            var b=Put(appButtons,Btn(item.Key,"\uE8A7",()=>OpenApp(item),false,false,item.Value));
-            b.IsEnabled=!busy&&!diskStopped;b.Margin=new Thickness(0,0,9,9);
-            AutomationProperties.SetName(b,"Open "+item.Key);
+    internal static string LauncherName(string store){
+        switch(store){
+            case "Epic":return "Epic Games";
+            case "Ubisoft":return "Ubisoft Connect";
+            case "GOG":return "GOG Galaxy";
+            default:return store;
         }
-        if(appButtons.Children.Count==0)Put(appButtons,Txt(readingApps||busy?"Checking local shortcuts…":
-            "No supported shortcuts found. Check that the launcher and its Start menu or desktop shortcut are on selected drives, then reopen Launchers.",13,Muted));
+    }
+    internal static string LauncherInitials(string name){
+        if(String.IsNullOrWhiteSpace(name))return "?";
+        string initials=String.Concat(name.Split(new[]{' '},StringSplitOptions.RemoveEmptyEntries).Take(2).Select(word=>word.Substring(0,1)));
+        return (initials.Length==1?name.Substring(0,Math.Min(2,name.Length)):initials).ToUpperInvariant();
+    }
+    void FillApps(){
+        string focus=null;
+        var previous=Keyboard.FocusedElement as Button;
+        if(previous!=null&&appButtons.IsKeyboardFocusWithin)focus=AutomationProperties.GetName(previous);
+        if(focus!=null)navigation[1].Focus();
+        appButtons.Children.Clear();
+        var groups=games.Where(g=>StoreMatch(g,g.Platform)).GroupBy(g=>g.Platform).ToArray();
+        var apps=groups.Select(g=>LauncherName(g.Key)).Union(launcherApps.Keys)
+            .OrderByDescending(name=>groups.Any(g=>LauncherName(g.Key)==name)).ThenBy(name=>name).ToArray();
+        if(apps.Length==0||launcherApps.Count==0){
+            Put(appButtons,Txt(readingApps||busy?"Checking local shortcuts…":
+                "No launcher shortcuts found. Check the selected drives and Start menu, then refresh.",13,Muted));
+            Gap(appButtons,12);
+        }
+        if(apps.Length==0)return;
+        var grid=Put(appButtons,new System.Windows.Controls.Primitives.UniformGrid{Columns=2,Margin=new Thickness(-6,0,-6,0)});
+        grid.SizeChanged+=delegate{grid.Columns=grid.ActualWidth<810?1:2;};
+        Button restore=null;
+        foreach(string app in apps){
+            string name=app,file;
+            var group=groups.FirstOrDefault(g=>LauncherName(g.Key)==name);
+            bool available=launcherApps.TryGetValue(name,out file);
+            var content=Stack();
+            Put(content,Txt(name,16,White,true));
+            if(group!=null){
+                string store=group.Key;
+                var browse=Put(content,Btn("View "+group.Count()+(group.Count()==1?" game":" games")+"  ›",null,()=>ShowStore(store),false,true));
+                browse.IsEnabled=!busy&&!diskStopped;
+                browse.Padding=new Thickness(0,3,5,2);browse.MinHeight=24;browse.Foreground=Purple;
+                browse.HorizontalAlignment=HorizontalAlignment.Left;
+                AutomationProperties.SetName(browse,"Browse "+store+" games");
+                if(AutomationProperties.GetName(browse)==focus)restore=browse;
+            }else{
+                Gap(content,4);Put(content,Txt("App shortcut",13,Muted));
+            }
+            var header=new DockPanel();
+            var letter=Txt(LauncherInitials(name),16,White,true);
+            letter.HorizontalAlignment=HorizontalAlignment.Center;
+            Put(header,new Border{Width=45,Height=45,CornerRadius=new CornerRadius(12),Margin=new Thickness(0,0,14,0),Background=TileColor(name),Child=letter});
+            if(available){
+                var item=new KeyValuePair<string,string>(name,file);
+                var open=Btn("Open","\uE8A7",()=>OpenApp(item),false,false,file);
+                open.IsEnabled=!busy&&!diskStopped;
+                AutomationProperties.SetName(open,"Open "+name);
+                open.Tag=file;
+                if(AutomationProperties.GetName(open)==focus&&String.Equals(previous.Tag as string,file,StringComparison.OrdinalIgnoreCase))restore=open;
+                DockPanel.SetDock(open,System.Windows.Controls.Dock.Right);Put(header,open);
+            }
+            content.VerticalAlignment=VerticalAlignment.Center;Put(header,content);
+            Put(grid,Box(header,17)).Margin=new Thickness(6,0,6,12);
+        }
+        if(restore!=null&&finder==null)restore.Focus();
     }
     void LaunchPad(){
-        var panel=Stack();Put(globalBody,Box(panel,20));Gap(globalBody,16);
-        var row=Put(panel,new DockPanel());
+        var row=Put(globalBody,new DockPanel());
         bool ready=inventoryLoaded&&drives.Count!=0;
-        string label=WatchingStores?"View games":!ready?"Manage libraries":browseDrives.Length!=0?"Refresh games":"Find games";
+        string label=WatchingStores?"View non-Steam games":!ready?"Manage libraries":browseDrives.Length!=0?"Refresh games":"Find games";
         var find=Btn(label,"\uE721",FindLauncherGames,true);
         find.IsEnabled=!busy&&!diskStopped;find.Margin=new Thickness(16,0,0,0);
         DockPanel.SetDock(find,System.Windows.Controls.Dock.Right);Put(row,find);
-        Put(row,CopyBlock("Games from other launchers",WatchingStores?"Show the non-Steam games already in Game watch.":
-            ready?"Look on "+String.Join(", ",drives)+" for Epic, GOG, Ubisoft, Xbox, RecompLauncher and other games. Adds them to this session without enabling Auto setup or Game watch.":
-            "Choose drives and select Include non-Steam games. Auto setup is optional."));
-        var stores=games.Where(g=>StoreMatch(g,g.Platform)).GroupBy(g=>g.Platform).OrderBy(x=>x.Key).ToArray();
-        if(!busy&&stores.Length!=0){
-            Divider(panel,16);Put(panel,Txt("Browse installed games",15,White,true));Gap(panel,9);
-            var wrap=Put(panel,new WrapPanel());
-            foreach(var group in stores){
-                string store=group.Key;
-                var button=Put(wrap,Btn(store+"   ·   "+group.Count(),null,()=>ShowStore(store)));
-                button.Margin=new Thickness(0,0,8,8);
-                AutomationProperties.SetName(button,"Browse "+group.Count()+" games from "+store);
-            }
-            Put(panel,Txt("Select a game with the arrow keys. Enter uses Play or Open when available. Some games still need to be opened manually.",13,Muted));
-        }
-        Divider(panel,16);Put(panel,Txt("Open an app",15,White,true));Gap(panel,10);
-        appButtons=Put(panel,new WrapPanel());
+        var refresh=Btn("","\uE72C",()=>{ReadApps(true);FillApps();},false,true,"Refresh launcher shortcuts");
+        refresh.IsEnabled=!busy&&!diskStopped;
+        DockPanel.SetDock(refresh,System.Windows.Controls.Dock.Right);Put(row,refresh);
+        Put(row,CopyBlock("Your apps",WatchingStores?"Game watch checks for new games outside Steam.":
+            ready?"Find non-Steam games on "+String.Join(", ",drives)+" for this session. Automation stays unchanged.":
+            "Choose your drives and select Include non-Steam games to browse them here."));
+        Gap(globalBody,16);
+        appButtons=Put(globalBody,Stack());
         ReadApps(true);FillApps();
+        Gap(globalBody,10);
     }
     void LauncherPage(){
-        GlobalTitle("Launchers","Press Ctrl+K and type Play with a title or Open with a launcher name.");
+        GlobalTitle("Launchers","View games in your library or open a launcher directly. Press Ctrl + K to search both.");
         if(diskStopped){Put(globalBody,Txt("Monitoring stopped after a disk error. Review drives before trying again.",14,Amber));return;}
-        LaunchPad();
         LongshotControls();
+        LaunchPad();
         foreach(bool gta in new[]{true,false}){
             int i=gta?0:1;
             launcherConfig[i]=launcherReading[i]=null;

@@ -2,27 +2,38 @@
 
 A Windows game library, graphics compatibility and performance helper. Runs locally without a service or account. Game telemetry stays on your machine. Independent of NVIDIA and the third-party project.
 
+![FrameDeck library with a sample game and simulated timing data](library-preview.png)
+
+*Sample library and simulated performance data. [See the Launchers page](launchers-preview.png).*
+
 ## Build
 
 Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit Windows with .NET Framework 4.x. Open **FrameDeck.exe** as a standard user. The build uses Windows' Framework C# compiler. No third-party binary or mod is included.
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
 
-## Version 29 · Browse games by launcher
+## Version 30 · Library and settings
+
+- **Play via** sends a verified launch request to the store. **Open** takes you to a launcher where you choose the game. **Find launcher** helps when a shortcut is missing.
+- On a managed Encore game, use **Overview**, **Performance**, **Session** or **Auto tune** under the banner. **Ctrl+1** through **Ctrl+4** select those tabs. Overview distinguishes estimated output from frames rendered by the game. Target percentages use software presentation samples and require at least five samples and a verified target.
+- In **Settings**, start with **General** for your display and Game watch. **Auto tune** appears for eligible RTX 30 configurations. **Libraries & tools** contains drive selection, app profiles and keyboard shortcuts.
+- Press **Ctrl+K** to search actions and games, **Ctrl+F** to search the current library and **Esc** to go back. Click the active filter under search to remove it without losing the search text.
+
+## Browse games by launcher
 
 1. Choose your drives in **Manage libraries**. Select **Include non-Steam games for this session** or use **Launchers → Find games** after your first scan. This searches selected drives for supported stores, local game folders and Steam shortcut targets. No launcher account or automatic graphics setup is required.
-2. In **Launchers**, choose a store under **Browse installed games**. Its count excludes cached entries. Search within that store, use the arrow keys to select a game and press **Enter** on the game list. Press **Esc** to clear the filter.
+2. In **Launchers**, choose **View games** on a store card using its game count. Its count excludes cached entries. Search within that store, use the arrow keys to select a game and press **Enter** on the game list. Press **Esc** to clear the filter.
 3. **Play** sends a checked request to Steam, Epic or Ubisoft. **Open** starts an available launcher so you can pick the game there. For example, **Ctrl+K → play Astral Chain** can offer **Open RecompLauncher**. Other titles may require starting the game manually. Opening a launcher cannot confirm a successful game launch or FPS.
 
-**Library only** lasts until you exit FrameDeck. **Refresh games** updates those entries. They stay out of automatic installation, live tuning and automatic Lossless Scaling startup. Existing settings in games and external apps stay in effect. **Watch non-Steam games** is a separate opt-in for ongoing discovery and setup. When that watch is already on, choose **View games** instead. **F5** runs the normal library scan, including any existing Auto setup permissions.
+**Library only** lasts until you exit FrameDeck. **Refresh games** updates those entries. They stay out of automatic installation, live tuning and automatic Lossless Scaling startup. Existing settings in games and external apps stay in effect. **Watch non-Steam games** is a separate opt-in for ongoing discovery and setup. When that watch is already on, choose **View non-Steam games** instead. **F5** runs the normal library scan, including any existing Auto setup permissions.
 
 After an update, reopen **Launchers** to refresh Windows shortcuts. The app checks both shortcut and launcher locations on selected drives. FrameDeck ignores missing targets and skips conflicting installations. It rechecks the chosen shortcut before opening it. While a launch or graphics check is pending, **Cancel** or **Esc** prevents the action. Switching pages, changing the selected game or minimizing also cancels a pending check. Checks that take 30 seconds or more expire. A cancelled check may take time to finish reading files. Once a request has gone to a launcher, FrameDeck cannot recall it.
 
-**Settings → Needs review** also lists interrupted SM86 trials, unverified mods and incomplete runtime updates. Select the game to see the available recovery action. In filter and game menus use **↑**, **↓**, **Home** and **End** to reach options on smaller screens.
+**Settings → General → Needs review** also lists interrupted SM86 trials, unverified mods and incomplete runtime updates. Select the game to see the available recovery action. In filter and game menus use **↑**, **↓**, **Home** and **End** to reach options on smaller screens.
 
 ## Version 28 · Tune for the game display
 
-* **Settings → Auto DLSS → Follow game display** lets supported offline Encore games target the monitor used for play from 60 to 360 Hz. Earlier Auto DLSS permissions stay limited to 240 Hz until you opt in. New setups ask for the full range. The Longshot and emulator presets have their own limits.
+* **Settings → Auto tune → Auto DLSS → Follow game display** lets supported offline Encore games target the monitor used for play from 60 to 360 Hz. Earlier Auto DLSS permissions stay limited to 240 Hz until you opt in. New setups ask for the full range. The Longshot and emulator presets have their own limits.
 * Auto DLSS and Neural Rendering trials check for a single supported RTX 30, a known driver and an identifiable game monitor. After a driver or hardware change, press **F5**. If Windows cannot identify the output, trials wait. Multi-GPU and ambiguous display setups stay out of automated tuning.
 * Each result belongs to its display mode, GPU, driver, output resolution and runtime. If these change, FrameDeck waits for a stable profile, archives prior scores alongside the history file and starts over. A pending edit or applied graphics change can pause the transition. Close the game and use **Restore & pause** before retesting. FrameDeck preserves conflicting manual edits.
 * **Performance** shows the observed FPS goal. Sessions without a single known target retain their frame times and FPS readings. FrameDeck keeps monitor identity in memory and saves a one-way fingerprint with the trial instead of a raw device ID. Reloading history alone cannot authorize an automatic settings change.
