@@ -299,12 +299,14 @@ sealed partial class Quality {
     DateTime nextGuard;
     public string Tick(){
         if(!Enabled||Held||!Neural.Managed(g)||!Neural.Eligible(g)||AutoNR.Pending(g)!=null)return null;
-        if(!VerifyGraphics())return Progress;
         var s=Live.Read(g);
         if(s==null||!s.Running(g)||!Compare.Mode(s).HasValue||s.frameGeneration.mode!="dynamic"||
            s.superResolution.output==null||s.superResolution.output.Length!=2||s.superResolution.output[1]<720){
             Pause();Progress="Waiting for active DLSS and Dynamic FG at 720p or higher.";return null;
         }
+        int display=g.Comparison.TargetFor(s);
+        if(!Hardware.Current.Legacy||display!=240){Pause();Progress="Automatic DLSS trials need a 240 Hz display and an eligible RTX 30 GPU.";return null;}
+        if(!VerifyGraphics())return Progress;
         var config=Neural.Settings(g);
         if(Compare.Mode(s)!=g.Comparison.Selected||AutoNR.Saved(config)!=Compare.Mode(s)){
             Pause();Progress="Waiting for the saved NR choice. Manual changes take precedence.";return null;
@@ -341,7 +343,6 @@ sealed partial class Quality {
         }
         if(plan.Current!=request){Hold("DLSS override changed. Your settings were preserved.");return null;}
         var now=DateTime.UtcNow;
-        int display=g.Comparison.TargetFor(s);
         string id=s.process.id+"|"+s.process.startedAt+"|"+Compare.Profile(s,display);
         if(!BusyGraphics&&plan.Final&&plan.Verified!=null&&confirmedSession==id&&plan.Expected==actual&&Context(s)==plan.Context)return null;
         if(id!=session){Clear();session=id;}
@@ -419,6 +420,7 @@ sealed partial class Quality {
         AutoNR.Replace(g,input,QualityPlan.Edit(input,pair),g.At("FrameDeck-DLSS-"+Guid.NewGuid().ToString("N")+".bak"));
     }
     internal void Closed(){
+        if(!Hardware.Current.Legacy||Benchmark.Rate()!=240)return;
         if(Enabled&&!Held&&BusyGraphics&&GraphicsExit())return;
         if(!Enabled||Held||plan==null||plan.Queued==null||!g.Comparison.Selected.HasValue||Lossless.Running(Path.GetFileNameWithoutExtension(g.Exe)))return;
         Safe();

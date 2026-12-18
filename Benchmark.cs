@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.IO;
-using System.Management;
 using System.Diagnostics;
 using System.Drawing;
 using System.Runtime.InteropServices;
@@ -41,7 +40,17 @@ static class BenchHistory {
 // Each pass starts at the end of the previous log. Only samples from this run may drive a settings change.
 class TuneRun {
     readonly Game game;
-    readonly int original,hz;
+    readonly int original;
+    int hz;
+    internal DisplayTarget Output {get;private set;}
+    internal bool SelectOutput(DisplayTarget output,bool manual){
+        if(output.Device=="")return false;
+        if(Rows.Count>0)return output.SameMode(Output);
+        int next=output.CaptureTarget(hz,manual);
+        Reader.Retarget(next);
+        hz=next;Output=output;
+        return true;
+    }
     public readonly List<TrialResult> Rows=new List<TrialResult>();
     public int Passes{get{return Package.CanFollow(game)?5:4;}}
     public int Mode{get;private set;}
@@ -160,6 +169,85 @@ abstract class FrameDialog : Form {
     }
 }
 
+// Read a single named Windows output. The desktop adapter may be different
+// from the game's rendering GPU on a hybrid laptop or a multi-GPU desktop.
+sealed class DisplayTarget {
+    internal readonly string Device,Adapter;
+    internal readonly int Width,Height,Hz;
+    internal bool Known {get{return Device!=""&&Width>0&&Height>0&&Hz>=30&&Hz<=2000;}}
+    internal int Target {get{return Known?Math.Min(600,Lossless.Nominal(Hz)):60;}}
+    internal string Label {get{
+        if(!Known)return "Refresh unavailable   ·   Check your target before testing.";
+        return (Adapter==""?"Display":"Output via "+Adapter)+"   ·   "+Width+" × "+Height+"   ·   "+Hz+" Hz"+
+            (Hz>600?"   ·   600 FPS limit":"");
+    }}
+    internal DisplayTarget(string device,string adapter,int width,int height,int hz){
+        Device=device??"";Adapter=adapter??"";Width=width;Height=height;Hz=hz;
+    }
+    internal int CaptureTarget(int requested,bool manual){return manual?requested:Target;}
+    static readonly DisplayTarget Unknown=new DisplayTarget(null,null,0,0,0);
+    internal bool SameMode(DisplayTarget other){
+        return other!=null&&Device!=""&&String.Equals(Device,other.Device,StringComparison.OrdinalIgnoreCase)&&
+            Width==other.Width&&Height==other.Height&&Hz==other.Hz;
+    }
+    [StructLayout(LayoutKind.Explicit,Size=220)]
+    struct Mode {
+        [FieldOffset(68)]internal ushort size;
+        [FieldOffset(172)]internal int width;
+        [FieldOffset(176)]internal int height;
+        [FieldOffset(184)]internal int frequency;
+    }
+    [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]
+    struct Output {
+        internal int size;
+        [MarshalAs(UnmanagedType.ByValTStr,SizeConst=32)]internal string device;
+        [MarshalAs(UnmanagedType.ByValTStr,SizeConst=128)]internal string adapter;
+        internal uint flags;
+        [MarshalAs(UnmanagedType.ByValTStr,SizeConst=128)]internal string id;
+        [MarshalAs(UnmanagedType.ByValTStr,SizeConst=128)]internal string key;
+    }
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]
+    static extern bool EnumDisplaySettings(string device,int index,ref Mode mode);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]
+    static extern bool EnumDisplayDevices(string device,uint index,ref Output output,uint flags);
+    [DllImport("user32.dll")]static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint pid);
+    [DllImport("user32.dll")]static extern IntPtr MonitorFromWindow(IntPtr hwnd,uint flags);
+    internal static string MatchAdapter(string device,IEnumerable<KeyValuePair<string,string>> outputs){
+        if(String.IsNullOrEmpty(device))return "";
+        var matches=outputs.Where(x=>String.Equals(x.Key,device,StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+        return matches.Length==1?matches[0].Value??"":"";
+    }
+    static IEnumerable<KeyValuePair<string,string>> Outputs(){
+        for(uint i=0;i<128;i++){
+            var d=new Output{size=Marshal.SizeOf(typeof(Output))};
+            if(!EnumDisplayDevices(null,i,ref d,0))yield break;
+            if((d.flags&1)!=0&&(d.flags&8)==0)yield return new KeyValuePair<string,string>(d.device,d.adapter);
+        }
+    }
+    static DisplayTarget Read(Screen screen,bool identify){
+        if(screen==null||String.IsNullOrEmpty(screen.DeviceName))return Unknown;
+        var mode=new Mode{size=220};
+        string device=screen.DeviceName;
+        if(!EnumDisplaySettings(device,-1,ref mode))return new DisplayTarget(device,null,0,0,0);
+        string adapter=identify?MatchAdapter(device,Outputs()):"";
+        return new DisplayTarget(device,adapter,mode.width,mode.height,mode.frequency);
+    }
+    internal static DisplayTarget Primary(bool identify=true){
+        try{return Read(Screen.PrimaryScreen,identify);}catch{return Unknown;}
+    }
+    internal static DisplayTarget Foreground(int processId,bool identify=true){
+        if(processId<=0)return Unknown;
+        try{
+            IntPtr window=GetForegroundWindow();uint pid;
+            if(window==IntPtr.Zero||GetWindowThreadProcessId(window,out pid)==0||pid!=processId||
+               MonitorFromWindow(window,0)==IntPtr.Zero)return Unknown;
+            var mode=Read(Screen.FromHandle(window),identify);
+            return window==GetForegroundWindow()&&GetWindowThreadProcessId(window,out pid)!=0&&pid==processId?mode:Unknown;
+        }catch{return Unknown;}
+    }
+}
+
 class Benchmark : FrameDialog {
     [DllImport("user32.dll")]static extern bool RegisterHotKey(IntPtr h,int id,uint mods,uint key);
     [DllImport("user32.dll")]static extern bool UnregisterHotKey(IntPtr h,int id);
@@ -174,29 +262,13 @@ class Benchmark : FrameDialog {
     Button start,stop,skip,play,delayed;
     NumericUpDown target;
     TuneRun run;
-    bool registered,paused;
+    bool registered,paused,manualTarget;
     DateTime countdown=DateTime.MaxValue;
-    string label;
+    Label outputLabel;
     int hz,displayPasses;
     double shownProgress;
     protected override bool CanDismiss {get{return run==null;}}
-    public static int Rate(){ string name;int rate;Display(out name,out rate);return rate; }
-    static void Display(out string label,out int hz){
-        label="Check your display target";hz=240;
-        try{
-            using(var search=new ManagementObjectSearcher("SELECT Name,CurrentRefreshRate,CurrentHorizontalResolution,CurrentVerticalResolution FROM Win32_VideoController"))
-            using(var cards=search.Get()){
-                foreach(ManagementObject card in cards){
-                    string name=Convert.ToString(card["Name"]);
-                    int rate=Convert.ToInt32(card["CurrentRefreshRate"]);
-                    if(name.IndexOf("NVIDIA",StringComparison.OrdinalIgnoreCase)<0||rate<30||rate>600)continue;
-                    hz=Lossless.Nominal(rate);
-                    label=name+"   ·   "+card["CurrentHorizontalResolution"]+" × "+card["CurrentVerticalResolution"]+"   ·   "+rate+" Hz";
-                    if(name.Contains("3080"))return;
-                }
-            }
-        }catch{}
-    }
+    public static int Rate(){return DisplayTarget.Primary(false).Target;}
     readonly Panel stage=new Panel{BackColor=Raised},meter=new Panel{BackColor=Accent};
     void Progress(double fraction){
         shownProgress=Math.Max(0,Math.Min(1,fraction));
@@ -211,13 +283,14 @@ class Benchmark : FrameDialog {
         skip.Visible=run!=null&&skip.Enabled;
     }
     public Benchmark(Game g,string folder):base("Benchmark",934,664,820){
-        game=g;home=folder;Display(out label,out hz);
+        game=g;home=folder;var display=DisplayTarget.Primary();hz=display.Target;
         Caption(Body,"FRAME GENERATION    /    BENCHMARK",26,16,590,23,Accent,9,true);
         Caption(Body,g.Name,24,40,714,44,Color.White,20,true);
-        Caption(Body,label,26,84,712,25,Dim);
+        outputLabel=Caption(Body,display.Label,26,84,712,25,Dim);
         Caption(Body,"Target Hz",798,26,108,26,Dim,10,true,Edge);
         target=Target(Body,798,58,hz,"Target refresh rate");
-        Tips.SetToolTip(target,"Use your display refresh rate. The score caps output credit here.");
+        target.ValueChanged+=delegate{if(run==null)manualTarget=true;};
+        Tips.SetToolTip(target,"The first capture uses the game's display. Edit this field to lock a custom target.");
         var card=Place(Body,new Panel{BackColor=PanelTint},26,124,882,112,Wide);
         state=Caption(card,"",18,9,846,32,Accent,13,true);
         hint=Caption(card,"",18,42,846,60,Color.White);
@@ -366,6 +439,12 @@ class Benchmark : FrameDialog {
         try{
             var r=run.Reader;r.Poll();
             if(!r.Ready||!GameFocused()){hint.Text="Wait for DLSS timing and bring the game to the foreground. "+Prompt();System.Media.SystemSounds.Hand.Play();return;}
+            var output=DisplayTarget.Foreground(r.Pid);
+            if(!run.SelectOutput(output,manualTarget)){
+                hint.Text=output.Device==""?"Game display unavailable. Return to gameplay and retry.":"Return to the first display and refresh rate, then retry.";
+                System.Media.SystemSounds.Hand.Play();return;
+            }
+            outputLabel.Text=output.Label;target.Value=r.Target;
             r.Arm();delayed.Enabled=false;System.Media.SystemSounds.Beep.Play();
         }catch(Exception ex){Pause(ex.Message);}
     }
@@ -376,6 +455,8 @@ class Benchmark : FrameDialog {
             if(!run.Recorded){
                 if(!r.Ready&&!r.Recording&&!play.Enabled&&!Running())play.Enabled=true;
                 if(r.Recording&&!GameFocused())r.Fail("Game left the foreground. Retry this pass.");
+                if(r.Recording&&!run.Output.SameMode(DisplayTarget.Foreground(r.Pid,false)))
+                    r.Fail("Game display or refresh rate changed. Retry on the same screen.");
                 bool capturing=r.Recording;
                 r.Poll();
                 if(r.Result!=null){

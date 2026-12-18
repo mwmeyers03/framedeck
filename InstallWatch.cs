@@ -73,8 +73,10 @@ sealed class InstallWatch {
     internal static InstallWatch Enable(string home,string steamCommon,IEnumerable<string> selected){
         if(!AutoInstall.Full(home))throw new IOException("Enable Auto setup first.");
         string zip=AutoInstall.Read(home);
-        if(zip==null)throw new IOException("Select the verified Encore package first.");
-        Encore.CheckZip(zip);
+        if(!AutoInstall.ExternalOnly(home)){
+            if(zip==null)throw new IOException("Select the verified Encore package first.");
+            Encore.CheckZip(zip);
+        }
         var roots=selected.Select(x=>x.ToUpperInvariant()).Distinct().ToArray();
         if(!roots.Any(d=>Catalog.Under(steamCommon,d))||roots.Any(d=>!Regex.IsMatch(d,@"^[A-Z]:\\$")||new DriveInfo(d).DriveType!=DriveType.Fixed))
             throw new IOException("Select the primary Steam drive and local fixed drives only.");
@@ -230,6 +232,7 @@ sealed class InstallWatch {
                 if(g.Incomplete||g.Blocked||g.Info.Protected)message=g.Reason;
                 else if(g.Info.Id!=entry.Id||entry.Id=="993090")message="Not an eligible Steam game.";
                 else if(g.TuningPaused||AutoInstall.Held(home,g))message="Paused. Existing settings preserved.";
+                else if(Hardware.Current.Uncertain){message=Hardware.Current.Guide(g);retry=true;}
                 else if(g.HasEncore){
                     message="Encore installation checked.";
                 }else if(!g.Info.Type.Equals("Game",StringComparison.OrdinalIgnoreCase)&&!g.Info.Type.Equals("Demo",StringComparison.OrdinalIgnoreCase))

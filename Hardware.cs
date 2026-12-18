@@ -1,0 +1,86 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Management;
+using System.Text.RegularExpressions;
+using System.Threading;
+
+// A machine inventory is a capability hint, not proof of a game's render GPU.
+// With multiple adapters the driver can select a different GPU per process.
+enum GpuFamily { Unknown, Multiple, RTX20, RTX30, RTX40, RTX50, Radeon, Arc, Other }
+sealed class Hardware {
+    internal readonly GpuFamily Family;
+    internal readonly string Name;
+    internal static Hardware Current=Classify();
+    Hardware(GpuFamily family,string name){Family=family;Name=name;}
+    internal bool Legacy {get{return Family==GpuFamily.RTX30;}}
+    internal bool Native {get{return Family==GpuFamily.RTX40||Family==GpuFamily.RTX50;}}
+    internal bool Dlss {get{return Native||Legacy||Family==GpuFamily.RTX20;}}
+    internal bool Uncertain {get{return Family==GpuFamily.Unknown||Family==GpuFamily.Multiple;}}
+    internal bool AvoidExternal(Game g){
+        return Uncertain||g.FoundFG&&!Legacy;
+    }
+    internal static Hardware Classify(params string[] names){
+        if(names.Length==0)return new Hardware(GpuFamily.Unknown,"Graphics adapter unavailable");
+        if(names.Length>1)return new Hardware(GpuFamily.Multiple,"Multiple graphics adapters");
+        string name=(names[0]??"").Trim();
+        if(name==""||name.IndexOf("Basic Display",StringComparison.OrdinalIgnoreCase)>=0)return Classify();
+        var m=Regex.Match(name,@"^NVIDIA GeForce RTX (20|30|40|50)(50|60|70|80|90)(?:\s*(?:Ti|SUPER|Laptop GPU|Max-Q Design))*$",RegexOptions.IgnoreCase);
+        if(m.Success){
+            var series=m.Groups[1].Value;
+            return new Hardware(series=="50"?GpuFamily.RTX50:series=="40"?GpuFamily.RTX40:series=="30"?GpuFamily.RTX30:GpuFamily.RTX20,name);
+        }
+        if(Regex.IsMatch(name,@"\bRadeon\b",RegexOptions.IgnoreCase))return new Hardware(GpuFamily.Radeon,name);
+        if(Regex.IsMatch(name,@"\bIntel\b.*\bArc\b",RegexOptions.IgnoreCase))return new Hardware(GpuFamily.Arc,name);
+        return new Hardware(GpuFamily.Other,name);
+    }
+    internal static void Detect(){
+        var result=Classify();
+        var thread=new Thread(new ThreadStart(delegate{
+            try{
+                var names=new List<string>();
+                using(var query=new ManagementObjectSearcher("SELECT Name,PNPDeviceID,ConfigManagerErrorCode FROM Win32_VideoController"))
+                using(var rows=query.Get()){
+                    foreach(ManagementObject r in rows){
+                        string id=Convert.ToString(r["PNPDeviceID"]);
+                        if(!id.StartsWith(@"PCI\",StringComparison.OrdinalIgnoreCase))continue;
+                        int code=Convert.ToInt32(r["ConfigManagerErrorCode"]);
+                        if(code==22)continue;
+                        if(code!=0)return;
+                        string n=Convert.ToString(r["Name"]);
+                        if(n.StartsWith("NVIDIA ",StringComparison.OrdinalIgnoreCase)&&!id.StartsWith(@"PCI\VEN_10DE&",StringComparison.OrdinalIgnoreCase))return;
+                        names.Add(n);
+                    }
+                }
+                result=Classify(names.ToArray());
+            }catch(Exception){/* Leave unknown when WMI is unavailable. */}
+        })){IsBackground=true};
+        thread.Start();Current=thread.Join(3000)?result:Classify();
+    }
+    internal static int Report(){
+        Detect();var screen=DisplayTarget.Primary();
+        Console.WriteLine("adapter="+Current.Family+" name="+Current.Name);
+        Console.WriteLine("display="+screen.Label.Replace("·","/").Replace("×","x")+" target="+(screen.Known?screen.Target.ToString():"unknown"));
+        Console.WriteLine(Current.Guide(null));
+        return Current.Uncertain||!screen.Known?1:0;
+    }
+    internal static void RequireLegacy(){
+        if(!Current.Legacy)throw new InvalidOperationException("This mod path requires one detected GeForce RTX 30 series GPU. Existing backups can still be restored.");
+    }
+    internal string Guide(Game g){
+        if(Uncertain)return "Automatic graphics changes paused. Check the GPU selected for this game in Windows Graphics settings.";
+        if(g!=null&&(g.Blocked||g.Info.Protected||g.Incomplete||g.Deferred))return "Use the game's own graphics controls. Automatic changes are blocked for this entry.";
+        if(g!=null&&g.HasEncore&&!Legacy)return "An existing mod is installed. Automatic trials are paused. Review the backup and restore the original files before using native generation.";
+        if(g!=null&&g.Recomp&&g.RecompMode=="native")return "Keep the game's built-in generation. Leave external generation off.";
+        if(Native){
+            string fg=Family==GpuFamily.RTX50?"Try native Multi Frame Generation where offered. Start at 2× and compare latency before increasing it.":"Use native DLSS Frame Generation where offered.";
+            return (g!=null&&!g.FoundFG?"No DLSS-G file detected. Check game options before choosing external scaling.":fg)+
+                (g==null||g.FoundSR?" Start with DLSS Quality if available.":"")+" Avoid stacking generators.";
+        }
+        if(Legacy)return "Start with DLSS Quality where supported. Use Encore only in eligible offline games. Prefer built-in frame generation when available.";
+        if(Family==GpuFamily.RTX20)return "Use DLSS Super Resolution if available. Check for built-in FSR frame generation before considering external scaling.";
+        if(Family==GpuFamily.Radeon)return "Try FSR Quality where supported. Check for built-in frame generation and disable driver generation before using an external profile.";
+        if(Family==GpuFamily.Arc)return "Try XeSS Quality where supported. Use the game's XeSS frame generation option if available. Keep external generation off while it runs.";
+        return "Start with the game's native settings. Compare supported upscalers in the same scene before enabling a single frame generator.";
+    }
+}

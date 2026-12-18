@@ -1,12 +1,34 @@
 # FrameDeck
 
-An English Windows helper for RTX 30 series gamers. Runs locally without a service or account. Game telemetry stays on your machine. Independent of NVIDIA and the third-party project.
+A Windows game library, graphics compatibility and performance helper. Runs locally without a service or account. Game telemetry stays on your machine. Independent of NVIDIA and the third-party project.
 
 ## Build
 
 Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit Windows with .NET Framework 4.x. Open **FrameDeck.exe** as a standard user. The build uses Windows' Framework C# compiler. No third-party binary or mod is included.
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
+
+## Version 22 · Hardware and display detection
+
+Open **Settings** to see the detected adapter and primary display. Run `FrameDeck.exe --hardware` with redirected stdout for the read-only report. Detection is based on the Windows adapter inventory. Multiple adapters or failed detection pause automatic graphics changes. Restart after changing hardware.
+
+* On GeForce RTX 40 and 50, prefer native DLSS Frame Generation where the game supports it. An RTX 5060 can use Multi Frame Generation in supported games. Begin with a playable base rate, compare input response at 2× and increase only as needed. A DLSS-G plugin is a clue, never proof the game has enabled generation.
+* Radeon and Arc get FSR and XeSS guidance. Auto setup can use eligible external Lossless Scaling profiles without downloading Encore. Existing game files stay unchanged. Driver-level frame generation must be checked separately before using an external generator.
+* The managed Encore and SM86 install paths currently require a single GeForce RTX 30 adapter. Automated DLSS trials still require 240 Hz. The manual SM86 benchmark follows the game monitor, keeps explicit targets and rejects display changes during capture. Existing plans, mods and backups are preserved.
+* An existing external profile can independently trigger in Lossless Scaling. Review Auto Scale when changing GPUs.
+
+See [NVIDIA DLSS](https://www.nvidia.com/en-us/geforce/news/dlss4-multi-frame-generation-ai-innovations/), [AMD FSR](https://www.amd.com/en/products/graphics/technologies/fidelityfx/super-resolution.html) and [Intel XeSS](https://www.intel.com/content/www/us/en/developer/topic-technology/gamedev/xess.html).
+
+### Longshot 4.1 · Optional experimental trial
+
+**Launchers** shows the default build's saved provider and any explicit DLSS-G presentation counts in the last launch log. A loaded DLL, selected mode or presentation count cannot establish output FPS. The trial is limited to the default 4.1.0 local profile with DLSS or DLAA, a 240 Hz primary display, a single eligible RTX 30 GPU, default timing, built-in Auto generation, and an already licensed and cached Streamline 2.14.16 set. Other configurations stay unchanged.
+
+If you accept the risk of crashes and only where permitted, obtain the exact [MFG Unlocker 1.7.3 archive](https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.7.3) separately. No runtime or mod is bundled. Check [Longshot graphics settings](https://longshot.magicbean.dev/settings/) and the [experimental compatibility report](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/3773).
+
+* `--longshot-check "path to zip"` checks the profile, trusted release hashes and possible conflicts without installing.
+* `--longshot-after-exit "path to zip"` opts in for this trial only. It waits up to 12 hours for the game to exit, then checks again, backs up settings, adds the pinned runtime and mod, and requests fixed 4× DLSS FG. The base remains at its default 60 FPS. No game is launched. Keep the command running while waiting.
+* `--longshot-cancel` cancels a waiting request. `--longshot-status` reports the active profile. `--longshot-restore` restores trial-owned settings with the game closed. Cancel and Restore are also available on the Launchers page.
+* Restore before updating the game or switching builds. Backups are in the local FrameDeck folder under `Longshot-<build ID>`. Changed files may require manual review. If the game crashes, avoid a second launch until the trial is restored.
 
 ## Version 21 · Existing LSFG profiles
 
@@ -181,7 +203,7 @@ FrameDeck prefers **RTX Encore Dynamic** for eligible offline games with a recen
 
 ## Optional SM86 benchmark and auto tune
 
-**Benchmark** appears for a verified, editable SM86 installation. Close the game, select its entry and check the target Hz. The first active NVIDIA adapter supplies a suggested rate, preferring the RTX 3080. Fractional modes reported as 239 Hz are treated as 240. Check the target when using multiple displays or if detection fails.
+**Benchmark** appears for a verified, editable SM86 installation. Close the game, select its entry and check the target Hz. The primary display supplies the initial rate. When the game has focus, the first capture follows its monitor unless you entered a custom target. Fractional modes reported as 239 Hz are treated as 240. Check the target when using multiple displays or if detection fails.
 
 1. Click **Start auto tune**. Start the game normally or choose **Play via Steam**. Use the same DX12 offline save, graphics preset, resolution and DLSS Super Resolution setting for every pass. Allow shaders to finish compiling. Keep dynamic resolution off. For the baseline, turn in-game Frame Generation off. The mod loader remains installed for timing.
 2. In gameplay press **Ctrl + Alt + B**, or choose **Capture in 8 s** and return to the game. Play through a repeatable section. After a two-second warmup FrameDeck measures 30 seconds. It checks the foreground process and rejects gaps, wrong frame counts and resolution changes. The success chime means the pass is complete. If sound is muted, check the app after about 35 seconds.

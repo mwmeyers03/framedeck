@@ -66,6 +66,7 @@ static class Astral {
         using(var output=new StreamWriter(stream,Utf8))output.Write(text);
     }
     internal static void Install(Game g,string sdk){
+        if(!Hardware.Current.Dlss)throw new IOException("A single supported GeForce RTX adapter is required for DLSS.");
         g.Install.RequireCurrent(g);Guard(g);
         string folder=g.At(Backup),stage=g.At(".framedeck-"+Guid.NewGuid().ToString("N"));
         string original=Read(g.At(Ini)),updated=Edit(original);

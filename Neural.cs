@@ -175,6 +175,7 @@ static class Neural {
         }
     }
     public static void Run(string home,IEnumerable<Game> games,List<string> warnings){
+        if(!Hardware.Current.Legacy||AutoInstall.ExternalOnly(home))return;
         if(!Enabled(home))return;
         string cache=null;
         foreach(var g in games.Where(ReviewedProfile)){

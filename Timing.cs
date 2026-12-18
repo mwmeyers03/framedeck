@@ -90,7 +90,12 @@ public class TrialResult {
 }
 class FrameReader {
     readonly string exe;
-    readonly int mode,hz;
+    readonly int mode;
+    int hz;
+    internal void Retarget(int rate){
+        if(armed||Result!=null||rate<30||rate>600)throw new InvalidOperationException();
+        hz=rate;
+    }
     readonly string file;
     long position;
     string partial="",gpu="",size="";

@@ -128,6 +128,7 @@ partial class Deck : Form {
     }
     void ToggleNeural(object sender,EventArgs e){
         if(busy)return;
+        if(!Hardware.Current.Legacy||AutoInstall.ExternalOnly(Home))return;
         bool enable=!Neural.Enabled(Home)||!AutoNR.Enabled;
         string msg=enable?"Enable automatic Neural Rendering tests for managed Encore games?\n\n• Install the pinned NR runtime where needed (254 MiB per game). Request preset K, hide the overlay and back up the settings.\n• Assign F7 to stats and F8 to NR unless custom bindings conflict.\n• While a supported game has focus, send its F8 shortcut, verify the change and keep the better setting. Check that F8 is free in the game.\n\nClose games before setup. Use only for permitted offline play.":"Pause Neural setup and automatic comparisons? Saved choices and shortcuts stay installed. Unfinished trials recover after game exit.";
         if(MessageBox.Show(this,msg,"FrameDeck   /   Neural setup",MessageBoxButtons.OKCancel,MessageBoxIcon.Information)!=DialogResult.OK)return;
@@ -149,7 +150,7 @@ partial class Deck : Form {
         var g=Selected;
         bool coexist=Encore.KnownLayout(g);
         if(busy||g==null||!(g.EncoreReady||g.Ready||g.CanChange||coexist)||!Encore.Candidate(g))return;
-        try{if(!SelectEncore())return;}catch(Exception ex){MessageBox.Show(this,ex.Message);return;}
+        try{if(!Hardware.Current.Legacy||!SelectEncore())return;}catch(Exception ex){MessageBox.Show(this,ex.Message);return;}
         if(coexist&&!Confirm(g,"This game already uses UE4SS or an ASI loader. Add Encore alongside it without replacing the existing mods? They can conflict. Remove Encore if the game stops working."))return;
         if(!Confirm(g,"Use RTX Encore 2.7.0 Dynamic following the game monitor? Any managed SM86 installation will be backed up for rollback. This third-party DLL runs inside the game and can crash or add lag. Only use where permitted in offline games without anti-cheat. Timing logs stay local.\n\n"+encoreZip))return;
         Execute(g,delegate{Encore.Install(g,encoreZip,coexist);AutoInstall.Hold(Home,g,false);g.Inspect();
@@ -171,12 +172,17 @@ partial class Deck : Form {
         Execute(g,delegate{AutoInstall.Hold(Home,g,true);string folder=Encore.Remove(g,restore);return (restore?"SM86 restored. ":"")+"Encore backup saved in\n"+folder;});
     }
     void UpdateAuto(){
-        Neural.Enrolled=Neural.Enabled(Home);
+        Neural.Enrolled=Hardware.Current.Legacy&&!AutoInstall.ExternalOnly(Home)&&Neural.Enabled(Home);
         AutoNR.Load();Quality.Load();
         if(page==2)SettingsPage();
     }
     bool SetAuto(bool enable){
         if(!enable){StopWatch();AutoInstall.Save(Home,null);UpdateAuto();return true;}
+        if(!Hardware.Current.Legacy){
+            if(Hardware.Current.Uncertain){Notify(Hardware.Current.Guide(null));return false;}
+            if(!Ask("Keep native graphics options and set up external LSFG profiles for eligible games without a detected DLSS-G plugin? Lossless Scaling may restart. Disable other frame generators first. No mod archive or game DLL changes.","External profiles only"))return false;
+            AutoInstall.External(Home);UpdateAuto();return true;
+        }
         if(!SelectEncore())return false;
         string note="Automatically choose the frame generator on each scan?\n\n• Use Encore Dynamic in reviewed offline games.\n• For supported old runtime sets, download a verified NVIDIA SDK and back up originals before upgrading.\n• Add LSFG Adaptive profiles for eligible fallback games. Lossless Scaling may restart to load changes.\n\nOnly proceed if you trust this release and the games permit mods. Protected titles, custom profiles and excluded drives are skipped.\n\n"+encoreZip;
         if(MessageBox.Show(this,note,"Enable automatic installation",MessageBoxButtons.OKCancel,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.OK)return false;
@@ -185,7 +191,7 @@ partial class Deck : Form {
     void ToggleAuto(object sender,EventArgs e){
         if(busy)return;
         try{
-            bool enable=AutoInstall.Read(Home)==null;
+            bool enable=!AutoInstall.Enabled(Home);
             if(!enable&&!AutoInstall.Full(Home)){
                 var answer=MessageBox.Show(this,"Upgrade to Auto setup? Select No to turn automation off, or Cancel to keep the previous mode.","Auto setup",MessageBoxButtons.YesNoCancel);
                 if(answer==DialogResult.Cancel)return;
@@ -270,8 +276,8 @@ partial class Deck : Form {
             var boxes=new CheckedListBox{Left=24,Top=134,Width=452,Height=141,CheckOnClick=true,BackColor=PanelColor,ForeColor=Color.White,Font=new Font("Segoe UI",12)};
             foreach(string drive in volumesFound)boxes.Items.Add(drive,current.Contains(drive)||current.Count==0&&!File.Exists(prefs));
             var keep=new CheckBox{Text="Remember excluded drive letters on this PC",Checked=true,Left=24,Top=282,Width=456,Height=34};
-            bool wasAuto=AutoInstall.Read(Home)!=null;
-            var doAuto=new CheckBox{Text=wasAuto&&!AutoInstall.Full(Home)?"Previous automation enabled (upgrade in Settings)":"Auto setup • Encore Dynamic or LSFG Adaptive",Checked=wasAuto,ForeColor=Mint,Left=24,Top=323,Width=455,Height=32};
+            bool wasAuto=AutoInstall.Enabled(Home);
+            var doAuto=new CheckBox{Text=wasAuto&&!AutoInstall.Full(Home)?"Previous automation enabled (upgrade in Settings)":Hardware.Current.Legacy?"Auto setup • Encore Dynamic or LSFG Adaptive":"Auto setup • External profiles only",Checked=wasAuto,ForeColor=Mint,Left=24,Top=323,Width=455,Height=32};
             var ok=new Button{Text="Scan selected",Left=264,Top=386,Width=210,Height=42,BackColor=Mint,ForeColor=Ink,FlatStyle=FlatStyle.Flat};
             ok.Click+=delegate{if(boxes.CheckedItems.Count>0)d.DialogResult=DialogResult.OK;else MessageBox.Show(d,"Choose at least one local drive.");};
             var cancel=new Button{Text="Cancel",Left=24,Top=386,Width=129,Height=42,FlatStyle=FlatStyle.Flat,DialogResult=DialogResult.Cancel};
@@ -373,6 +379,7 @@ partial class Deck : Form {
             if(g.Exe==null)return "Awaiting setup";
             if(g.RecompMode=="native")return g.ManagedSR&&g.FoundSR?"DLSS + in-game FG":"In-game FG";
         }
+        if(!Hardware.Current.Legacy&&g.FoundFG&&Hardware.Current.Native&&!g.HasEncore&&!g.Blocked&&!g.Incomplete&&!g.Deferred&&g.External=="")return "Native DLSS-G candidate";
         if(g.ReviewScaling)return g.HasEncore?"Check Encore + LSFG":"Check LSFG";
         if(g.External!="")return g.External+(g.Deferred?" (cached)":"");
         if(g.Deferred)return "Cached";
@@ -456,6 +463,14 @@ partial class Deck : Form {
         if(g!=null&&g.Decision!=""&&!g.HasEncore&&!g.Deferred&&g.External=="")reason.Text=g.Decision;
         if(g!=null&&g.Recomp)activity.Text="";
         if(CanResume(g)){undo.Text="Resume auto";undo.Enabled=!busy;}
+        if(!Hardware.Current.Legacy&&g!=null){
+            choose.Enabled=choose.Visible=factor.Visible=factor.Enabled=false;
+            if(!g.HasEncore&&g.External=="")primary.Enabled=false;
+            if(g.Current>=0)benchmark.Enabled=false;
+            if(!g.Deferred&&!g.Recomp&&g.External==""&&!g.HasEncore&&!installed&&!g.Blocked&&!g.Incomplete){
+                reason.Text=Hardware.Current.Guide(g);activity.Text="";
+            }
+        }
         DrawProfile(reset);
     }
     bool CanResume(Game g){
@@ -519,6 +534,7 @@ partial class Deck : Form {
         if(g.HasEncore){Section(1);return;}
         if(Package.Managed(g)){Change(false);return;}
         if(g.External!=""){OpenLossless(sender,e);return;}
+        if(!Hardware.Current.Legacy)return;
         if(g.EncoreReady||factor.SelectedIndex==3){SwitchEncore();return;}
         int next=factor.SelectedIndex+2;
         if(!g.Ready||!Confirm(g,"Install "+next+"x for offline single-player use?\n\n"+zip+"\n\nThe mod runs third-party code. It can cause crashes or input lag. Use only where allowed, with no anti-cheat. A hash match checks identity only. Adds version.dll, dlssg_sm86.ini and dlssg_sm86."))return;
@@ -538,6 +554,13 @@ partial class Deck : Form {
     }
     [STAThread] public static void Main(){
         var args=Environment.GetCommandLineArgs().Skip(1).ToArray();
+        if(args.Any(a=>a.StartsWith("--longshot-",StringComparison.Ordinal))){
+            Environment.ExitCode=Longshot.Command(args);return;
+        }
+        if(args.Contains("--hardware")){
+            if(args.Length!=1){Environment.ExitCode=2;return;}
+            Environment.ExitCode=MonitorHealth.Bounded(Hardware.Report,6000);return;
+        }
         if(args.Contains("--check")||args.Contains("--exit-if-idle")||args.Contains("--status")){
             Environment.ExitCode=args.Length!=1?2:args[0]=="--check"?
                 MonitorHealth.Bounded(MonitorHealth.Check,45000):MonitorHealth.Bounded(()=>IdleRequest.Contact(args[0]=="--exit-if-idle"),6000);
@@ -551,6 +574,7 @@ partial class Deck : Form {
                 if(!playNow){TransferActivation();signal.Set();}
                 return;
             }
+            Hardware.Detect();
             wake=signal;
             EnableDpi();Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);Application.Run(new Deck());
         }
@@ -561,9 +585,19 @@ partial class Deck : Form {
 
 // Local opt-in. Never use a cached, mixed-mode, unreviewed, or already installed title.
 static class AutoInstall {
+    const string ExternalConsent="FrameDeck / external profiles only / v1";
+    public static bool ExternalOnly(string home){
+        try{return File.ReadAllLines(Path.Combine(home,"auto.txt")).SequenceEqual(new[]{ExternalConsent});}
+        catch(IOException){return false;}catch(UnauthorizedAccessException){return false;}
+    }
+    public static bool Enabled(string home){return ExternalOnly(home)||Read(home)!=null;}
+    public static void External(string home){
+        Directory.CreateDirectory(home);Game.CheckPath(home);
+        File.WriteAllLines(Path.Combine(home,"auto.txt"),new[]{ExternalConsent});
+    }
     const string DynamicConsent="FrameDeck / RTX Encore 2.7.0 / automatic Dynamic";
     public static bool Full(string home){
-        try{return File.ReadLines(Path.Combine(home,"auto.txt")).FirstOrDefault()==Router.Consent;}catch{return false;}
+        try{return ExternalOnly(home)||File.ReadLines(Path.Combine(home,"auto.txt")).FirstOrDefault()==Router.Consent&&Read(home)!=null;}catch{return false;}
     }
     public static bool Dynamic(string home){
         try{return Full(home)||File.ReadLines(Path.Combine(home,"auto.txt")).FirstOrDefault()==DynamicConsent;}catch{return false;}
@@ -597,6 +631,8 @@ static class AutoInstall {
     }
     public static int Run(string home,List<Game> games,List<string> warnings){
         string zip=Read(home);
+        if(ExternalOnly(home))return Router.Run(home,null,games,warnings);
+        if(!Hardware.Current.Legacy&&!Full(home))return 0;
         if(zip==null){Neural.Run(home,games,warnings);return 0;}
         if(Full(home)){
             int changed=Router.Run(home,zip,games,warnings);

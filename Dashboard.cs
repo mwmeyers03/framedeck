@@ -236,7 +236,7 @@ partial class Deck {
         }else if(g.RecompListing){
             // A shared folder is never a game target.
         }else if(g.Recomp&&!busy&&g.External==""){
-            if(g.ManagedSR||g.AstralGame&&g.RecompMode=="native"&&!g.FoundSR&&!g.FoundFG&&g.Launcher.Release=="1.25.1"&&!g.Blocked&&!g.Incomplete){
+            if(g.ManagedSR||Hardware.Current.Dlss&&g.AstralGame&&g.RecompMode=="native"&&!g.FoundSR&&!g.FoundFG&&g.Launcher.Release=="1.25.1"&&!g.Blocked&&!g.Incomplete){
                 actions.Margin=new Thickness(0,17,0,0);
                 Put(actions,Btn(g.ManagedSR?"Restore previous upscaler":"Enable DLSS Quality","\uE713",()=>SwitchSR(g),!g.ManagedSR));
             }
@@ -292,7 +292,7 @@ partial class Deck {
             var file=System.IO.Path.GetFileName(link.File);
             line.Text=(link.Target==0?"SAVED PROFILE":"ADAPTIVE   /   "+link.Target+" FPS TARGET")+(file==null?"":"     ·     "+file);
             line.ToolTip=link.File;
-            bool enabled=!g.RecompCrash&&steamWatch!=null&&(g.Launcher==null||steamWatch.Other)&&ScalingEnabled&&AutoInstall.Full(Home)&&
+            bool enabled=!Hardware.Current.AvoidExternal(g)&&!g.RecompCrash&&steamWatch!=null&&(g.Launcher==null||steamWatch.Other)&&ScalingEnabled&&AutoInstall.Full(Home)&&
                 !String.IsNullOrEmpty(g.AppId)&&g.AppId.All(Char.IsDigit)&&!AutoInstall.Held(Home,g)&&!g.TuningPaused;
             Game helper;
             string exe=HelperFile(games,out helper);
@@ -326,6 +326,9 @@ partial class Deck {
     }
     void Basic(Game g){
         if(g.Recomp)RecompPanel(g);
+        if(!g.Deferred&&!g.Desktop&&g.External!=""&&!Hardware.Current.Legacy){
+            Put(below,Box(CopyBlock(Hardware.Current.Name,Hardware.Current.Guide(g))));Gap(below);
+        }
         var panel=Stack();Put(below,Box(panel,23));
         Put(panel,Heading(g.RecompListing?"RecompLauncher":g.Recomp&&g.External==""?(g.Exe==null?"Waiting for setup":"Game graphics"):g.Desktop?"Desktop profile":g.Deferred?"Cached game":g.External!=""?"Lossless Scaling":g.Ready||g.EncoreReady||Package.Managed(g)?"Frame generation":"Compatibility","\uE946"));
         Gap(panel,14);
@@ -648,11 +651,16 @@ partial class Deck {
         HealthButton(totals,3,ReviewFilter,"Needs review","See conflicting profiles, unverified installations and launcher errors.",Amber);
         RefreshHealth();
         var controls=Stack();Put(globalBody,Box(controls,23));
-        bool auto=AutoInstall.Read(Home)!=null;
-        SettingRow(controls,"Auto setup",auto&&!AutoInstall.Full(Home)?"Legacy mode is enabled. Select On to upgrade or turn it off.":"Select a compatible frame generator when scanning your libraries.",auto,()=>ToggleAuto(null,null),true);
+        var gpu=Hardware.Current;
+        var output=DisplayTarget.Primary(false);
+        Put(controls,Txt(gpu.Name+(output.Known?"    ·    "+output.Width+" × "+output.Height+"    ·    "+output.Hz+" Hz":""),16,Purple,true));
+        Gap(controls,6);Put(controls,Txt(gpu.Guide(null),13,Muted));Divider(controls);
+        bool auto=AutoInstall.Enabled(Home);
+        SettingRow(controls,"Auto setup",auto&&!AutoInstall.Full(Home)?"Legacy mode is enabled. Select On to upgrade or turn it off.":gpu.Legacy&&!AutoInstall.ExternalOnly(Home)?"Select a compatible frame generator when scanning your libraries.":"External profiles only. Leave game files unchanged. No mod download required.",auto,()=>ToggleAuto(null,null),true);
         SettingRow(controls,"Watch Steam installs",WatchDescription(),steamWatch!=null,ToggleWatch);
         SettingRow(controls,"Watch non-Steam games","Watch RecompLauncher, GOG, Epic, Ubisoft, Xbox and supported game folders.",steamWatch!=null&&steamWatch.Other,ToggleStores);
         SettingRow(controls,"Start Lossless Scaling with games","Ask Steam to open it once per game session for verified LSFG profiles. Requires Auto setup and Game watch.",ScalingEnabled,ToggleScaling);
+        if(gpu.Legacy&&!AutoInstall.ExternalOnly(Home)){
         SettingRow(controls,"Neural Rendering tests","Compare on and off during gameplay, then save the better result.",Neural.Enrolled&&AutoNR.Enabled,()=>ToggleNeural(null,null));
         SettingRow(controls,"Auto DLSS","Find the highest tested quality that reaches 240 FPS. Requires Neural Rendering tests.",Quality.Enabled,()=>{
             if(!Quality.Enabled&&!Ask("Enable automatic model and scale changes for managed offline Encore games?","Auto DLSS"))return;
@@ -664,6 +672,7 @@ partial class Deck {
         SettingRow(controls,"Game graphics","Test individual graphics settings after exit. Requires Auto DLSS and Neural Rendering tests.",Quality.GraphicsEnabled,()=>{
             if(Quality.GraphicsEnabled||Ask("Edit existing supported graphics settings after game exit? FrameDeck backs up edits and rolls back weak results.","Game graphics"))Quality.EnableGraphics(!Quality.GraphicsEnabled);
         });
+        }
         Gap(globalBody,17);
         var link=Stack();Put(globalBody,Box(link,21));Put(link,Heading("Libraries & tools","\uE8B7"));Gap(link,10);
         Put(link,Txt(games.Count(g=>g.HasEncore)+" Encore   ·   "+games.Count(g=>!g.Deferred&&g.FoundFG)+" with DLSS Frame Generation   ·   "+games.Count(g=>g.Launcher!=null)+" non-Steam   ·   "+games.Count(g=>g.Deferred)+" cached",13,Purple));Gap(link,7);
@@ -674,11 +683,35 @@ partial class Deck {
         Put(row,Btn("NVIDIA App","\uE8A7",()=>OpenNvidia(null,null)));
         Put(row,Btn("Encore guide","\uE8A7",()=>System.Diagnostics.Process.Start("https://github.com/SilyNoMeta/rtx-encore/blob/v2.7.0/docs/SETTINGS.md")));
         foreach(Button b in row.Children)b.Margin=new Thickness(0,0,9,4);
-        Gap(globalBody);Put(globalBody,Txt("FrameDeck 21    ·    Ctrl + 1–4 for game tabs    ·    Ctrl + F to search    ·    F5 to rescan    ·    Esc to go back",12,Muted));
+        Gap(globalBody);Put(globalBody,Txt("FrameDeck 22    ·    Ctrl + 1–4 for game tabs    ·    Ctrl + F to search    ·    F5 to rescan    ·    Esc to go back",12,Muted));
     }
     readonly TextBlock[] launcherConfig=new TextBlock[2],launcherReading=new TextBlock[2];
+    TextBlock longshotStatus;
+    Button longshotAction;
+    void LongshotControls(){
+        longshotStatus=null;longshotAction=null;
+        if(!File.Exists(Longshot.Index))return;
+        var p=Stack();Put(globalBody,Box(p,22));Gap(globalBody);
+        Put(p,Heading("Longshot","\uE7FC"));Gap(p,10);
+        longshotStatus=Put(p,Txt("Checking the default profile…",14,Purple));
+        Gap(p,8);Put(p,Txt("The 240 FPS trial requests 4× from a 60 FPS base. The game’s FPS counter confirms the active provider. Actual output depends on gameplay.",13,Muted));
+        Gap(p,12);
+        longshotAction=Put(p,Btn("Restore backup",null,()=>{
+            if(Longshot.Queued()){
+                if(Ask("Cancel the queued Longshot trial?","Longshot"))Longshot.Queued(true);
+            }else{
+                var game=new Longshot();
+                if(game.Managed&&Ask("Restore the previous Longshot generation settings and move the trial files into the backup folder? Close the game first.","Restore Longshot")){
+                    game.Restore();Notify("Longshot trial removed.");
+                }
+            }
+            UpdateLaunchers();
+        }));
+        longshotAction.HorizontalAlignment=HorizontalAlignment.Left;
+    }
     void LauncherPage(){
         GlobalTitle("Launchers","Check what each renderer requested and what it actually reported.");
+        LongshotControls();
         foreach(bool gta in new[]{true,false}){
             int i=gta?0:1;
             var p=Stack();Put(globalBody,Box(p,24));
@@ -707,6 +740,19 @@ partial class Deck {
         UpdateLaunchers();
     }
     void UpdateLaunchers(){
+        if(longshotStatus!=null){
+            try{
+                var game=new Longshot();bool pending=Longshot.Queued();
+                longshotStatus.Text=pending?"Trial queued    ·    Waiting for Longshot to exit":game.Status();
+                ((TextBlock)((StackPanel)longshotAction.Content).Children[0]).Text=pending?"Cancel trial":"Restore backup";
+                AutomationProperties.SetName(longshotAction,pending?"Cancel trial":"Restore backup");
+                ShowPart(longshotAction,pending||game.Managed);
+                longshotAction.IsEnabled=!busy;
+            }catch(Exception ex){
+                if(Game.DiskFault(ex))throw;
+                longshotStatus.Text=ex.Message;ShowPart(longshotAction,false);
+            }
+        }
         for(int i=0;i<2;i++){
             string[] result=RendererFG.Report(i==0).Split('\n');
             launcherConfig[i].Text=Clean(result[0]);launcherReading[i].Text=result.Length>1?Clean(result[1]):"No report available";

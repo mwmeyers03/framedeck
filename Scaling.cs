@@ -201,6 +201,7 @@ partial class Deck {
         finally{foreach(var p in list)p.Dispose();}
     }
     internal static string VerifyStart(Game g,Game helper,string exe,string home,ScalingLink link){
+        if(Hardware.Current.AvoidExternal(g))return Hardware.Current.Guide(g);
         if(exe==null||!InstallWatch.Allowed(home,helper)||!SteamInstall.Regular(exe))return "Check the Steam installation of Lossless Scaling and its drive.";
         if(!AutoInstall.Full(home)||!InstallWatch.Allowed(home,g)||AutoInstall.Held(home,g)||g.TuningPaused)
             return "Automatic setup is paused or this game is outside the watched drives.";
@@ -231,7 +232,7 @@ partial class Deck {
         CheckRequests();
         string key;
         var g=Compare.ExternalFocus(games,out key);
-        if(g==null||g.RecompCrash)return;
+        if(g==null||g.RecompCrash||Hardware.Current.AvoidExternal(g))return;
         var link=g.Scaling;
         var session=Latest(g);
         var now=DateTime.UtcNow;

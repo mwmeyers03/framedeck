@@ -18,7 +18,7 @@ partial class Deck {
             return;
         }
         if(watchReady==null)watchReady=new System.Threading.EventWaitHandle(true,System.Threading.EventResetMode.ManualReset,
-            @"Local\FrameDeck.GameWatch21."+System.Diagnostics.Process.GetCurrentProcess().Id);
+            @"Local\FrameDeck.GameWatch22."+System.Diagnostics.Process.GetCurrentProcess().Id);
     }
     string watchStatus="",lastReport="";
     void LoadWatch(){
@@ -29,11 +29,16 @@ partial class Deck {
         InstallWatch.Disable(Home);MarkWatchReady(false);steamWatch=null;watchStatus=lastReport="";
         tray.Text="FrameDeck  •  Click to open";
     }
+    string WatchConsent(){
+        return Hardware.Current.Legacy&&!AutoInstall.ExternalOnly(Home)?
+            "Eligible offline single-player games can receive the verified third-party Encore DLL. Other eligible games can get external LSFG profiles.":
+            "Only eligible external LSFG profiles can be added. Game DLLs stay unchanged.";
+    }
     void ToggleWatch(){
         if(busy)return;
         if(steamWatch!=null){StopWatch();return;}
         if(!AutoInstall.Full(Home)){Notify("Turn on Auto setup first, then enable Steam watch.");return;}
-        if(!Ask("Watch new and updated Steam games on "+String.Join(", ",drives)+" while FrameDeck is running?\n\nEligible offline single-player games can receive the verified third-party Encore DLL. Other eligible games can get an external LSFG profile. Lossless Scaling may restart. Steam metadata cannot guarantee mod permission. Use only where permitted.\n\nCurrent completed builds are recorded without changes.","Watch Steam installs"))return;
+        if(!Ask("Watch new and updated Steam games on "+String.Join(", ",drives)+" while FrameDeck is running?\n\n"+WatchConsent()+" Lossless Scaling may restart. Steam metadata cannot guarantee mod permission. Use only where permitted.\n\nCurrent completed builds are recorded without changes.","Watch Steam installs"))return;
         steamWatch=InstallWatch.Enable(Home,DefaultRoot(),drives);
         health=new MonitorHealth();
         watchStatus=lastReport="";watchDue=DateTime.MinValue;
@@ -42,7 +47,7 @@ partial class Deck {
         if(busy||polling){Notify("Wait a moment for the library check to finish.");return;}
         if(steamWatch==null){Notify("Enable Steam watch first to select the drives to monitor.");return;}
         bool enable=!steamWatch.Other;
-        if(enable&&!Ask("Check existing and future non-Steam games on "+String.Join(", ",steamWatch.Drives)+"?\n\nEligible offline games can receive the third-party Encore DLL. Other eligible games can get external LSFG profiles. Lossless Scaling may restart. Steam may open it when a game with a managed profile gets focus. Close games before setup and use only where permitted.","Watch other launchers"))return;
+        if(enable&&!Ask("Check existing and future non-Steam games on "+String.Join(", ",steamWatch.Drives)+"?\n\n"+WatchConsent()+" Lossless Scaling may restart. Steam may open it when a game with a managed profile gets focus. Close games before setup and use only where permitted.","Watch other launchers"))return;
         steamWatch.Other=enable;
         try{steamWatch.Save(Home);}catch{steamWatch.Other=!enable;throw;}
         watchDue=DateTime.MinValue;

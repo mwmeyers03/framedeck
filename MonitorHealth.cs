@@ -130,7 +130,7 @@ partial class Deck {
     void TryIdleExit(){
         try{
             if(!IdleForUpdate()||InstallWatch.ActiveGame(games)||Lossless.ActiveProfileRunning()||
-                Lossless.Running("Lichii")||Lossless.Running("Eden")||Lossless.Running("vodka"))return;
+                Lossless.Running("Lichii")||Lossless.Running("Eden")||Lossless.Running("vodka")||Lossless.Running("longshot-game"))return;
             using(var self=Process.GetCurrentProcess())
                 if(IdleForUpdate()&&IdleRequest.Permit(self.Id))Close();
         }catch(Exception e){if(Game.DiskFault(e))HaltMonitoring();}

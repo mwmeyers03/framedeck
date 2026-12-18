@@ -81,6 +81,7 @@ static class RuntimeSet {
         }finally{if(File.Exists(temp))File.Delete(temp);}
     }
     public static void Apply(Game g,string sdk){
+        Hardware.RequireLegacy();
         g.Guard(false);
         if(!Eligible(g))throw new IOException("Runtime set not recognized. Files left alone.");
         string dir=Backup(g);

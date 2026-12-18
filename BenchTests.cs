@@ -298,6 +298,8 @@ class BenchTests {
     }
     public static void Main(string[] args){
         if(args.Length==1&&(args[0]=="--status"||args[0]=="--exit-if-idle")){Deck.Main();return;}
+        HardwareTests.Run();DisplayTests.Run();LongshotTests.Run();
+        Hardware.Current=Hardware.Classify("NVIDIA GeForce RTX 3080");
         MonitorHealthTests.Run();
         RecompTests.Run();ScalingTests.Run();global::RendererTests.Run();LauncherIndexTests.Run();DiscoveryTests.Run();InsightTests();SessionHistoryTests.Run();DashboardTests();
         RendererTests();

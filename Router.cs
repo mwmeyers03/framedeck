@@ -44,12 +44,15 @@ static class Router {
         if(g.TuningPaused)return Decide(g,Route.Keep,"Tuning paused. No automatic setup changes.");
         if(ls!=null&&ls.Custom(g))return Decide(g,Route.Keep,"Custom Lossless Scaling profile preserved.");
         if(g.OtherGenerator)return Decide(g,Route.Skip,"Another frame generator is already present.");
-        if(g.EncoreReady){
+        var gpu=Hardware.Current;
+        if(gpu.AvoidExternal(g))return Decide(g,Route.Keep,gpu.Guide(g));
+        bool mods=gpu.Legacy&&!AutoInstall.ExternalOnly(home);
+        if(mods&&g.EncoreReady){
             if(g.Watched&&g.Info.Eligible&&InstallWatch.Allowed(home,g))
                 return Decide(g,Route.Encore,"Launcher record and signed NVIDIA plugins match.");
             return Decide(g,Route.Skip,"Encore ready. Use Install Encore Dynamic to change this existing setup.");
         }
-        if(g.Ready&&g.Info.Eligible){
+        if(mods&&g.Ready&&g.Info.Eligible){
             if(Encore.Candidate(g))return Decide(g,Route.Encore,"Use the installed DLSS-G and Streamline pair.");
             if(RuntimeSet.Eligible(g))return Decide(g,Route.Upgrade,"Verified runtime upgrade available. Originals will be backed up.");
         }
@@ -87,6 +90,7 @@ static class Router {
         ls.Edit(g,exe,target,false,true);ls.Save();g.ReadProfile(Read());
     }
     static void ToEncore(Game g,string zip,bool upgrade){
+        Hardware.RequireLegacy();
         g.GuardEncore();
         string sdk=upgrade?RuntimeSet.Acquire():null;
         Encore.CheckZip(zip);

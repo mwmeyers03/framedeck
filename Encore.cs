@@ -135,6 +135,7 @@ static class Encore {
         return lines[1]=="none"?null:g.At(lines[1]);
     }
     public static string Install(Game g,string zip,bool coexist=false){
+        Hardware.RequireLegacy();
         bool asi=coexist&&g.AppId=="1903340";
         string hash=asi?AsiHash:Payload;
         bool prior=Package.Managed(g);
