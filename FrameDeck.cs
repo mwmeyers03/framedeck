@@ -34,6 +34,10 @@ partial class Game {
     public Compare Comparison {get{return comparison??(comparison=new Compare(this));}}
     public List<string> Shipping=new List<string>();
     public bool OtherGenerator;
+    string singleGenerator;
+    internal bool OnlyEncoreConfig {get{
+        return OtherGenerator&&Dir!=null&&SamePath(singleGenerator,At("rtx-encore.jsonc"));
+    }}
     public void ReadProfile(Lossless ls){
         External=ls==null?"":ls.ProfileLabel(this);
         Scaling=External==""||Deferred?null:ls.InspectLink(this);
@@ -62,7 +66,7 @@ partial class Game {
             n.Contains("easy-anti-cheat")||n.Contains("anti_cheat")||n.StartsWith("xigncode")||n.StartsWith("nprotect")||n.StartsWith("vgk.")||n.StartsWith("denuvoanticheat");
     }
     void Probe(){
-        StartProbe();Shipping.Clear();OtherGenerator=false;
+        StartProbe();Shipping.Clear();OtherGenerator=false;singleGenerator=null;
         FoundFG=FoundSR=Incomplete=Blocked=false;
         if(Deferred||String.IsNullOrEmpty(Root)||!Directory.Exists(Root)){Incomplete=true;return;}
         CheckPath(Root);
@@ -77,7 +81,10 @@ partial class Game {
                     string n=Path.GetFileName(file).ToLowerInvariant();
                     if(ProtectionMarker(n))Blocked=true;
                     Collect(n,file);
-                    if(n=="lsfg.dll"||n=="dlssg_to_fsr3.dll"||n=="optiscaler.dll"||n=="optiscaler.ini"||n=="dlssg_sm86.ini"||n=="rtx-encore.jsonc"||n=="dlssg_to_fsr3.ini")OtherGenerator=true;
+                    if(n=="lsfg.dll"||n=="dlssg_to_fsr3.dll"||n=="optiscaler.dll"||n=="optiscaler.ini"||n=="dlssg_sm86.ini"||n=="rtx-encore.jsonc"||n=="dlssg_to_fsr3.ini"){
+                        singleGenerator=OtherGenerator?null:file;
+                        OtherGenerator=true;
+                    }
                     if(n.EndsWith("-win64-shipping.exe")&&!n.Contains("server")&&(item.Attributes&(FileAttributes.Directory|FileAttributes.ReparsePoint))==0)Shipping.Add(file);
                     if(n=="nvngx_dlssg.dll")FoundFG=true;
                     if(n=="nvngx_dlss.dll")FoundSR=true;

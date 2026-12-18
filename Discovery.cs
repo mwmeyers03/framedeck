@@ -135,16 +135,16 @@ partial class Game {
     }
     internal bool HasLoader(string dir){return LoaderName(dir)!=null;}
     internal string LoaderName(string dir){bool helper;return LoaderName(dir,false,out helper);}
-    internal string LoaderName(string dir,bool externalProfile,out bool helper){
+    internal string LoaderName(string dir,bool externalProfile,out bool helper,string leaving=null){
         helper=false;
         if(dir==null)return null;
         foreach(var name in new[]{"version.dll","winmm.dll","dbghelp.dll","dinput8.dll","dxgi.dll","d3d12.dll","dsound.dll","dwmapi.dll","winhttp.dll","ue4ss","rtx-encore.dll","RTX-Unlocker.json","RTX-Unlocker.jsonc","DLSSG-Transfusion.json"}){
             string path=Path.Combine(dir,name);
-            if(!Exists(path))continue;
+            if(!Exists(path)||SamePath(leaving,path))continue;
             if(externalProfile&&name=="dbghelp.dll"&&NvidiaFile.WindowsDebugHelper(path)){helper=true;continue;}
             return name;
         }
-        return Directory.EnumerateFiles(dir,"*.asi").Where(p=>!externalProfile||!AudioCodec(p)).Select(Path.GetFileName).FirstOrDefault();
+        return Directory.EnumerateFiles(dir,"*.asi").Where(p=>!SamePath(leaving,p)&&(!externalProfile||!AudioCodec(p))).Select(Path.GetFileName).FirstOrDefault();
     }
     // Miles codecs use the ASI extension too. Only the standalone external
     // scaler may discount these. In-game loader checks remain unchanged.

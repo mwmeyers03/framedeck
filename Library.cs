@@ -172,7 +172,7 @@ partial class Deck : Form {
             (fallback?"Switch to LSFG Adaptive. Lossless Scaling may restart. Turn off in-game FG.":"Leave generation off.")+
             "\n\nAuto setup will respect this choice. Close the game first.";
         if(!Confirm(g,note))return;
-        Execute(g,delegate{Router.Restore(g,Home,fallback);return fallback?"LSFG Adaptive configured. Use borderless mode.":"Original files restored. This title is paused for Auto setup.";});
+        Execute(g,delegate{Router.Restore(g,Home,fallback);return fallback?"LSFG Adaptive configured. Open Lossless Scaling and use borderless mode. Auto setup stays paused to preserve this choice.":"Original files restored. This title is paused for Auto setup.";});
     }
     void RemoveEncore(bool restore){
         var g=Selected;

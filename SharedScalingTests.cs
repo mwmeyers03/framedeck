@@ -10,6 +10,75 @@ static class SharedScalingTests {
         throw new Exception("Accepted "+label);
     }
     static XElement Group(XDocument data){return data.Descendants("Profile").Last();}
+    static void CheckFallback(string home,Game source,string exe,string file,XDocument xml){
+        var game=new Game{Install=source.Install,AppId=source.AppId,Name=source.Name,Root=source.Root,Exe=exe,
+            Dir=source.Root,Info=new SteamInfo{Type="Game",Id=source.AppId,Tags={2},OfflineEvidence=true}};
+        game.Inspect(true);
+        var data=new XDocument(xml);
+        var rule=Group(data);
+        string preview=Path.Combine(home,"proposed-fallback.xml");
+        Func<Lossless> load=delegate{data.Save(preview);return new Lossless(preview);};
+        var settings=load();
+        var before=File.ReadAllBytes(preview);
+        Router.CheckFallback(game,exe,settings,240);
+        Check(settings.OwnedTarget(game)==165&&File.ReadAllBytes(preview).SequenceEqual(before),"preview preserves source");
+        rule.SetElementValue("Path",rule.Element("Path").Value.Split(';')[0]);
+        settings=load();
+        Router.CheckFallback(game,exe,settings,240);
+        Check(settings.OwnedPath(game)==null,"new profile is a dry run");
+        settings.RequireUnchanged();
+        File.AppendAllText(preview," ");
+        Rejected(()=>settings.RequireUnchanged(),"helper rewrote settings after preflight");
+        settings=load();
+        File.SetAttributes(preview,FileAttributes.ReadOnly);
+        try{Rejected(()=>settings.RequireUnchanged(),"read-only settings");}
+        finally{File.SetAttributes(preview,FileAttributes.Normal);}
+        game.Info.Protected=true;
+        Rejected(()=>Router.CheckFallback(game,exe,settings,240),"protected game fallback");
+        game.Info.Protected=false;
+        Rejected(()=>Router.CheckFallback(game,exe+"2",settings,240),"changed renderer");
+        var extra=new XElement("Profile",new XElement("Title","Custom"),new XElement("Path","Fut*.exe"),new XElement("AutoScale",false));
+        rule.AddAfterSelf(extra);
+        Rejected(()=>Router.CheckFallback(game,exe,load(),240),"disabled overlapping custom filter");
+        extra.SetElementValue("Title","FrameDeck "+game.AppId+" - "+game.Name);
+        extra.SetElementValue("Path",exe);
+        Rejected(()=>Router.CheckFallback(game,exe,load(),240),"disabled owned rule");
+        extra.SetElementValue("AutoScale",true);
+        extra.SetElementValue("Path",Path.Combine(source.Root,"old.exe"));
+        extra.SetElementValue("FrameGeneration","LSFG3");extra.SetElementValue("LSFG3Mode1","ADAPTIVE");
+        extra.SetElementValue("LSFG3Target",120);
+        Rejected(()=>Router.CheckFallback(game,exe,load(),240),"stale owned rule");
+        extra.SetElementValue("Path",exe);
+        settings=load();
+        Router.CheckFallback(game,exe,settings,240);
+        Check(settings.PreferredTarget(game,240)==120&&settings.SharedTarget(240)==165,"preserve exception over group and display");
+        settings.Edit(game,exe,settings.PreferredTarget(game,240),false,true);
+        Check(settings.OwnedTarget(game)==120&&!settings.IsShared(game),"preserve exception on save");
+        extra.Remove();
+        rule.SetElementValue("LSFG3Target",601);
+        Rejected(()=>Router.CheckFallback(game,exe,load(),240),"invalid shared rate");
+        rule.SetElementValue("LSFG3Target",165);
+        data.Descendants("Profile").First().Element("ScalingType").Remove();
+        Rejected(()=>Router.CheckFallback(game,exe,load(),240),"missing schema key");
+        rule.Remove();
+        Rejected(()=>Router.CheckFallback(game,exe,load(),0),"invalid display target");
+
+        string config=game.At("rtx-encore.jsonc"),other=game.At("lsfg.dll"),loader=game.At("version.dll"),proxy=game.At("dxgi.dll");
+        try{
+            File.WriteAllText(config,"{}");game.Inspect(true);
+            Check(game.OnlyEncoreConfig,"one config in exact executable directory");
+            File.WriteAllText(other,"fixture");game.Inspect(true);
+            Check(!game.OnlyEncoreConfig,"second generator is detected");
+            Rejected(()=>Router.CheckFallback(game,exe,new Lossless(file),240),"two generators");
+            File.WriteAllText(loader,"fixture");bool helper;
+            Check(game.LoaderName(game.Dir,true,out helper,loader)==null&&game.HasLoader(game.Dir),"preview exception is local");
+            File.WriteAllText(proxy,"fixture");
+            Check(game.LoaderName(game.Dir,true,out helper,loader)=="dxgi.dll","other loader preserved");
+        }finally{
+            foreach(string path in new[]{config,other,loader,proxy})if(File.Exists(path))File.Delete(path);
+        }
+        Console.WriteLine("PASS fallback dry run, disabled and moved rules, schema, competing files and renderer changes");
+    }
     internal static void Run(string home,Game first,Game second,string original){
         string file=Path.Combine(home,"shared-custom.xml");
         var xml=XDocument.Load(original);
@@ -22,6 +91,7 @@ static class SharedScalingTests {
         Func<Lossless> load=delegate{xml.Save(file);return new Lossless(file);};
         var ls=load();
         Check(ls.SharedTarget(240)==165&&ls.OwnedTarget(first)==165,"custom target");
+        CheckFallback(home,second,paths[1],file,xml);
         var desktop=new Game{Desktop=true,Exe=paths[1],Root=second.Root,Name="Future"};
         Check(ls.Custom(desktop)&&ls.OwnedPath(desktop)==null&&ls.Enabled(desktop),"desktop cannot own a shared game");
         Rejected(()=>ls.Edit(desktop,paths[1],0,true),"desktop removing shared game");

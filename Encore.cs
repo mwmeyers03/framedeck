@@ -124,6 +124,10 @@ static class Encore {
         var a=Path.Combine(from,n);var b=Path.Combine(to,n);
         if(n==Logs)Directory.Move(a,b);else File.Move(a,b);
     }
+    internal static string VerifiedLoader(Game g){
+        Verify(g);
+        return g.At(IsAsi(g)?Asi:Loader);
+    }
     public static string Verify(Game g){
         bool asi=IsAsi(g);
         foreach(string n in Files(asi))Require(g.At(n));

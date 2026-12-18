@@ -91,11 +91,13 @@ static class Router {
         }
     }
     static Lossless Read(){return File.Exists(Lossless.FileName)?new Lossless(Lossless.FileName):null;}
-    static void SaveExternal(Game g,string exe,int target){
-        var ls=Read();
+    static void SaveExternal(Game g,string exe,int target,Lossless expected=null){
+        var ls=expected??Read();
         if(ls==null)throw new IOException("Open Lossless Scaling once to create settings.");
         if(ls.SharedBlocked)throw new IOException("Review the shared games profile in Lossless Scaling first.");
-        ls.Edit(g,exe,ls.SharedTarget(target),false,true);ls.Save();g.ReadProfile(Read());
+        if(ls.Custom(g)||ls.StaleShared(g)||expected==null&&ls.OwnedPath(g)!=null)
+            throw new IOException("The saved filters changed. Review the game profile before continuing.");
+        ls.Edit(g,exe,ls.PreferredTarget(g,target),false,true);ls.Save();g.ReadProfile(Read());
     }
     static void ToEncore(Game g,string zip,bool upgrade){
         Hardware.RequireLegacy();
@@ -121,22 +123,67 @@ static class Router {
         g.Inspect(true);g.ReadProfile(Read());
         g.Decision=upgrade?"Encore Dynamic with upgraded NVIDIA files. Use Restore originals to undo.":"Encore Dynamic installed.";
     }
+    internal static void CheckFallback(Game g,string exe,Lossless settings,int rate){
+        if(settings==null||g.Install==null||String.IsNullOrEmpty(g.AppId)||!g.AppId.All(Char.IsDigit)||g.Install.Id!=g.AppId||!String.Equals(g.Install.Root,g.Root,StringComparison.OrdinalIgnoreCase)||
+            g.BrowseOnly||g.Desktop||g.Deferred||g.Ambiguous||g.Incomplete||g.Blocked||g.RecompCrash||
+            !g.Info.Eligible||g.Info.Id!=g.AppId||String.IsNullOrEmpty(exe)||!String.Equals(exe,g.Exe,StringComparison.OrdinalIgnoreCase)||
+            !String.Equals(Path.GetDirectoryName(exe),g.Dir,StringComparison.OrdinalIgnoreCase)||g.ScannedBinary(exe)==null)
+            throw new IOException("Review Lossless Scaling settings, the installation and offline eligibility.");
+        Lossless.CheckExe(g,exe);
+        if(!g.GenerationClear()||Package.Managed(g)||g.OtherGenerator&&!g.OnlyEncoreConfig)
+            throw new IOException("Another generator may remain after switching. Check the game folder first.");
+        settings.PreviewFallback(g,exe,rate);
+    }
     public static void Restore(Game g,string home,bool fallback){
         g.Guard(true);
         bool updated=RuntimeSet.Active(g);
         if(updated)RuntimeSet.CheckRestore(g);
         if(g.HasEncore)Encore.Verify(g);
         using(var session=new Session()){
+            string exe=g.Exe;
+            int rate=0;
+            Lossless settings=null;
             if(fallback){
-                var settings=Read();
-                if(settings==null||settings.SharedBlocked||!g.Info.Eligible)throw new IOException("Review Lossless Scaling settings and offline eligibility.");
+                if(!g.HasEncore)throw new IOException("Rescan the installed Encore setup before switching generators.");
+                rate=Lossless.Nominal(Benchmark.Rate());
+                settings=Read();
+                CheckFallback(g,exe,settings,rate);
+                settings.RequireUnchanged();
                 session.Pause();
+                // The helper can rewrite filters on exit. Recheck the install
+                // and keep this exact snapshot for Save's concurrency check.
+                g.Install.RequireCurrent(g);
+                g.Inspect(true);
+                settings=Read();
+                CheckFallback(g,exe,settings,rate);
+                if(!g.HasEncore||!g.OnlyEncoreConfig||RuntimeSet.Active(g)!=updated)
+                    throw new IOException("The installed generator changed. Rescan before switching.");
+                string leaving=Encore.VerifiedLoader(g);
+                bool helper;
+                if(g.LoaderName(g.Dir,g.Launcher==null,out helper,leaving)!=null)
+                    throw new IOException("Another loader will remain. Review it before switching generators.");
+                if(updated)RuntimeSet.CheckRestore(g);
+                settings.RequireUnchanged();
+                if(ScalingApp.Pending||Lossless.Running("LosslessScaling"))
+                    throw new IOException("Exit Lossless Scaling from the tray before switching generators.");
             }
             AutoInstall.Hold(home,g,true);
-            if(g.HasEncore)Encore.Remove(g,false);
-            if(updated)RuntimeSet.Restore(g);
-            g.Inspect();
-            if(fallback)SaveExternal(g,g.Exe,Lossless.Nominal(Benchmark.Rate()));
+            string backup=g.HasEncore?Encore.Remove(g,false):null;
+            try{
+                if(updated)RuntimeSet.Restore(g);
+                g.Inspect(true);
+                if(fallback){
+                    if(!String.Equals(exe,g.Exe,StringComparison.OrdinalIgnoreCase)||Lossless.NewConflict(g,exe))
+                        throw new IOException("The game changed. Review the installation before using LSFG.");
+                    SaveExternal(g,exe,rate,settings);
+                }
+            }catch(Exception ex){
+                if(!fallback||backup==null)throw;
+                // If external settings or the game changed, redeploying a DLL
+                // could stack generators. Keep it off and identify the backup.
+                throw new IOException("Encore was removed. The switch to LSFG could not be confirmed. Auto setup is paused.\n"+
+                    ex.Message+"\n\nEncore backup\n"+backup,ex);
+            }
             g.Decision="Manual choice preserved.";
         }
     }

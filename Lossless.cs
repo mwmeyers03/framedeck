@@ -63,13 +63,17 @@ partial class Lossless {
         if(before!=File.GetLastWriteTimeUtc(path))throw new IOException("Lossless Scaling settings changed during the read.");
         return bytes;
     }
-    public Lossless(string file){
-        path=file;
+    public Lossless(string file):this(file,ReadSettings(file)){}
+    static byte[] ReadSettings(string path){
         if(!File.Exists(path))throw new IOException("Open Lossless Scaling once and save settings before using this feature.");
         Game.CheckPath(Path.GetDirectoryName(path));
         var info=new FileInfo(path);
         if(info.Length>4194304||(info.Attributes&FileAttributes.ReparsePoint)!=0)throw new IOException("Unexpected Lossless Scaling settings file.");
-        initial=Snapshot(path);
+        return Snapshot(path);
+    }
+    Lossless(string file,byte[] bytes){
+        if(bytes.Length>4194304)throw new IOException("Lossless Scaling settings would be too large.");
+        path=file;initial=bytes;
         using(var data=new MemoryStream(initial))
         using(var reader=XmlReader.Create(data,new XmlReaderSettings{DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null,IgnoreWhitespace=true,MaxCharactersInDocument=4194304}))
             doc=XDocument.Load(reader);
@@ -222,6 +226,29 @@ partial class Lossless {
         CheckExe(g,exe);
         if(Encore.Managed(g))throw new IOException("Remove Encore before using LSFG.");
         if(Package.Managed(g)&&Package.Verify(g)!=1)throw new IOException("Apply Off to the mod before enabling LSFG.");
+        SetRule(g,exe,target,old);
+    }
+    // Try the exact edit on an isolated copy. A failed switch must not turn
+    // off Encore just to discover a disabled profile or an incompatible XML schema.
+    internal void RequireUnchanged(){
+        if((File.GetAttributes(path)&FileAttributes.ReadOnly)!=0||!initial.SequenceEqual(ReadSettings(path)))
+            throw new IOException("Lossless Scaling settings changed or are read-only. Review the file before switching generators.");
+    }
+    internal int PreferredTarget(Game g,int display){return OwnedTarget(g)??SharedTarget(display);}
+    internal void PreviewFallback(Game g,string exe,int target){
+        string owned=OwnedPath(g);
+        if(SharedBlocked||Custom(g)||StaleShared(g)||owned!=null&&
+            (!Equal(owned,exe)||!OwnedTarget(g).HasValue))
+            throw new IOException("Review existing filters in Lossless Scaling before switching generators.");
+        int rate=PreferredTarget(g,target);
+        if(rate<30||rate>600||String.IsNullOrEmpty(exe)||!ExactFile(exe))throw new IOException("Check the selected game and target refresh rate.");
+        var preview=new Lossless(path,initial);
+        preview.SetRule(g,exe,rate,preview.Own(g));
+        var check=new Lossless(path,preview.SerializeSettings());
+        if(check.SharedBlocked||!preview.MatchesRules(check)||!Equal(check.OwnedPath(g),exe)||check.OwnedTarget(g)!=rate)
+            throw new IOException("The proposed profile could not be verified. Review Lossless Scaling settings.");
+    }
+    void SetRule(Game g,string exe,int target,XElement old){
         if(Overlaps(g,exe))
             throw new IOException("Existing Lossless Scaling filter or global Auto Scale detected. Manage it in Lossless Scaling.");
         foreach(string key in new[]{"Title","FrameGeneration","LSFG3Mode1","LSFG3Target","AutoScale","ScalingType"})

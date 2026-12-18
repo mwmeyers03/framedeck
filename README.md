@@ -19,6 +19,7 @@ Press **Ctrl+K** and search for **Shared games**, or open **Settings → Librari
 - FrameDeck compares filters with the current library scan. It leaves paths outside the scan intact, including excluded drives. Use **Open Lossless Scaling** to review those paths.
 - To undo a per-game target override, choose **Shared** with the group's FPS target and save. Settings such as the FPS counter and scaling type are preserved. The game rejoins automatically when all options match.
 - Custom wildcard filters and disabled rules stay under your control. FrameDeck defers restarting Lossless Scaling if a filter could match a running program or a window title it cannot verify. Exit the helper from its tray when finished to allow edits.
+- **Use LSFG** previews the new rule before removing Encore and repeats the check after Lossless Scaling exits. Conflicting or read-only settings stop the switch. If a later change prevents confirmation, FrameDeck shows the backup location and leaves Encore off.
 - A saved rule can still work while automatic setup is paused. Open Lossless Scaling directly to keep that choice. **Resume auto** allows FrameDeck to select a generator again.
 
 ## Version 36 · One shared games profile
