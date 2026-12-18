@@ -49,10 +49,20 @@ using System.Windows.Forms;
             return session;
         }
     }
+    // Encore updates status on state changes. Stable gameplay can leave the snapshot unchanged.
+    internal static bool Fresh(DateTime now,DateTime start,DateTime status,DateTime timing){
+        return status>=start.AddSeconds(-1)&&status<=now.AddSeconds(2)&&
+            ((now-status).TotalSeconds<=9||timing>=start&&Math.Abs((now-timing).TotalSeconds)<=6);
+    }
     public bool Running(Game g){
-        if(process==null||state!="running"||Math.Abs((DateTime.UtcNow-stamp).TotalSeconds)>9)return false;
-        try{using(var p=Process.GetProcessById(process.id))return string.Equals(p.MainModule.FileName,g.Exe,StringComparison.OrdinalIgnoreCase);}
-        catch{return false;}
+        if(process==null||state!="running")return false;
+        try{
+            using(var p=Process.GetProcessById(process.id)){
+                if(!string.Equals(p.MainModule.FileName,g.Exe,StringComparison.OrdinalIgnoreCase))return false;
+                return Fresh(DateTime.UtcNow,p.StartTime.ToUniversalTime(),stamp,
+                    File.GetLastWriteTimeUtc(g.At(@"rtx-encore-logs\rtx-encore_perf.csv")));
+            }
+        }catch{return false;}
     }
     static string SizeText(int[] dims){return dims==null||dims.Length!=2?"—":dims[0]+" × "+dims[1];}
     public string Resolution(){

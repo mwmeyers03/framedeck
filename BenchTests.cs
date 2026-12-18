@@ -20,6 +20,10 @@ class BenchTests {
         Check(reader.Result!=null&&reader.Result.Size=="2560x1440"&&reader.Result.Util==95,"log parsing");
     }
     static void AutoTests(){
+        var utc=DateTime.UtcNow;
+        Check(Live.Fresh(utc,utc.AddMinutes(-2),utc.AddMinutes(-1),utc.AddSeconds(-1)),"stable status with fresh performance data");
+        Check(!Live.Fresh(utc,utc.AddMinutes(-2),utc.AddMinutes(-1),utc.AddSeconds(-30)),"stale status and log");
+        Check(!Live.Fresh(utc,utc.AddSeconds(-10),utc.AddMinutes(-1),utc),"previous session");
         string config="{\n  \"nrEnabled\": false, // note\n  \"frameGeneration\": {}\n}";
         string keys=AutoNR.Bind(config);
         Check(AutoNR.Bound(keys)&&AutoNR.Bind(keys)==keys&&keys.Contains("F7, Ctrl+Alt+O"),"two shortcuts");
