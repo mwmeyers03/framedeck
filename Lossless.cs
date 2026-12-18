@@ -186,6 +186,7 @@ partial class Lossless {
         if(old==null)profiles.Add(profile);else old.ReplaceWith(profile);
     }
     public void Save(){
+        if(ScalingApp.Pending)throw new IOException("Lossless Scaling is starting. Wait before saving a profile.");
         if(Running("LosslessScaling"))throw new IOException("Exit Lossless Scaling from its tray icon first, then try again.");
         string temp=path+"."+Guid.NewGuid().ToString("N");
         try{
@@ -258,8 +259,7 @@ class Fallback:FlowDialog {
         action=Add(Body,TextLine("",14,Gold,true));Space(Body);
         remove=ActionButton(Secondary,"Remove profile",()=>Change(true));remove.Foreground=Rose;
         ActionButton(Secondary,"Open Lossless Scaling",delegate{
-            if(Lossless.Running("LosslessScaling"))Feedback("Already running. Use the Lossless Scaling tray icon.",Muted);
-            else Process.Start("steam://rungameid/993090");
+            Feedback(ScalingApp.Open(),Muted);
         });
         ActionButton(Footer,"Done",Close);
         save=ActionButton(Footer,"Save profile",()=>Change(false),true);

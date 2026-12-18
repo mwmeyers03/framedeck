@@ -37,9 +37,33 @@ static class GamePlayTests {
         Check(Deck.MenuIndex(1,17,Key.End)==16&&Deck.MenuIndex(12,17,Key.Home)==0&&
             Deck.MenuIndex(-1,0,Key.Up)==-1&&Deck.MenuIndex(0,4,Key.Enter)==-1,"menu boundaries");
         Check(Deck.FinderHeight(340)<=120&&Deck.FinderHeight(570)==267,"compact search");
+        var plot=new Grid();
+        var retained=new Deck.TimingPlot(plot,false);
+        var original=plot.Children.Cast<System.Windows.UIElement>().ToArray();
+        var chart=new SessionChart{Max=4,Values={210,240,220}};
+        retained.Update(chart,240,true);
+        var layer=(Canvas)plot.Children.OfType<Viewbox>().Single().Child;
+        var line=layer.Children.OfType<System.Windows.Shapes.Polyline>().Single();
+        var first=line.Points;
+        for(int i=0;i<16;i++)retained.Update(new SessionChart{Max=4,Values={210,240,220}},240,true);
+        Check(first==line.Points&&first.IsFrozen,"steady sample reused");
+        retained.Update(chart,360,true);
+        Check(first!=line.Points,"changed target recomputed");first=line.Points;
+        chart.Values[2]=235;retained.Update(chart,360,true);
+        Check(first!=line.Points&&line.Points.Count==3,"data refreshed");
+        retained.Update(null,240,false);
+        retained.Update(null,240,false);
+        Check(plot.Height==143&&plot.Children.OfType<Viewbox>().Single().Visibility==System.Windows.Visibility.Collapsed,"idle chart");
+        retained.Update(chart,240,true);
+        Check(plot.Height==83&&original.SequenceEqual(plot.Children.Cast<System.Windows.UIElement>())&&
+            line==layer.Children.OfType<System.Windows.Shapes.Polyline>().Single(),"no chart teardown between samples");
+        Check(Deck.SearchMatches("Open Lossless Scaling","lsfg")&&Deck.SearchMatches("Compare CSV   ·   Frame pacing","stutter"),"global actions");
+        Console.WriteLine("PASS stable chart layers, no-op repeats, idle and live transitions and standalone search");
         // Parse and lay out only the embedded grid. No Deck, window, input or shell.
         using(var stream=typeof(Deck).Assembly.GetManifestResourceStream("Studio.xaml")){
             var root=(Grid)System.Windows.Markup.XamlReader.Load(stream);
+            var bg=((System.Windows.Media.SolidColorBrush)root.Background).Color;
+            Check(bg==StudioSurface.Clear&&bg.A==255&&bg.R==StudioSurface.Back.R&&bg.G==StudioSurface.Back.G&&bg.B==StudioSurface.Back.B,"opaque host palette");
             var list=(ListBox)root.FindName("gamesList");
             Check(list.ItemContainerStyle!=null&&System.Windows.Automation.AutomationProperties.GetName(list)=="Games","accessible library");
             var clear=(Button)root.FindName("clearFilter");

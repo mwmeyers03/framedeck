@@ -235,7 +235,7 @@ partial class Deck {
     [DllImport("dwmapi.dll")]static extern int DwmSetWindowAttribute(IntPtr hwnd,int flag,ref int value,int len);
     static void EnableDpi(){try{SetProcessDPIAware();}catch{}}
     void InitializeStudio(){
-        Text="FrameDeck";BackColor=System.Drawing.Color.FromArgb(15,17,23);ForeColor=System.Drawing.Color.White;
+        Text="FrameDeck";BackColor=StudioSurface.Back;ForeColor=System.Drawing.Color.White;
         Font=new System.Drawing.Font("Segoe UI",10);AutoScaleMode=Forms.AutoScaleMode.None;
         StartPosition=Forms.FormStartPosition.CenterScreen;
         var area=Forms.Screen.FromPoint(Forms.Cursor.Position).WorkingArea;
@@ -249,7 +249,7 @@ partial class Deck {
         using(var stream=typeof(Deck).Assembly.GetManifestResourceStream("Studio.xaml"))
             view=(Grid)System.Windows.Markup.XamlReader.Load(stream);
         if(scale<1)view.LayoutTransform=new ScaleTransform(scale,scale);
-        var host=new System.Windows.Forms.Integration.ElementHost{Dock=Forms.DockStyle.Fill,Child=view};
+        var host=StudioSurface.Create(view);
         Controls.Add(host);
         list=Get<Ui.ListBox>("gamesList");search=Get<TextBox>("search");count=Get<TextBlock>("count");
         body=Get<StackPanel>("body");globalBody=Get<StackPanel>("globalBody");
@@ -259,6 +259,9 @@ partial class Deck {
         navigation.Add(Put(tabs,Btn("Settings","\uE713",()=>Navigate(2))));
         foreach(var b in navigation)PageLink(b,false,true);
         var tools=Get<StackPanel>("utilities");
+        var scaling=Put(tools,Btn("LSFG","\uE8A7",OpenScalingApp,false,false,"Open Lossless Scaling via Steam. Existing Auto Scale rules can activate."));
+        scaling.Padding=new Thickness(9,5,9,5);scaling.Margin=new Thickness(0,0,8,0);
+        AutomationProperties.SetName(scaling,"Open Lossless Scaling");
         var find=Put(tools,Btn("Quick find","\uE721",QuickFind,false,false,"Search games and pages (Ctrl+K)"));
         find.Background=Dark;find.BorderBrush=LineColor;find.Foreground=Muted;find.Padding=new Thickness(11,5,7,5);
         var key=Put((StackPanel)find.Content,Chip("Ctrl K",Muted,InkBrush("#252937")));
@@ -333,6 +336,8 @@ partial class Deck {
         public SearchKey(string text){
             Text=text??"";
             aliases=Text.StartsWith("Open ")&&Text.Contains("   ·   Choose ")?"play":
+                Text=="Open Lossless Scaling"?"lsfg launch start":
+                Text.StartsWith("Compare CSV")?"analyze report timing frametime frametimes benchmark stutter spikes presentmon capframex":
                 Text.StartsWith("Session report   ·")?"spike spikes stutter hitches hitch freezes drops history session timeline slowest worst":
                 Text.StartsWith("Performance   ·")?"fps frame time gpu cpu latency pacing timing monitor graph live":
                 Text.StartsWith("Auto tune   ·")?"dlss tune tests trials benchmark quality model settings optimization":"";
@@ -432,6 +437,8 @@ partial class Deck {
             items.Add(Tuple.Create(new SearchKey("Session report   ·   "+current.Name),(Action)(()=>ShowGame(current,3))));
             if(current.Info.Eligible)items.Add(Tuple.Create(new SearchKey("Auto tune   ·   "+current.Name),(Action)(()=>ShowGame(current,2))));
         }
+        items.Add(Tuple.Create(new SearchKey("Open Lossless Scaling"),(Action)OpenScalingApp));
+        if(!diskStopped)items.Add(Tuple.Create(new SearchKey("Compare CSV   ·   Frame pacing"),(Action)(()=>AnalyzeFrames(null))));
         items.Add(Tuple.Create(new SearchKey("Launchers   ·   Longshot, Steam, Epic, Recomp, GTA, Lichii & Eden"),(Action)(()=>Navigate(1))));
         if(!diskStopped&&File.Exists(Longshot.LauncherPath)){
             if(Longshot.CanOfferPlay())items.Add(Tuple.Create(new SearchKey("Play Longshot"),(Action)(()=>RunLongshot(false))));
@@ -652,7 +659,7 @@ partial class Deck {
             String.Equals(candidate.Root,previous.Root,StringComparison.OrdinalIgnoreCase);
     }
     Game preferred;
-    void Filter(){
+    void Filter(bool preserveProfile=false){
         if(filling||busy||list==null)return;
         typing.Stop();filling=true;
         Game prev=Selected;
@@ -686,7 +693,7 @@ partial class Deck {
             count.ToolTip=FilterLabel()+" · "+String.Join("  ",drives);
         }finally{filling=false;}
         if(changeFilter)FilterBar();
-        if(rebuilt||prev!=Selected||Selected==null)RefreshDetails();
+        if(rebuilt&&!preserveProfile||prev!=Selected||Selected==null||profile!=Selected)RefreshDetails();
     }
     void RetireLibrary(){
         appGeneration++;appsLoaded=false;updatePicker=null;launcherApps.Clear();

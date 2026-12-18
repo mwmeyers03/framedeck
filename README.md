@@ -12,11 +12,19 @@ Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
 
-## Version 31 · Game setup
+## Version 32 · Open Lossless Scaling and compare captures
+
+- Click **LSFG** in the top bar, choose **Open Lossless Scaling** from the tray or search with **Ctrl+K**. This asks Steam to open the standalone app, even with an empty library or a game that needs review. A request during a library operation waits for it to finish. If the app is already running, use its tray icon.
+- **Settings → General → Open Lossless Scaling with FrameDeck** asks Steam once on startup, including at sign-in. It defaults to off. This works independently of the per-game **Start Lossless Scaling with games** setting. Opening the app does not change game files or grant permission to install a loader. Existing Auto Scale rules can still activate. Check game rules and keep other frame generators off.
+- **Ctrl+K → Compare CSV** or **Settings → Libraries & tools → Compare CSV** works without choosing a library game. Load A to inspect a local capture. Choose **Compare CSV** again to add B. Match the executable and timing metric and include one process ID and swap chain in each file. IDs may change between runs. Use the same route, game version and settings except for the setting under test.
+- Both captures use A’s hitch threshold and the same frame budget. **240 Hz** and **Apply Hz** change only the report. Percentages describe the share of intervals. A negative difference means B had a lower value for that measure. Check the 99th percentile and hitch share even if the median improves. The report cannot verify hardware, displayed FPS, frame generation or input delay. Closing it discards the comparison.
+- The dashboard keeps its chart controls across samples and uses the same dark background throughout the window. Temporary timing read errors mark previous results as stale. RecompLauncher log changes refresh the log card separately.
+
+## Game setup
 
 Choose a game and open **Game setup** for graphics options, frame pacing, external profiles and recovery. Press **Ctrl+K** and type **Benchmark**, **Analyze CSV** or **LSFG** followed by the game name to go straight to the tool.
 
-- **Benchmark** opens Performance on a verified Encore installation, the guided multiplier comparison on an editable SM86 installation, or a local timing report for other installed games. **Analyze CSV** reads a saved PresentMon or compatible CapFrameX export from a single process and swap chain. It summarizes long frames, percentiles and time above the primary display's frame budget. This cannot prove displayed FPS, generated frames, latency or the cause of a hitch.
+- **Benchmark** opens Performance on a verified Encore installation, the guided multiplier comparison on an editable SM86 installation, or a local timing report for other installed games. **Analyze CSV** reads a saved PresentMon or compatible CapFrameX export from a single process and swap chain. It summarizes long frames, percentiles and the share of intervals above the reference frame budget. This cannot prove displayed FPS, generated frames, latency or the cause of a hitch.
 - **Game art** loads local Steam, Epic and RecompLauncher cache entries, supported Xbox and GOG images, nearby artwork or verified executable icons in the background. FrameDeck draws a matching cover and banner while loading or when art is unavailable. No online artwork lookup is required.
 - **Play** now recognizes the Epic v2 installation log, including updates and separate add-ons. Verified RecompLauncher and GOG Galaxy titles use their own clients. Incomplete setup or an unverified location may offer **Open** instead. FrameDeck never runs a setup script or game command from the artwork cache.
 - **Lossless Scaling** can store separate 240 FPS Adaptive targets for multiple games, even when the executable filenames match. Select the actual rendering EXE. The target is a request to Lossless Scaling and does not guarantee output or game compatibility.
@@ -295,7 +303,7 @@ Use **Game setup → Set up LSFG** with the game and Lossless Scaling closed. Pi
 
 A local `dinput8.dll` may handle controller input or load another mod. Its name cannot tell FrameDeck what else it loads. FrameDeck preserves the file and flags possible conflicts. Check other mods before setting up external scaling. A detected second generator or an unresolved installation still needs attention.
 
-**Protected and online games** can offer an explicit external profile, including Fortnite when the rendering EXE is verified. Use it only if permitted, with other frame generation turned off. FrameDeck does not install a mod in a protected game or automatically start the helper for it. A saved Auto Scale rule can still activate whenever Lossless Scaling is already running. Open the helper separately and check its overlay. If a game blocks it, stop. [Epic does not certify third-party tools](https://www.epicgames.com/help/c-34254770/c-40491939/a15028164).
+**Protected and online games** can offer an explicit external profile, including Fortnite when the rendering EXE is verified. Use it only if permitted, with other frame generation turned off. FrameDeck skips in-game mods and game-triggered helper startup for protected titles. The standalone LSFG button and startup preference remain available. A saved Auto Scale rule can still activate whenever Lossless Scaling is already running. Open the helper separately and check its overlay. If a game blocks it, stop. [Epic does not certify third-party tools](https://www.epicgames.com/help/c-34254770/c-40491939/a15028164).
 
 This feature requires a separately installed copy of [Lossless Scaling](https://store.steampowered.com/app/993090/Lossless_Scaling/) with the 3.2.2-style profile schema. Check the mode and shortcut shown. Use a windowed or borderless game and turn off any other frame generation first.
 

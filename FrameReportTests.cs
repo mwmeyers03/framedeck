@@ -12,7 +12,52 @@ static class FrameReportTests {
         try{Parse(text);}catch(InvalidDataException){return;}
         throw new Exception("Frame report accepted "+why);
     }
+    static void Comparisons(){
+        string head="Application,ProcessID,SwapChainAddress,FrameTime [ms]\n";
+        string a=head+String.Concat(Enumerable.Repeat("game.exe,12,A,10\n",200));
+        string b=head.Replace("[ms]","(ms)")+String.Concat(Enumerable.Repeat("GAME.exe,22,B,20\n",99))+"GAME.exe,22,B,36\n";
+        var pair=new FramePair(@"C:\Games\game.exe");
+        var first=Parse(a,120);var second=Parse(b,60);
+        pair.Accept(first,"one.csv",false);
+        pair.Accept(second,"two.csv",true);
+        Check(pair.Reference==120&&pair.BudgetRate(second)==100&&pair.HitchRate(second)==1&&second.Hitches==0,"baseline threshold shared across runs");
+        pair.SetReference(60);
+        Check(pair.BudgetRate(first)==0&&pair.BudgetRate(second)==100&&first.OverBudget==200,"local budget does not retag imported samples");
+        pair.SetReference(100);
+        Check(pair.BudgetRate(first)==0&&first.Above(9.999)==200,"strict boundary");
+        pair.ResetReference();Check(pair.Reference==120&&!pair.Custom,"reset reference");
+        Action<FrameCsv,string> reject=delegate(FrameCsv invalid,string path){
+            try{pair.Accept(invalid,path,true);throw new Exception("Incompatible CSV accepted");}
+            catch(InvalidDataException){}
+            Check(pair.First==first&&pair.Second==second,"keep A and B after failed retry");
+        };
+        reject(second,"ONE.csv");
+        reject(Parse(b.Replace("GAME.exe","different.exe")),"three.csv");
+        reject(Parse(b.Replace("GAME.exe",@"D:\Other\game.exe")),"three.csv");
+        reject(Parse(b.Replace("FrameTime (ms)","MsBetweenPresents")),"three.csv");
+        reject(Parse(b.Replace(",B,",",N/A,")),"three.csv");
+        reject(Parse("FrameTimeMs\n"+String.Concat(Enumerable.Repeat("10\n",100))),"three.csv");
+        var independent=new FramePair(null);
+        independent.Accept(Parse(a.Replace("game.exe",@"C:\Library\game.exe"),0),"a.csv",false);
+        Check(independent.Reference==0&&independent.Second==null,"unknown monitor has no implicit comparison");
+        try{independent.Accept(Parse(b.Replace("GAME.exe",@"D:\Library\game.exe")),"b.csv",true);throw new Exception("Conflicting paths accepted");}
+        catch(InvalidDataException){}
+        pair.ClearSecond();Check(pair.First==first&&pair.Second==null,"back to A");
+        var home=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"frame-pair-"+Guid.NewGuid().ToString("N"))).FullName;
+        string file=Path.Combine(home,"sample.csv");
+        try{
+            File.WriteAllText(file,a);
+            var read=FrameCsv.Read(file,240,CancellationToken.None);
+            Check(read.FileLabel=="sample.csv"&&read.Count==200,"local read");
+            foreach(var invalid in new[]{file+":capture.csv",Path.Combine(home,"..","sample.csv"),@"\\server\folder\capture.csv"}){
+                try{FrameCsv.Read(invalid,240,CancellationToken.None);throw new Exception("Unsafe path accepted");}
+                catch(IOException){}
+            }
+        }finally{File.Delete(file);Directory.Delete(home);}
+        Console.WriteLine("PASS paired CSV identity, normalized rates, refresh reference, retry preservation and local file checks");
+    }
     internal static void Run(){
+        Comparisons();
         const string head="Application,ProcessID,SwapChainAddress,MsBetweenPresents\n";
         const string prefix="\"Example, \"\"demo\"\".exe\",42,0xABC,";
         string first=head+String.Concat(Enumerable.Repeat(prefix+"10\n",99));

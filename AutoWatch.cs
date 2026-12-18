@@ -138,7 +138,7 @@ partial class Deck {
                 if(result.Error==null&&changed!=null){
                     games=inventory.Where(x=>x.AppId!=changed.AppId&&!(changed.Launcher!=null&&x.AppId==null&&x.Root!=null&&(String.Equals(x.Root,changed.Root,StringComparison.OrdinalIgnoreCase)||x.Deferred&&Catalog.Under(x.Root,changed.Root)))).Concat(new[]{changed}).ToList();
                     indexed=null;
-                    if(view!=null&&Visible)Filter();
+                    if(view!=null&&Visible)Filter(true);
                 }
                 BusyState();
                 if(result.Error!=null){WatchError(result.Error);return;}

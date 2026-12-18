@@ -64,6 +64,20 @@ static class ScalingTests {
         string previous=RuntimeSet.Home,home=Path.Combine(Path.GetTempPath(),"fds-"+Guid.NewGuid().ToString("N").Substring(0,14));
         try{
             RuntimeSet.Home=home;
+            Check(!ScalingApp.Enabled(home)&&ScalingApp.Uri=="steam://rungameid/993090","independent startup defaults off");
+            ScalingApp.Set(home,true);
+            Check(ScalingApp.Enabled(home),"standalone startup with no watch or game");
+            ScalingApp.Set(home,false);
+            Check(!ScalingApp.Enabled(home),"startup disabled");
+            var invalid=Path.Combine(home,"open-lossless-at-start-v1.txt");
+            File.WriteAllText(invalid,"true");
+            Check(!ScalingApp.Enabled(home),"unknown format");
+            ScalingApp.Set(home,false);
+            Check(File.ReadAllText(invalid)=="true","unrecognized setting preserved");
+            ScalingApp.Set(home,true);
+            Check(ScalingApp.Enabled(home)&&File.ReadAllText(Directory.GetFiles(home,"*.bak").Single())=="true","recover interrupted startup setting with backup");
+            ScalingApp.Set(home,false);
+            Console.WriteLine("PASS standalone Lossless Scaling preference independent of GPU, library and game watch");
             string apps=Path.Combine(home,"steamapps"),root=Path.Combine(apps,@"common\Future"),exe=Path.Combine(root,"Future.exe");
             Directory.CreateDirectory(root);
             File.Copy(Assembly.GetExecutingAssembly().Location,exe);

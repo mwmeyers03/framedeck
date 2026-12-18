@@ -10,6 +10,20 @@ using Forms=System.Windows.Forms;
 using W=System.Windows;
 using Ui=System.Windows.Controls;
 
+// Keep every layer opaque and dark when WinForms or WPF recreates a surface.
+// The outer form alone does not control the background of the child HWND.
+static class StudioSurface {
+    internal static readonly System.Drawing.Color Back=System.Drawing.Color.FromArgb(12,14,20);
+    internal static readonly Color Clear=Color.FromRgb(12,14,20);
+    internal static Forms.Integration.ElementHost Create(Grid content){
+        PresentationSource.AddSourceChangedHandler(content,delegate(object sender,SourceChangedEventArgs e){
+            var source=e.NewSource as System.Windows.Interop.HwndSource;
+            if(source!=null&&source.CompositionTarget!=null)source.CompositionTarget.BackgroundColor=Clear;
+        });
+        return new Forms.Integration.ElementHost{Dock=Forms.DockStyle.Fill,BackColor=Back,BackColorTransparent=false,Child=content};
+    }
+}
+
 // Keep Form ownership (modal lifetime, taskbar, hotkey routing) and use the
 // same embedded WPF theme for every step, even on a tray-only launch.
 class FlowDialog : Forms.Form {
@@ -28,7 +42,7 @@ class FlowDialog : Forms.Form {
     protected virtual bool CanDismiss {get{return true;}}
     protected FlowDialog(string title,string subtitle,int width=780,int height=650){
         Text=title+"  ·  FrameDeck";ShowInTaskbar=false;StartPosition=Forms.FormStartPosition.CenterParent;
-        AutoScaleMode=Forms.AutoScaleMode.None;BackColor=System.Drawing.Color.FromArgb(12,14,20);
+        AutoScaleMode=Forms.AutoScaleMode.None;BackColor=StudioSurface.Back;
         var area=Forms.Screen.FromPoint(Forms.Cursor.Position).WorkingArea;
         double dpi;
         using(var dc=System.Drawing.Graphics.FromHwnd(IntPtr.Zero))dpi=dc.DpiX/96.0;
@@ -64,7 +78,7 @@ class FlowDialog : Forms.Form {
         Root.PreviewKeyDown+=delegate(object sender,KeyEventArgs e){
             if(e.Key==Key.Escape){e.Handled=true;if(CanDismiss)Close();}
         };
-        var host=new System.Windows.Forms.Integration.ElementHost{Dock=Forms.DockStyle.Fill,Child=Root};
+        var host=StudioSurface.Create(Root);
         Controls.Add(host);
         HandleCreated+=delegate{try{int flag=1;DarkWindow(Handle,20,ref flag,4);}catch{}};
     }

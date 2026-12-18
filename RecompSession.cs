@@ -53,6 +53,16 @@ sealed class RecompSession {
         }
         return s;
     }
+    internal bool SamePanel(RecompSession other){
+        if(other==null||Fatal!=other.Fatal||WriteTime.Ticks/TimeSpan.TicksPerMinute!=other.WriteTime.Ticks/TimeSpan.TicksPerMinute)return false;
+        if(Fatal)return true;
+        return Scale==other.Scale&&Generator==other.Generator&&Cost==other.Cost&&Saved==other.Saved&&Frames==other.Frames&&
+            Preset==other.Preset&&Paused==other.Paused&&Partial==other.Partial&&(First==Last)==(other.First==other.Last)&&
+            SameWindow(First,other.First)&&SameWindow(Last,other.Last);
+    }
+    static bool SameWindow(Window a,Window b){
+        return a==b||a!=null&&b!=null&&a.Mean==b.Mean&&a.Low==b.Low&&a.Slow==b.Slow&&a.Seconds==b.Seconds&&a.Final==b.Final;
+    }
     internal static string Preference(string input){
         var m=Regex.Matches(input,@"(?im)^\s*upscaling_quality\s*=\s*(native|quality|balanced|performance|ultra_performance)\s*$");
         return m.Count==1?m[0].Groups[1].Value.Replace('_',' '):null;
@@ -115,21 +125,36 @@ partial class Deck {
             if(IsDisposed||diskStopped)return;
             if(e.Error!=null){if(Game.DiskFault(e.Error))HaltMonitoring();return;}
             if(inventory!=games||busy)return;
-            bool repaint=false,reindex=false;
+            bool reindex=false;
             for(int i=0;i<all.Length;i++)if(reports[i]!=all[i].LastRun){
                 var g=all[i];bool failed=g.RecompCrash;g.LastRun=reports[i];
                 if(failed!=g.RecompCrash)reindex=true;
-                if(g==Selected)repaint=true;
+
             }
             if(reindex){indexed=null;if(Visible&&view!=null&&finder==null&&Enabled)Filter();}
-            else if(repaint&&Visible&&view!=null&&page==0&&finder==null&&Enabled)RefreshDetails(false);
+            else if(Visible&&view!=null&&page==0&&finder==null&&Enabled&&refreshLog!=null)refreshLog();
         };
         work.RunWorkerAsync();
     }
+    Action refreshLog;
     void RecompPanel(Game g){
-        var s=g.LastRun;
+        var slot=Put(below,new Decorator());
+        RecompSession painted=null;
+        refreshLog=delegate{
+            if(Selected!=g||profile!=g||section!=0||g.LastRun==painted)return;
+            var next=g.LastRun;
+            if(next==null||!next.SamePanel(painted)){
+                var content=Stack();
+                RenderLog(content,next);
+                slot.Child=content;
+            }
+            painted=next;
+        };
+        refreshLog();
+    }
+    void RenderLog(StackPanel parent,RecompSession s){
         if(s==null||!s.Fatal&&s.Last==null&&s.Generator==null&&s.Scale==null)return;
-        var p=Stack();Put(below,Box(p,19));Gap(below);
+        var p=Stack();Put(parent,Box(p,19));Gap(parent);
         Put(p,Pair(Heading("Latest game log","\uE9D9"),Txt(s.WriteTime.ToLocalTime().ToString("MMM d   ·   HH:mm"),12,Muted)));
         if(s.Fatal){
             Gap(p,12);Put(p,Txt("The game reported a fatal error. This session cannot confirm a working setup.",14,Amber,true));

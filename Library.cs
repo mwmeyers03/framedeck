@@ -75,11 +75,13 @@ partial class Deck : Form {
     }
     bool diskStopped;
     void HaltMonitoring(){
+        scalingStartup=scalingQueued=false;
         GameArt.Stop();diskStopped=true;MarkWatchReady(false);CancelReads();updatePage=null;
         Notify("Disk error. Monitoring stopped. Exclude the affected drive before scanning again.");
     }
     void WatchGame(object sender,EventArgs e){
         PublishPulse();
+        if(!diskStopped&&!busy&&Enabled&&(scalingStartup||scalingQueued))OpenScalingApp();
         if((busy||diskStopped)&&view!=null&&Visible&&page==2)RefreshHealth();
         if(busy||diskStopped)return;
         PollRecomp();
@@ -209,6 +211,7 @@ partial class Deck : Form {
 
 
     public Deck(){
+        BackColor=StudioSurface.Back;
         if(playNow){
             // Keep the sign-in path free of WPF layout, decoding and chart work.
             Text="FrameDeck";announced=true;
@@ -220,6 +223,7 @@ partial class Deck : Form {
         FormClosing+=delegate(object sender,FormClosingEventArgs e){if(busy&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;Notify("Wait for the scan to finish before closing.");}};
         var menu=new ContextMenuStrip{BackColor=PanelColor,ForeColor=Color.White,ShowImageMargin=false,Font=new Font("Segoe UI",10),Renderer=new TrayTheme()};
         menu.Items.Add("Open FrameDeck",null,delegate{RestoreDeck();});
+        menu.Items.Add("Open Lossless Scaling",null,delegate{OpenScalingApp();});
         menu.Items.Add("Game watch & settings",null,delegate{RestoreDeck();OpenSettings(0);});
         menu.Items.Add("RecompLauncher sessions",null,delegate{RestoreDeck();ShowRecomp();});
         menu.Items.Add("Check LSFG",null,delegate{RestoreDeck();ShowScaling();});
@@ -245,10 +249,12 @@ partial class Deck : Form {
         Action startup=delegate{
             StartWake();
             watch.Start();
+            if(playNow)MinimizeDeck();
+            try{scalingStartup=!diskStopped&&ScalingApp.Enabled(Home);}
+            catch(Exception ex){if(Game.DiskFault(ex)){HaltMonitoring();return;}Notify("Check Lossless Scaling startup in Settings.");}
             if(!playNow)PlaceWindow(false);
             if(playNow||steamWatch!=null){
                 // A normal launch with watch enabled must never run the bulk installer.
-                if(playNow)MinimizeDeck();
                 try{
                     string steam=DefaultRoot(),drive=Path.GetPathRoot(steam);
                     if(!File.Exists(prefs)||File.ReadAllLines(prefs).Contains(drive,StringComparer.OrdinalIgnoreCase)){

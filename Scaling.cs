@@ -5,6 +5,45 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 
+// Opening the standalone Steam app is separate from choosing a game profile.
+// This path never takes a game path, changes a profile, or starts a renderer.
+static class ScalingApp {
+    internal const string Uri="steam://rungameid/993090";
+    const string Consent="open-lossless-at-start-v1.txt";
+    const string Choice="Steam 993090 on FrameDeck startup v1";
+    internal static bool Enabled(string folder){
+        string path=Path.Combine(folder,Consent);
+        return LauncherIndex.Check(path,false)&&SteamInstall.Regular(path)&&new FileInfo(path).Length<=128&&File.ReadAllText(path)==Choice;
+    }
+    internal static void Set(string folder,bool enable){
+        if(!LauncherIndex.Check(folder,true)){
+            if(!LauncherIndex.Check(Path.GetDirectoryName(folder),true))throw new IOException("Check the settings folder.");
+            Directory.CreateDirectory(folder);
+        }
+        if(!LauncherIndex.Check(folder,true))throw new IOException("Check the settings folder.");
+        string path=Path.Combine(folder,Consent);
+        if(!enable){if(Enabled(folder))File.Delete(path);return;}
+        if(Enabled(folder))return;
+        string temp=path+"."+Guid.NewGuid().ToString("N");
+        using(var file=new FileStream(temp,FileMode.CreateNew,FileAccess.Write))
+        using(var writer=new StreamWriter(file))writer.Write(Choice);
+        try{
+            if(LauncherIndex.Check(path,false)&&SteamInstall.Regular(path)&&new FileInfo(path).Length<=128)
+                File.Replace(temp,path,temp+".bak");
+            else File.Move(temp,path);
+        }finally{if(File.Exists(temp))File.Delete(temp);}
+    }
+    static volatile Stopwatch last;
+    internal static bool Pending {get{return last!=null&&last.Elapsed<TimeSpan.FromSeconds(15);}}
+    internal static string Open(){
+        if(Lossless.Running("LosslessScaling"))return "Lossless Scaling is running. Use its tray icon to open settings.";
+        if(Pending)return "Steam already received a request. Give Lossless Scaling a moment to open.";
+        using(Process.Start(new ProcessStartInfo(Uri){UseShellExecute=true})){}
+        last=Stopwatch.StartNew();
+        return "Asked Steam to open Lossless Scaling. Existing Auto Scale rules can activate when you focus a game.";
+    }
+}
+
 // A broad match is enough to warn about stacking. Only one exact managed rule
 // bound to an executable from the game scan is eligible to start the helper.
 sealed class ScalingLink {
@@ -179,6 +218,27 @@ partial class Deck {
         };
         worker.RunWorkerAsync();
     }
+    bool scalingStartup,scalingQueued;
+    void OpenScalingApp(){
+        if(busy){
+            if(diskStopped){Notify("Wait for the drive check to finish before opening Lossless Scaling.");return;}
+            scalingQueued=true;
+            Notify("Lossless Scaling will open when the current operation finishes.");
+            return;
+        }
+        scalingStartup=scalingQueued=false;
+        string message;
+        try{message=ScalingApp.Open();}
+        catch(Exception){message="Couldn’t open Lossless Scaling. Check that Steam is installed and signed in.";}
+        if(Visible&&view!=null)Notify(message);
+        else if(tray.Visible)tray.ShowBalloonTip(4000,"FrameDeck",message,System.Windows.Forms.ToolTipIcon.Info);
+    }
+    void ToggleScalingStartup(){
+        bool enable=!ScalingApp.Enabled(Home);
+        if(enable&&!Ask("Ask Steam to open Lossless Scaling once when FrameDeck starts, including at sign-in? This is independent of game detection. Existing Auto Scale rules can activate, including in online games. Check publisher rules and keep other frame generators off.","Open with FrameDeck"))return;
+        ScalingApp.Set(Home,enable);
+        if(!enable)scalingStartup=false;
+    }
     const string ScalingOff="disable-ls-start.txt";
     bool ScalingEnabled {get{return !File.Exists(Path.Combine(Home,ScalingOff));}}
     void ToggleScaling(){
@@ -275,8 +335,9 @@ partial class Deck {
                     else session.Wait(DateTime.UtcNow,"A different Lossless Scaling instance is open. Check Steam.");
                     return;
                 }
+                if(ScalingApp.Pending){session.Wait(DateTime.UtcNow,"Waiting for Lossless Scaling to open.");return;}
                 session.Sent(DateTime.UtcNow);
-                using(Process.Start("steam://rungameid/993090")){}
+                ScalingApp.Open();
                 Notify(g.Name+"   ·   "+session.Message);
             }catch(Exception ex){
                 if(Game.DiskFault(ex)){HaltMonitoring();return;}

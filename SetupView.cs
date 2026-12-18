@@ -100,7 +100,7 @@ partial class Deck {
         else AnalyzeFrames(g);
     }
     void AnalyzeFrames(Game g){
-        if(g==null||Selected!=g||busy||checkingLaunch||diskStopped)return;
-        using(var dialog=new FrameReport(g))dialog.ShowDialog(this);
+        if(g!=null&&Selected!=g||busy||checkingLaunch||diskStopped)return;
+        using(var dialog=new FrameReport(g,delegate{if(!IsDisposed&&!Disposing)HaltMonitoring();}))dialog.ShowDialog(this);
     }
 }

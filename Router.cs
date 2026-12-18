@@ -70,6 +70,7 @@ static class Router {
     sealed class Session:IDisposable {
         string restart;
         public void Pause(){
+            if(ScalingApp.Pending)throw new IOException("Lossless Scaling is starting. Wait a moment before changing profiles.");
             var apps=Process.GetProcessesByName("LosslessScaling");
             try{
                 if(apps.Length==0)return;

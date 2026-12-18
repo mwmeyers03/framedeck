@@ -62,6 +62,10 @@ static class RecompTests {
                 "[host] frametime: 60 s: 3600 frames in 60.0 s, mean 60.0 fps, 1% low 50.0 fps, over 25 ms 3, 50 ms 0, 100 ms 0\n"+
                 "[host] frametime: exit: 500 frames in 10.0 s, mean 50.0 fps, 1% low 48.0 fps, over 25 ms 1, 50 ms 0, 100 ms 0\n";
             var report=RecompSession.Parse(new StringReader(sample));
+            var noisy=RecompSession.Parse(new StringReader(sample+"unrelated\n"));noisy.Length=2345;
+            Check(report.SamePanel(noisy),"unrelated log growth does not repaint");
+            noisy.Paused=true;Check(!report.SamePanel(noisy),"pause updates panel");
+            noisy.Paused=false;noisy.Last.Low="40.0";Check(!report.SamePanel(noisy),"timing change updates panel");
             Check(report.Preset=="K"&&report.Frames=="32"&&report.Scale.Contains("1280")&&report.Generator.Contains("2×")&&report.Cost=="1.53","observed scaling");
             Check(report.Last.Final&&report.First.Slow=="3"&&report.Last.Mean=="50.0"&&report.Last.Low=="48.0","separate time windows");
             Check(RecompSession.Parse(new StringReader(sample+"[host] dlssg: frame generation paused: menu\nFATAL: test\n")).Fatal,"fatal overrides past results");

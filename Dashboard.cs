@@ -132,10 +132,9 @@ partial class Deck {
                 if(error!=null&&Game.DiskFault(error)){HaltMonitoring();return;}
                 if(!Visible||busy||page!=0||diskStopped)return;
                 if(token.IsCancellationRequested||g!=profile||g!=Selected||request!=updatePage){UpdateDashboard();return;}
-                cached=result;cachedGame=g;
+                if(error==null){cached=result;cachedGame=g;}
                 try{
-                    show(result??new Preview());
-                    if(error!=null)Notify("Timing unavailable. "+error.Message);
+                    show(error==null?result:null);
                 }catch(Exception ex){Notify(ex.Message);if(Game.DiskFault(ex))HaltMonitoring();}
             }));
         });
@@ -170,7 +169,7 @@ partial class Deck {
         var g=Selected;
         if(profile!=g||reset)Get<ScrollViewer>("sheet").ScrollToTop();
         if(profile!=g)CancelReads();
-        profile=g;body.Children.Clear();updatePage=null;
+        profile=g;body.Children.Clear();updatePage=null;refreshLog=null;
         if(g==null){
             var info=Stack();Gap(info,42);Put(info,Glyph(busy?"\uE895":"\uE721",32,Purple));Gap(info);
             bool searched=filter!=0||!String.IsNullOrWhiteSpace(search.Text);
@@ -210,7 +209,7 @@ partial class Deck {
         var g=Selected;if(g==null||g!=profile||heroSlot==null)return;
         if(diskStopped)return;
         if(tab!=0&&tab!=SetupTab&&!UsableEncore(g))return;
-        CancelHistory();activeGameLink=null;section=tab;updatePage=null;heroSlot.Children.Clear();below.Children.Clear();
+        CancelHistory();activeGameLink=null;section=tab;updatePage=null;refreshLog=null;heroSlot.Children.Clear();below.Children.Clear();
         if(scroll)Get<ScrollViewer>("sheet").ScrollToTop();
         var hero=new Grid();
         var outer=Box(hero,0,Illustrate(g.Name,false),17);
@@ -284,6 +283,7 @@ partial class Deck {
         if(Selected!=g||busy)return;
         var options=new List<Tuple<string,Action>>();
         options.Add(Entry("Game setup",()=>Section(SetupTab)));
+        options.Add(Entry("Open Lossless Scaling",OpenScalingApp));
         if(!g.Deferred)options.Add(Entry(UsableEncore(g)?"Performance":benchmark.Enabled?"Benchmark":"Analyze timing CSV",()=>MeasureGame(g)));
         if(open.Enabled)options.Add(Entry("Open game folder",()=>OpenFolder(null,null)));
         if(g.AppId!=null&&g.Launcher==null)options.Add(Entry("Copy Steam ID",()=>W.Clipboard.SetText(g.AppId)));
@@ -421,31 +421,68 @@ partial class Deck {
         }
     }
     void UpdateDashboard(){
-        try{if(page==2){RefreshHealth();return;}if(diskStopped)return;if(page==0&&updatePage!=null)updatePage();else if(page==1)UpdateLaunchers();}
+        try{if(page==2){RefreshHealth();return;}if(diskStopped)return;if(page==0){if(refreshLog!=null)refreshLog();if(updatePage!=null)updatePage();}else if(page==1)UpdateLaunchers();}
         catch(Exception ex){Notify(ex.Message);if(Game.DiskFault(ex))HaltMonitoring();}
     }
     static string SizeLabel(int[] size){return size!=null&&size.Length==2?size[0]+" × "+size[1]:"—";}
-    static void Graph(Grid plot,SessionChart chart,int target){
-        plot.Children.Clear();var values=chart.Values;
-        if(values.Count<2)return;
-        var layer=new Canvas{Width=540,Height=95};
-        double top=Math.Ceiling((values.Max()+3)/10)*10,bottom=Math.Max(0,Math.Floor((values.Min()-3)/10)*10);
-        if(target>0&&chart.Max>=2&&top>=target*.75&&bottom<target)top=Math.Max(top,target+10);
-        var points=new PointCollection();
-        for(int i=0;i<values.Count;i++)points.Add(new Point(i*540.0/(values.Count-1),(top-values[i])*93/(top-bottom)+1));
-        for(int i=1;i<4;i++)Put(layer,new Line{X1=0,X2=540,Y1=23*i,Y2=23*i,Stroke=LineColor});
-        if(target>0&&top>=target&&bottom<=target){
-            double y=(top-target)*93/(top-bottom)+1;
-            Put(layer,new Line{X1=0,X2=540,Y1=y,Y2=y,Stroke=Green,StrokeThickness=1.25,StrokeDashArray=new DoubleCollection{4,4}});
+    // Keep the same visual tree across timer ticks. Never blank the chart
+    // between two samples, even during an idle-to-live transition.
+    internal sealed class TimingPlot {
+        readonly Grid plot;
+        readonly TextBlock upper,lower,emptyLabel;
+        readonly Polygon area;
+        readonly Polyline trace;
+        readonly Line goal;
+        readonly Border empty;
+        readonly Viewbox graph;
+        readonly Grid range;
+        int priorTarget;
+        double[] prior;
+        readonly bool expanded;
+        internal TimingPlot(Grid panel,bool expanded){
+            plot=panel;this.expanded=expanded;
+            var layer=new Canvas{Width=540,Height=95};
+            for(int i=1;i<4;i++)Put(layer,new Line{X1=0,X2=540,Y1=23*i,Y2=23*i,Stroke=LineColor});
+            goal=Put(layer,new Line{X1=0,X2=540,Stroke=Green,StrokeThickness=1.25,StrokeDashArray=new DoubleCollection{4,4}});
+            area=Put(layer,new Polygon{Fill=new LinearGradientBrush(Color.FromArgb(92,174,154,255),Color.FromArgb(0,174,154,255),90)});
+            trace=Put(layer,new Polyline{Stroke=Purple,StrokeThickness=2,StrokeLineJoin=PenLineJoin.Round});
+            range=Put(plot,new Grid{Width=35,HorizontalAlignment=HorizontalAlignment.Left});
+            upper=Put(range,Txt("",11,Muted));upper.VerticalAlignment=VerticalAlignment.Top;
+            lower=Put(range,Txt("",11,Muted));lower.VerticalAlignment=VerticalAlignment.Bottom;
+            graph=Put(plot,new Viewbox{Child=layer,Stretch=Stretch.Fill,Margin=new Thickness(35,0,0,0)});
+            var message=Stack();message.VerticalAlignment=VerticalAlignment.Center;
+            Put(message,Glyph("\uE9D9",24,Purple)).HorizontalAlignment=HorizontalAlignment.Center;Gap(message,9);
+            emptyLabel=Put(message,Txt("",14,White,true));emptyLabel.TextAlignment=TextAlignment.Center;
+            empty=Put(plot,new Border{Background=Dark,CornerRadius=new CornerRadius(9),Child=message});
+            Update(null,0,false);
         }
-        var area=new PointCollection(points);area.Add(new Point(540,95));area.Add(new Point(0,95));
-        Put(layer,new Polygon{Points=area,Fill=new LinearGradientBrush(Color.FromArgb(92,174,154,255),Color.FromArgb(0,174,154,255),90)});
-        Put(layer,new Polyline{Points=points,Stroke=Purple,StrokeThickness=2,StrokeLineJoin=PenLineJoin.Round});
-        var range=Put(plot,new Grid{Width=35,HorizontalAlignment=HorizontalAlignment.Left});
-        Put(range,Txt(top.ToString("0"),11,Muted)).VerticalAlignment=VerticalAlignment.Top;
-        Put(range,Txt(bottom.ToString("0"),11,Muted)).VerticalAlignment=VerticalAlignment.Bottom;
-        Put(plot,new Viewbox{Child=layer,Stretch=Stretch.Fill,Margin=new Thickness(35,0,0,0)});
-        plot.ToolTip="Estimated FPS over 30 seconds. Range "+values.Min().ToString("F0")+"–"+values.Max().ToString("F0")+" FPS.";
+        internal void Update(SessionChart chart,int target,bool live){
+            bool ready=chart!=null&&chart.Values.Count>=2;
+            if(!ready){
+                string label=live?"Collecting 30 seconds of play…":"Play to see frame timing";
+                if(prior==null&&emptyLabel.Text==label)return;
+                emptyLabel.Text=label;prior=null;plot.ToolTip=null;
+                plot.Height=expanded?111:143;
+                ShowPart(empty,true);ShowPart(graph,false);ShowPart(range,false);return;
+            }
+            var values=chart.Values;
+            int marker=chart.Max>=2?target:0;
+            if(prior!=null&&marker==priorTarget&&prior.SequenceEqual(values))return;
+            prior=values.ToArray();priorTarget=marker;
+            double top=Math.Ceiling((values.Max()+3)/10)*10,bottom=Math.Max(0,Math.Floor((values.Min()-3)/10)*10);
+            if(marker>0&&top>=marker*.75&&bottom<marker)top=Math.Max(top,marker+10);
+            var points=new PointCollection();
+            for(int i=0;i<values.Count;i++)points.Add(new Point(i*540.0/(values.Count-1),(top-values[i])*93/(top-bottom)+1));
+            bool showGoal=marker>0&&top>=marker&&bottom<=marker;
+            if(showGoal)goal.Y1=goal.Y2=(top-marker)*93/(top-bottom)+1;
+            ShowPart(goal,showGoal);
+            var fill=new PointCollection(points);fill.Add(new Point(540,95));fill.Add(new Point(0,95));
+            points.Freeze();fill.Freeze();area.Points=fill;trace.Points=points;
+            upper.Text=top.ToString("0");lower.Text=bottom.ToString("0");
+            plot.ToolTip="Estimated FPS over 30 seconds. Range "+values.Min().ToString("F0")+"–"+values.Max().ToString("F0")+" FPS.";
+            plot.Height=expanded?111:83;
+            ShowPart(range,true);ShowPart(graph,true);ShowPart(empty,false);
+        }
     }
     void Overview(Game g,bool expanded){
         string cfg=Neural.Settings(g),mode=Clean(Encore.Mode(g));
@@ -474,6 +511,7 @@ partial class Deck {
         Gap(performance,15);
         var plot=Put(performance,new Grid{Height=expanded?111:83,ClipToBounds=true});
         Gap(performance,9);
+        var trace=new TimingPlot(plot,expanded);
         var graphNote=Put(performance,Txt("Reading local timing…",12,Muted));
         var lows=Txt("",13);var tail=Txt("",13);
         if(expanded){Divider(performance,15);Put(performance,Pair(lows,tail));Gap(performance,8);Put(performance,hitches);
@@ -513,10 +551,20 @@ partial class Deck {
             }));reset.HorizontalAlignment=HorizontalAlignment.Left;
         }
         DateTime due=DateTime.MinValue;
+        bool? paintedLive=null;
         Action<Preview> paint=delegate(Preview snapshot){
+            if(snapshot==null){
+                // Files can be midway through a write. Keep the visual and the
+                // last known Play guard until the next successful read.
+                due=DateTime.UtcNow.AddSeconds(8);
+                statusBadge.Text="Timing unavailable";statusBadge.Foreground=Amber;
+                graphNote.Text="Timing unavailable. Previous values may be stale. Retrying…";
+                return;
+            }
             var live=snapshot.State;isLive=snapshot.Running;
             var chart=snapshot.Chart;var scene=snapshot.Scene;
-            if(playButton!=null){
+            if(playButton!=null&&paintedLive!=isLive){
+                paintedLive=isLive;
                 playButton.IsEnabled=!isLive&&!busy&&!diskStopped;
                 playButton.Background=isLive?InkBrush("#173C36"):Purple;
                 playButton.Foreground=isLive?Green:Dark;
@@ -548,17 +596,12 @@ partial class Deck {
             statusBadge.Foreground=heldSample?Amber:isLive?Green:Subtle;
             estimateLabel.Text=chart!=null&&chart.Max==1?"Output FPS (est.)":"Estimated FPS";
             estimate.Text=chart==null?"—":chart.Estimated.ToString(chart.Max==1?"F1":"F0");real.Text=chart==null?"—":chart.Real.ToString("F1");
-            ShowPart(metrics,chart!=null);plot.Height=expanded?111:chart==null?143:83;
-            plot.Children.Clear();plot.ToolTip=null;
+            ShowPart(metrics,chart!=null);trace.Update(chart,snapshot.Target,isLive);
             if(chart!=null){
-                Graph(plot,chart,snapshot.Target);graphNote.Text=chart.Mode+"   ·   "+(scene!=null?"30 s ending "+at:isLive?"Latest 30 seconds":"Previous 30 s sample")+"   ·   "+goal;
+                graphNote.Text=chart.Mode+"   ·   "+(scene!=null?"30 s ending "+at:isLive?"Latest 30 seconds":"Previous 30 s sample")+"   ·   "+goal;
                 hitches.Text=chart.Hitches+" rendered intervals ≥ 50 ms   ·   Slowest "+chart.Worst.ToString("F1")+" ms";
                 lows.Text=chart.Low.ToString("F1")+" FPS   ·   1% low";tail.Text=chart.Tail.ToString("F1")+" ms   ·   P99 frame time";
             }else{
-                var empty=Stack();empty.VerticalAlignment=VerticalAlignment.Center;
-                Put(empty,Glyph("\uE9D9",24,Purple)).HorizontalAlignment=HorizontalAlignment.Center;Gap(empty,9);
-                Put(empty,Txt(isLive?"Collecting 30 seconds of play…":"Play to see frame timing",14,White,true)).TextAlignment=TextAlignment.Center;
-                Put(plot,new Border{Background=Dark,CornerRadius=new CornerRadius(9),Child=empty});
                 graphNote.Text=isLive?"Keep the game in focus.":"Monitoring can run in the tray.";hitches.Text=lows.Text=tail.Text="";
             }
             var gen=isLive?live.frameGeneration:null;
@@ -758,6 +801,12 @@ partial class Deck {
         SettingRow(controls,"Auto setup",setup.Invalid?"Saved preference unreadable or outdated. Enable Auto setup to review and replace it.":setup.Enabled&&!setup.Full?"Legacy mode is enabled. Select On to upgrade or turn it off.":gpu.Legacy&&!setup.External?"Choose a compatible frame generator automatically when scanning your libraries.":"External profiles only. Leave game files unchanged. No mod download required.",setup.Enabled,()=>ToggleAuto(null,null),true);
         SettingRow(controls,"Watch Steam installs",WatchDescription(),steamWatch!=null,ToggleWatch);
         SettingRow(controls,"Watch non-Steam games",WatchingStores?"Check RecompLauncher, GOG, Epic, Ubisoft, Xbox and supported game folders for updates.":"Requires Auto setup and Steam monitoring. You can also find games manually in Launchers.",WatchingStores,ToggleStores);
+        if(!diskStopped)try{
+            SettingRow(controls,"Open Lossless Scaling with FrameDeck","Ask Steam to open the app once on startup, even without a game profile. Existing Auto Scale rules still apply.",ScalingApp.Enabled(Home),ToggleScalingStartup);
+        }catch(Exception ex){
+            if(Game.DiskFault(ex))HaltMonitoring();
+            Put(controls,Txt("Lossless Scaling startup preference unavailable. Use the LSFG button to open the app.",13,Amber));
+        }
         SettingRow(controls,"Start Lossless Scaling with games",setup.Full&&steamWatch!=null?"Open once per game session for verified profiles.":"Waiting for Auto setup and Steam monitoring. Only verified profiles can start automatically.",ScalingEnabled,ToggleScaling);
     }
     void TuningSettings(StackPanel controls){
@@ -787,6 +836,10 @@ partial class Deck {
         Put(row,Btn("NVIDIA App","\uE8A7",()=>OpenNvidia(null,null)));
         Put(row,Btn("Encore guide","\uE8A7",()=>System.Diagnostics.Process.Start("https://github.com/SilyNoMeta/rtx-encore/blob/v2.7.0/docs/SETTINGS.md")));
         foreach(Button b in row.Children)b.Margin=new Thickness(0,0,9,4);
+        Gap(globalBody);
+        var timing=Stack();Put(globalBody,Box(timing,21));
+        Put(timing,Pair(CopyBlock("Frame pacing","Inspect a local timing capture or compare two runs from the same game. No library scan required."),
+            Btn("Compare CSV",null,()=>AnalyzeFrames(null)))).IsEnabled=!busy&&!diskStopped;
         Gap(globalBody);var keys=Stack();Put(globalBody,Box(keys,21));
         Put(keys,Heading("Keyboard shortcuts","\uE765"));Gap(keys,18);
         string[] functions={"Find games, apps and actions","Search your library","Play or open the selected game","Change game tabs","Check selected drives again","Go back or cancel a check"};
