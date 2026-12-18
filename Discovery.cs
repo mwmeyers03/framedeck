@@ -151,9 +151,10 @@ partial class Game {
     void StartProbe(){
         if(Learned){Exe=Dir=Plugin=null;RendererProof="";}
         binaries.Clear();ExternalTarget=false;fgFiles.Clear();slFiles.Clear();srFiles.Clear();markers.Clear();
-        SrFile=null;DiscoveryNote="";UnresolvedLoader=Discovered=EncoreReady=false;
+        HasInputProxy=false;SrFile=null;DiscoveryNote="";UnresolvedLoader=Discovered=EncoreReady=false;
     }
     void Collect(string name,string path){
+        if(name=="dinput8.dll")HasInputProxy=true;
         if(Install!=null&&name.EndsWith(".exe")&&SteamInstall.Regular(path))binaries.Add(path);
         if(name=="nvngx_dlssg.dll")fgFiles.Add(path);
         if(name=="sl.dlss_g.dll")slFiles.Add(path);

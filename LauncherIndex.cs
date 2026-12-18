@@ -13,7 +13,7 @@ using Microsoft.Win32;
 
 // Launcher evidence is inventory only. It confers no permission to modify a title.
 sealed class LauncherEntry {
-    internal string Store,Id,Name,Root,Exe,Build,Expected,Repo,Release;
+    internal string Store,Id,Name,Root,Exe,Build,Expected,Repo,Release,EpicInstall,EpicImage;
 }
 
 internal static partial class LauncherIndex {
@@ -153,7 +153,7 @@ internal static partial class LauncherIndex {
                 if(item==null||!Plain(item.AppName)||Plain(item.MainGameAppName)&&!Paths.Equals(item.MainGameAppName,item.AppName))return;
                 string root=Folder(item.InstallLocation);
                 if(root==null)return;
-                if(item.bIsIncompleteInstall||item.bIsApplication==false){incomplete.Add(root);return;}
+                if(incomplete.Contains(root)||item.bIsIncompleteInstall||item.bIsApplication==false){incomplete.Add(root);return;}
                 Add("Epic",item.AppName,item.DisplayName,root,Target(root,item.LaunchExecutable),item.AppVersionString);
             }
         }
@@ -233,6 +233,7 @@ internal static partial class LauncherIndex {
             Attempt(delegate{index.RegistryGames(hive,view,"GOG",@"SOFTWARE\GOG.com\GalaxyClient\Games");});
             Attempt(delegate{index.RegistryGames(hive,view,"Ubisoft",@"SOFTWARE\Ubisoft\Launcher\Installs");});
         }
+        Attempt(delegate{index.EpicLibrary(EpicHome);});
         string data=Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData,Environment.SpecialFolderOption.DoNotVerify);
         if(!String.IsNullOrEmpty(data))index.Manifests(Path.Combine(data,@"Epic\EpicGamesLauncher\Data\Manifests"));
         string roaming=Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData,Environment.SpecialFolderOption.DoNotVerify);

@@ -10,7 +10,7 @@ using System.Linq;
 sealed class ScalingLink {
     internal string File,Issue="",Stamp;
     internal int Target;
-    internal bool NeedsProof;
+    internal bool NeedsProof,ManualOnly;
     internal bool Ready {get{return Issue==""&&!NeedsProof&&File!=null;}}
     internal ScalingLink Block(string why){Issue=why;return this;}
     internal bool Same(ScalingLink other){
@@ -21,6 +21,7 @@ sealed class ScalingLink {
 
 partial class Game {
     internal ScalingLink Scaling;
+    internal bool ManualScaling {get{return Scaling!=null&&Scaling.ManualOnly;}}
     internal bool ReviewScaling {get{return Scaling!=null&&Scaling.Issue!="";}}
     internal string ScannedBinary(string path){
         return binaries.FirstOrDefault(b=>SamePath(b,path)&&HasBinary(b));
@@ -38,12 +39,12 @@ partial class Game {
 }
 
 partial class Lossless {
-    internal static bool NewConflict(Game g,string path){
+    internal static bool NewConflict(Game g,string path,bool checkProtection=true){
         foreach(var dir in new[]{g.Root,Path.GetDirectoryName(path)}.Distinct(StringComparer.OrdinalIgnoreCase)){
             Game.CheckPath(dir);
             foreach(string entry in Directory.EnumerateFileSystemEntries(dir)){
                 var name=Path.GetFileName(entry).ToLowerInvariant();
-                if(Game.ProtectionMarker(name))return true;
+                if(checkProtection&&Game.ProtectionMarker(name))return true;
                 switch(name){
                     case "rtx-encore.jsonc":case "dlssg_sm86.ini":case "dlssg_to_fsr3.dll":case "dlssg_to_fsr3.ini":
                     case "optiscaler.ini":case "optiscaler.dll":case "lsfg.dll":case "framedeck-encore.txt":return true;
@@ -57,7 +58,6 @@ partial class Lossless {
         if(g.Deferred||g.Root==null||g.Install==null||g.Ambiguous||g.Incomplete||g.Info.Id!=g.AppId||
             g.Install.Id!=g.AppId||!Equal(g.Root,g.Install.Root)||(!Equal(g.Info.Type,"Game")&&!Equal(g.Info.Type,"Demo")))
             return s.Block("Waiting for one complete, verified game installation. Check for a pending update.");
-        if(g.Blocked||g.Info.Protected)return s.Block("Protection detected. Review Auto Scale in Lossless Scaling before playing.");
         if(g.HasEncore||g.Current!=0||g.OtherGenerator||g.ListedManaged)
             return s.Block("Another generator or mod is present. Keep only one frame generator enabled.");
         var own=Own(g);
@@ -76,8 +76,13 @@ partial class Lossless {
             string dir=Path.GetDirectoryName(s.File);
             Game.CheckPath(dir);
             if(!SteamInstall.Regular(s.File))return s.Block("The game EXE changed. Check the installation.");
+            if(g.Blocked||g.Info.Protected){
+                s.ManualOnly=true;
+                return s.Block("External profile saved. Check publisher rules before opening Lossless Scaling. FrameDeck never starts it for this protected game.");
+            }
             bool helper;
             string loader=g.LoaderName(dir,true,out helper);
+            if(loader!=null&&g.HasInputProxy&&Equal(loader,"dinput8.dll"))s.ManualOnly=true;
             if(loader!=null)return s.Block("Found "+loader+" beside the game. Check whether it loads another frame generator.");
             // ResolveLauncher also flags the same file at discovery time. A
             // signed helper alone is acceptable for an exact manifest target.
@@ -164,7 +169,7 @@ partial class Deck {
             for(int i=0;i<current.Length;i++){
                 var g=current[i];var before=original[i];var after=links[i];
                 if(g.External==labels[i]&&(before==after||before!=null&&after!=null&&before.Issue==after.Issue&&
-                    before.NeedsProof==after.NeedsProof&&before.Stamp==after.Stamp&&before.File==after.File&&before.Target==after.Target))continue;
+                    before.ManualOnly==after.ManualOnly&&before.NeedsProof==after.NeedsProof&&before.Stamp==after.Stamp&&before.File==after.File&&before.Target==after.Target))continue;
                 g.External=labels[i];g.Scaling=after;changed=true;
             }
             if(changed){

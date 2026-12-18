@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
-using System.Drawing;
+using C=System.Windows.Controls;
+using Brush=System.Windows.Media.Brush;
 using System.IO;
 using System.Linq;
 using System.Windows.Forms;
@@ -136,7 +137,19 @@ partial class Lossless {
         Game.CheckPath(Path.GetDirectoryName(exe));
         if(Running(Path.GetFileNameWithoutExtension(exe)))throw new IOException("Close the game first.");
     }
+    internal void EditSelected(Game g,string exe,int target){
+        if(!g.CanSelectExternal||g.RendererOptions().All(p=>!Equal(p,exe))||Custom(g)||!g.GenerationClear()||RuntimeSet.Active(g))
+            throw new IOException("Check the selected game, any custom scaling profile and other generators before saving.");
+        CheckExe(g,exe);
+        if(NewConflict(g,exe,false))throw new IOException("Frame generation files changed. Rescan before saving an external profile.");
+        if(!SteamInstall.Regular(exe)||!Game.X64(exe,false)&&!Game.X86(exe))
+            throw new IOException("This file is not an installed game executable.");
+        WriteProfile(g,exe,target,false,false,true);
+    }
     public void Edit(Game g,string exe,int target,bool remove,bool external=false){
+        WriteProfile(g,exe,target,remove,external,false);
+    }
+    void WriteProfile(Game g,string exe,int target,bool remove,bool external,bool selected){
         var old=Own(g);
         if(g.Desktop&&(g.AppId!=null||external||Custom(g)||!Equal(g.Exe,exe)||old!=null&&!Equal(Value(old,"Path"),exe)))
             throw new IOException("This external profile needs review.");
@@ -151,7 +164,7 @@ partial class Lossless {
         }else if(g.Desktop){
             if(g.Blocked||g.Incomplete||g.Deferred||g.OtherGenerator||g.UnresolvedLoader||g.HasLoader(g.Dir))
                 throw new IOException("Profile unavailable for this app.");
-        }else g.RequireOffline();
+        }else if(!selected)g.RequireOffline();
         CheckExe(g,exe);
         if(Encore.Managed(g))throw new IOException("Remove Encore before using LSFG.");
         if(Package.Managed(g)&&Package.Verify(g)!=1)throw new IOException("Apply Off to the mod before enabling LSFG.");
@@ -188,86 +201,145 @@ partial class Lossless {
     }
 }
 
-class Fallback:FrameDialog {
-    readonly Game game;
-    readonly int displayRate;
-    readonly NumericUpDown target;
-    readonly Label status,guide,action;
-    readonly Button save,remove;
-    public Fallback(Game g):base("Lossless Scaling",730,556,652){
-        game=g;
-        displayRate=Lossless.Nominal(Benchmark.Rate());
-        Caption(Body,"LOSSLESS SCALING    /    LSFG 3 ADAPTIVE",26,18,678,24,Accent,9,true);
-        Caption(Body,g.Name,24,43,682,44,Color.White,19,true);
-        status=Caption(Body,"Checking the game profile…",26,90,678,38,Mint,10,true);
-        var rate=Place(Body,new Panel{BackColor=PanelTint},26,142,678,86,Wide);
-        Caption(rate,"Target FPS",18,10,470,28,Color.White,12,true);
-        Caption(rate,"Auto Scale starts when the game gains focus. Actual FPS can vary.",18,39,492,38,Dim,9.5f);
-        target=Target(rate,555,29,displayRate,"LSFG target FPS");
-        Tips.SetToolTip(target,"Choose a target between 30 and 600 FPS for your display.");
-        Caption(Body,"Before saving",26,244,678,27,Color.White,11,true);
-        Caption(Body,"Close the game and exit Lossless Scaling from its tray icon. FrameDeck backs up settings.xml and saves a separate game profile without extra upscaling.",26,271,678,55,Dim);
-        Caption(Body,"When playing",26,332,678,27,Color.White,11,true);
-        guide=Caption(Body,"Use borderless or windowed mode and keep other frame generators off.",26,359,678,54,Dim);
-        action=Caption(Body,"",26,416,678,54,Gold);
-        remove=Command(Bar,"Remove profile",24,148,delegate{Change(true);});remove.ForeColor=Rose;
-        Command(Bar,"Open Lossless Scaling",300,207,delegate{
-            try{
-                if(Lossless.Running("LosslessScaling"))Feedback("Already running. Use the Lossless Scaling tray icon to review settings.",Dim);
-                else Process.Start("steam://rungameid/993090");
-            }catch(Exception ex){Feedback(ex.Message,Gold);}
-        },false,true);
-        save=Command(Bar,"Save Auto Scale",520,186,delegate{Change(false);},true,true);
-        Reload();
-        FinishLayout();
+
+partial class Game {
+    internal bool HasInputProxy;
+    internal bool CanSelectExternal {get{
+        return !Deferred&&!Desktop&&!RecompListing&&!Ambiguous&&!Incomplete&&!RecompCrash&&Root!=null&&
+            Install!=null&&AppId==Install.Id&&AppId==Info.Id&&SamePath(Install.Root,Root)&&
+            !String.IsNullOrEmpty(AppId)&&AppId!="993090"&&!HasEncore&&!ListedManaged&&!ReviewLaunch&&
+            !CanChange&&Current==0&&!OtherGenerator;
+    }}
+    internal string[] RendererOptions(){
+        return binaries.Where(HasBinary).Where(x=>!System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileNameWithoutExtension(x),
+            @"(?:^|[-_])(?:eac|be|eac_eos|battleye|belauncher|anticheat)(?:[-_]|$)",System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x=>x,StringComparer.OrdinalIgnoreCase).ToArray();
     }
-    void Feedback(string message,Color color){action.ForeColor=color;action.Text=message;}
+    internal string SuggestedRenderer(){
+        string[] files=RendererOptions();
+        if(files.Length==1)return files[0];
+        string[] shipping=files.Where(p=>p.EndsWith("-Win64-Shipping.exe",StringComparison.OrdinalIgnoreCase)).ToArray();
+        if(shipping.Length==1)return shipping[0];
+        return files.FirstOrDefault(p=>SamePath(p,Exe));
+    }
+}
+
+class Fallback:FlowDialog {
+    readonly Game game;
+    readonly C.TextBox target;
+    readonly C.TextBlock status,guide,action,renderer;
+    readonly C.Button save,remove,choose;
+    readonly C.CheckBox permission;
+    string selected,shownPath;
+    int? shownTarget;
+    bool manual;
+    public Fallback(Game g):base("Lossless Scaling",g.Name,780,720){
+        game=g;
+        var display=DisplayTarget.Primary(false);
+        var profile=Card();
+        status=Add(profile,TextLine("Checking profile…",16,Mint,true));Space(profile,10);
+        var details=new C.StackPanel();var right=new C.StackPanel();Add(profile,Pair(details,right));
+        Add(details,TextLine("Adaptive frame generation",16,Bright,true));Space(details,5);
+        Add(details,TextLine(display.Known?"Primary display   ·   "+display.Width+" × "+display.Height+"   ·   "+display.Hz+" Hz":"No verified display rate. Check your target.",13,Muted));
+        Add(right,TextLine("Target FPS",12,Muted,true));target=Number(right,display.Target,"Adaptive target FPS");
+        var picks=Add(profile,new C.WrapPanel());Space(profile,5);
+        foreach(int rate in new[]{display.Target,120,144,165,240}.Distinct()){
+            int fps=rate;
+            ActionButton(picks,rate==display.Target&&display.Known?"Display  ·  "+rate:rate.ToString(),()=>{if(target.IsEnabled)target.Text=fps.ToString();});
+        }
+        var app=Card("Game executable");
+        renderer=Add(app,TextLine("",13,Muted));Space(app,6);
+        choose=ActionButton(app,"Choose game EXE",Pick);
+        choose.HorizontalAlignment=System.Windows.HorizontalAlignment.Left;
+        var setup=Card("Before you play");
+        guide=Add(setup,TextLine("",13,Muted));
+        Space(setup,6);
+        permission=Choice(setup,"I have checked that external scaling is permitted and other frame generators are off.",false);
+        action=Add(Body,TextLine("",14,Gold,true));Space(Body);
+        remove=ActionButton(Secondary,"Remove profile",()=>Change(true));remove.Foreground=Rose;
+        ActionButton(Secondary,"Open Lossless Scaling",delegate{
+            if(Lossless.Running("LosslessScaling"))Feedback("Already running. Use the Lossless Scaling tray icon.",Muted);
+            else Process.Start("steam://rungameid/993090");
+        });
+        ActionButton(Footer,"Done",Close);
+        save=ActionButton(Footer,"Save profile",()=>Change(false),true);
+        permission.Checked+=delegate{CheckSave();};permission.Unchecked+=delegate{CheckSave();};
+        Reload();
+    }
+    void Feedback(string message,Brush color){action.Foreground=color;action.Text=message;Viewport.ScrollToEnd();}
+    void CheckSave(){save.IsEnabled=target.IsEnabled&&(!manual||permission.IsChecked==true&&selected!=null);}
+    void Pick(){
+        using(var p=new OpenFileDialog{InitialDirectory=game.Root,Title="Choose the game's rendering EXE",Filter="Game executable|*.exe",RestoreDirectory=true}){
+            if(p.ShowDialog(this)!=DialogResult.OK)return;
+            Lossless.CheckExe(game,p.FileName);
+            if(manual&&!game.RendererOptions().Contains(p.FileName,StringComparer.OrdinalIgnoreCase))
+                throw new IOException("Select a game executable from the current scan, or rescan the installation.");
+            selected=renderer.Text=p.FileName;
+            permission.IsChecked=false;CheckSave();
+        }
+    }
     void Reload(){
-        save.Enabled=remove.Enabled=target.Enabled=remove.Visible=false;
+        save.IsEnabled=remove.IsEnabled=target.IsEnabled=choose.IsEnabled=false;
+        remove.Visibility=permission.Visibility=System.Windows.Visibility.Collapsed;
+        selected=null;
         try{
             var ls=new Lossless(Lossless.FileName);
             status.Text=ls.Status(game);
-            bool owned=ls.OwnedPath(game)!=null;
-            target.Value=ls.OwnedTarget(game)??displayRate;
-            guide.Text="Use borderless or windowed mode and turn off other frame generation. Open Lossless Scaling and focus the game. "+(ls.Shortcut.Length>0?"Toggle with "+ls.Shortcut+". ":"")+"Check the FPS overlay.";
-            remove.Visible=remove.Enabled=owned;
-            if(game.HasEncore){
-                Feedback("Close the game and remove Encore in the library first. FrameDeck will back it up.",Gold);
-                return;
+            string owned=shownPath=ls.OwnedPath(game);
+            shownTarget=ls.OwnedTarget(game);
+            target.Text=(shownTarget??DisplayTarget.Primary(false).Target).ToString();
+            manual=!game.Info.Eligible||game.Blocked||game.BrowseOnly||game.UnresolvedLoader||game.HasInputProxy;
+            selected=owned??game.SuggestedRenderer()??(manual?null:game.Exe);
+            renderer.Text=selected??"Select the game window’s executable, not the launcher.";
+            guide.Text="Use borderless or windowed mode. Disable other frame generation. Open Lossless Scaling and focus the game. "+
+                (ls.Shortcut.Length>0?"Toggle with "+ls.Shortcut+". ":"")+"Check output in its overlay.";
+            if(owned!=null){remove.Visibility=System.Windows.Visibility.Visible;remove.IsEnabled=true;}
+            if(game.HasEncore){Feedback("Remove Encore in the library first. FrameDeck keeps a backup.",Gold);return;}
+            if(ls.Custom(game)){remove.IsEnabled=false;Feedback("Existing custom profile or global Auto Scale detected. Review it in Lossless Scaling.",Gold);return;}
+            bool allowed=manual?game.CanSelectExternal&&game.GenerationClear()&&!RuntimeSet.Active(game):
+                !game.Incomplete&&!game.Deferred&&!game.Ambiguous&&(!Package.Managed(game)||game.CanChange);
+            if(!allowed){Feedback("Check the installation and turn off other frame generators before setting up a profile.",Gold);return;}
+            target.IsEnabled=true;choose.IsEnabled=owned==null;
+            choose.Visibility=owned==null?System.Windows.Visibility.Visible:System.Windows.Visibility.Collapsed;
+            if(manual){
+                permission.Visibility=System.Windows.Visibility.Visible;
+                guide.Text+=" This saves an external Auto Scale rule only. Online games can restrict third-party tools. Stop if the game blocks it.";
             }
-            save.Enabled=target.Enabled=game.Info.Eligible&&!game.Incomplete&&!game.Blocked&&(!Package.Managed(game)||game.CanChange);
-            if(!save.Enabled)Feedback(owned?"Change this external profile in Lossless Scaling, or remove it here.":
-                "Auto Scale unavailable. Check offline eligibility and mod status. Avoid protected games.",Gold);
-            else if(Package.Managed(game)&&game.Current>1)Feedback("Saving switches the managed mod off. You can undo this in the library. Turn off in-game generation too.",Gold);
-            else Feedback("Use only where permitted in offline games. Reopen Lossless Scaling after saving.",Dim);
-        }catch(Exception ex){status.Text="Profile unavailable";status.ForeColor=Gold;Feedback(ex.Message,Gold);}
+            CheckSave();
+            action.Text=manual?"Close the game and Lossless Scaling before saving. No game files will change.":
+                Package.Managed(game)&&game.Current>1?"Saving turns off the managed mod. You can undo it from the library.":
+                "Close the game and Lossless Scaling before saving. A backup is kept.";
+        }catch(Exception ex){status.Text="Profile unavailable";status.Foreground=Gold;Feedback(ex.Message,Gold);}
     }
     void Change(bool deleting){
         try{
             if(Lossless.Running("LosslessScaling"))throw new IOException("Exit Lossless Scaling from its tray icon before saving or removing a profile.");
             var ls=new Lossless(Lossless.FileName);
-            string exe=ls.OwnedPath(game)??game.Exe;
-            if(!deleting&&exe==null){
-                using(var picker=new OpenFileDialog{InitialDirectory=game.Root,Title="Choose the game's rendering EXE",Filter="Game executable|*.exe",RestoreDirectory=true}){
-                    if(picker.ShowDialog(this)!=DialogResult.OK)return;
-                    exe=picker.FileName;
-                }
-            }
+            if(!String.Equals(shownPath,ls.OwnedPath(game),StringComparison.OrdinalIgnoreCase)||shownTarget!=ls.OwnedTarget(game)||ls.Custom(game))
+                throw new IOException("The profile changed. Reopen Game setup to review it.");
+            string exe=shownPath??selected;
+            if(!deleting&&exe==null){Pick();exe=selected;if(exe==null)return;}
             if(!deleting)Lossless.CheckExe(game,exe);
-            if(MessageBox.Show(this,deleting?"Remove this FrameDeck Auto Scale profile and pause automatic setup for this game?":
-              "Enable LSFG 3 Adaptive at "+target.Value+" FPS for this executable? This turns off managed FG for this game. Turn off all other generation in game.\n\n"+exe,
-              "FrameDeck",MessageBoxButtons.OKCancel,MessageBoxIcon.Question)!=DialogResult.OK)return;
-            int old=Package.Managed(game)?game.Current:0;
+            if(!deleting&&manual&&permission.IsChecked!=true)return;
+            int rate=deleting?0:ReadTarget(target);
+            if(!Confirm(this,deleting?"Remove profile":"Save Adaptive profile",deleting?
+                "Remove this Auto Scale profile and pause automatic setup for this game?":
+                "Target "+rate+" FPS for "+game.Name+" whenever Lossless Scaling is running and this game has focus? "+
+                (manual?"Only the external profile changes. It persists across sessions.":"Any active managed SM86 mode will be switched off.")+
+                " Keep other generation off. A backup of the scaling settings will be saved.\n\n"+exe,deleting?"Remove":"Save profile"))return;
+            int old=!manual&&Package.Managed(game)?game.Current:0;
             bool changed=false;
             try{
                 if(!deleting&&old>1){Package.Change(game,old,1,false);changed=true;}
-                ls.Edit(game,exe,(int)target.Value,deleting);ls.Save();
+                if(!deleting&&manual)ls.EditSelected(game,exe,rate);
+                else ls.Edit(game,exe,rate,deleting);
+                ls.Save();
             }catch{
                 if(changed)Package.Change(game,1,old,true);
                 throw;
             }
-            if(deleting||game.Launcher!=null)AutoInstall.Hold(RuntimeSet.Home,game,deleting);
-            game.Inspect();game.ReadProfile(new Lossless(Lossless.FileName));Reload();
+            if(deleting||game.Launcher!=null&&!manual)AutoInstall.Hold(RuntimeSet.Home,game,deleting);
+            game.Inspect();game.ReadProfile(new Lossless(Lossless.FileName));permission.IsChecked=false;Reload();
             Feedback((deleting?"Profile removed":"Profile saved")+" with backup. Reopen Lossless Scaling to load the change.",Mint);
         }catch(Exception ex){Feedback(ex.Message,Gold);}
     }

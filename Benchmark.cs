@@ -3,7 +3,8 @@ using System.Collections.Generic;
 using System.Linq;
 using System.IO;
 using System.Diagnostics;
-using System.Drawing;
+using C=System.Windows.Controls;
+using W=System.Windows;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using System.Xml;
@@ -83,89 +84,6 @@ class TuneRun {
         Restore();
         if(best!=null&&best.Mode!=original)Package.Change(game,original,best.Mode,false);
         return best;
-    }
-}
-
-// Shared, DPI-scaled surfaces for the two native setup dialogs.
-// Keep the action bar reachable even when the content needs to scroll.
-abstract class FrameDialog : Form {
-    protected static readonly Color Ink=Color.FromArgb(15,17,23),PanelTint=Color.FromArgb(25,28,37),
-        Raised=Color.FromArgb(39,43,56),Accent=Color.FromArgb(178,161,255),Mint=Color.FromArgb(99,230,187),
-        Dim=Color.FromArgb(168,175,191),Gold=Color.FromArgb(255,206,130),Rose=Color.FromArgb(255,163,174);
-    protected const AnchorStyles Wide=AnchorStyles.Left|AnchorStyles.Top|AnchorStyles.Right;
-    protected const AnchorStyles Edge=AnchorStyles.Top|AnchorStyles.Right;
-    protected readonly Panel Body=new Panel(),Bar=new Panel();
-    protected readonly ToolTip Tips=new ToolTip{AutoPopDelay=12000,InitialDelay=400,ReshowDelay=100};
-    protected FrameDialog(string title,int width,int height,int minWidth){
-        SuspendLayout();
-        AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
-        Text=title+"  ·  FrameDeck";StartPosition=FormStartPosition.CenterParent;
-        BackColor=Ink;ForeColor=Color.White;Font=new Font("Segoe UI",10);
-        ClientSize=new Size(width,height);MinimumSize=SizeFromClientSize(new Size(minWidth,410));
-        var viewport=new Panel{AutoScroll=true,Dock=DockStyle.Fill,Size=new Size(width,height-76)};
-        Bar.Dock=DockStyle.Bottom;Bar.Size=new Size(width,76);Bar.BackColor=PanelTint;
-        Controls.Add(viewport);Controls.Add(Bar);
-        Body.Size=new Size(width,height-Bar.Height);Body.MinimumSize=new Size(minWidth-20,height-Bar.Height);
-        viewport.Controls.Add(Body);
-        viewport.Resize+=delegate{Body.Width=Math.Max(viewport.ClientSize.Width,Body.MinimumSize.Width);};
-        FormClosed+=delegate{Tips.Dispose();};
-    }
-    protected void FinishLayout(){
-        ResumeLayout(true);
-        var work=Screen.FromControl(this).WorkingArea;
-        if(Height>work.Height)Height=work.Height;
-        if(Width>work.Width)Width=work.Width;
-    }
-    protected override bool ProcessCmdKey(ref Message msg,Keys keyData){
-        if(keyData!=Keys.Escape)return base.ProcessCmdKey(ref msg,keyData);
-        if(CanDismiss)Close();return true;
-    }
-    protected virtual bool CanDismiss {get{return true;}}
-    static System.Drawing.Drawing2D.GraphicsPath Shape(Rectangle r,int diameter){
-        var p=new System.Drawing.Drawing2D.GraphicsPath();
-        p.AddArc(r.Left,r.Top,diameter,diameter,180,90);
-        p.AddArc(r.Right-diameter,r.Top,diameter,diameter,270,90);
-        p.AddArc(r.Right-diameter,r.Bottom-diameter,diameter,diameter,0,90);
-        p.AddArc(r.Left,r.Bottom-diameter,diameter,diameter,90,90);
-        p.CloseFigure();return p;
-    }
-    sealed class KeyButton:Button {
-        bool hover,down;
-        protected override void OnMouseEnter(EventArgs e){base.OnMouseEnter(e);hover=true;Invalidate();}
-        protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);hover=down=false;Invalidate();}
-        protected override void OnMouseDown(MouseEventArgs e){base.OnMouseDown(e);down=true;Invalidate();}
-        protected override void OnMouseUp(MouseEventArgs e){base.OnMouseUp(e);down=false;Invalidate();}
-        protected override void OnPaint(PaintEventArgs e){
-            var g=e.Graphics;
-            g.Clear(Parent.BackColor);g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            Color fill=!Enabled?Raised:down?ControlPaint.Dark(BackColor,.06f):hover?ControlPaint.Light(BackColor,.15f):BackColor;
-            using(var path=Shape(new Rectangle(1,1,Width-3,Height-3),Math.Max(4,Height/2-3)))
-            using(var brush=new SolidBrush(fill)){
-                g.FillPath(brush,path);
-                if(Focused&&ShowFocusCues)using(var p=new Pen(Color.White,2))g.DrawPath(p,path);
-            }
-            TextRenderer.DrawText(g,Text,Font,ClientRectangle,Enabled?ForeColor:Dim,TextFormatFlags.HorizontalCenter|
-                TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
-        }
-    }
-    protected static T Place<T>(Control host,T child,int x,int y,int w,int h,AnchorStyles anchor) where T:Control{
-        child.SetBounds(x,y,w,h);host.Controls.Add(child);child.Anchor=anchor;return child;
-    }
-    protected static Label Caption(Control host,string text,int x,int y,int w,int h,Color color,float size=10,
-                                    bool bold=false,AnchorStyles anchor=Wide){
-        return Place(host,new Label{Text=text,ForeColor=color,Font=new Font(bold?"Segoe UI Semibold":"Segoe UI",size),
-            TextAlign=ContentAlignment.MiddleLeft,UseMnemonic=false,AutoEllipsis=true},x,y,w,h,anchor);
-    }
-    protected static Button Command(Control host,string text,int x,int width,EventHandler click,bool primary=false,bool right=false){
-        var b=new KeyButton{Text=text,Font=new Font("Segoe UI Semibold",10),FlatStyle=FlatStyle.Flat,
-            Cursor=Cursors.Hand,BackColor=primary?Accent:Raised,ForeColor=primary?Ink:Color.White};
-        b.Click+=click;
-        return Place(host,b,x,17,width,42,right?Edge:AnchorStyles.Top|AnchorStyles.Left);
-    }
-    protected static NumericUpDown Target(Control host,int x,int y,int value,string name){
-        var n=new NumericUpDown{Minimum=30,Maximum=600,Value=value,BackColor=Raised,ForeColor=Color.White,
-            Font=new Font("Segoe UI Semibold",13),TextAlign=HorizontalAlignment.Center,AccessibleName=name,BorderStyle=BorderStyle.None};
-        return Place(host,n,x,y,98,34,Edge);
     }
 }
 
@@ -275,7 +193,32 @@ sealed class DisplayTarget {
     }
 }
 
-class Benchmark : FrameDialog {
+
+// A timing header can remain visible after the game stops sending frames.
+// Require continuous foreground identity and fresh updates before each capture.
+sealed class CaptureGate {
+    int pid;
+    long frames;
+    DateTime started,lastPoll,lastData;
+    internal int Remaining {get;private set;}
+    internal bool Active {get;private set;}
+    internal void Reset(){pid=0;Remaining=12;Active=false;}
+    internal bool Ready(DateTime now,int process,long signals){
+        if(process<=0||signals<0){Reset();return false;}
+        if(pid!=process||now<lastPoll||(now-lastPoll).TotalSeconds>2||signals<frames||
+           (now-lastData).TotalSeconds>3){
+            pid=process;frames=signals;started=lastData=lastPoll=now;Remaining=12;Active=false;return false;
+        }
+        lastPoll=now;
+        bool fresh=signals>frames;
+        if(fresh){frames=signals;lastData=now;Active=true;}
+        Remaining=Math.Max(0,(int)Math.Ceiling(12-(now-started).TotalSeconds));
+        if(!fresh||Remaining>0)return false;
+        Reset();return true;
+    }
+}
+
+class Benchmark : FlowDialog {
     [DllImport("user32.dll")]static extern bool RegisterHotKey(IntPtr h,int id,uint mods,uint key);
     [DllImport("user32.dll")]static extern bool UnregisterHotKey(IntPtr h,int id);
     [DllImport("user32.dll")]static extern IntPtr GetForegroundWindow();
@@ -284,166 +227,198 @@ class Benchmark : FrameDialog {
     readonly Game game;
     readonly string home;
     readonly Timer timer=new Timer{Interval=400};
-    readonly Label[,] cells=new Label[5,7];
-    Label state,hint,summary;
-    Button start,stop,skip,play,delayed;
-    NumericUpDown target;
+    readonly CaptureGate gate=new CaptureGate();
+    readonly C.TextBlock[,] cells=new C.TextBlock[5,8];
+    C.TextBlock state,hint,summary,outputLabel,step;
+    readonly C.StackPanel guide,results;
+    C.Button start,stop,skip,play,delayed,external;
+    C.TextBox target;
+    C.CheckBox follow,automatic;
+    C.ProgressBar meter;
     TuneRun run;
-    bool registered,paused,manualTarget;
-    DateTime countdown=DateTime.MaxValue;
-    Label outputLabel;
-    int hz,displayPasses;
-    double shownProgress;
+    bool registered,paused;
+    DateTime countdown=DateTime.MaxValue,progressAt,launchUntil;
+    int displayPasses;
+    double lastSeconds;
     protected override bool CanDismiss {get{return run==null;}}
     public static int Rate(){return DisplayTarget.Primary(false).Target;}
-    readonly Panel stage=new Panel{BackColor=Raised},meter=new Panel{BackColor=Accent};
-    void Progress(double fraction){
-        shownProgress=Math.Max(0,Math.Min(1,fraction));
-        meter.Width=(int)Math.Round(stage.ClientSize.Width*shownProgress);
-        stage.Visible=run!=null;
+    static void ShowPart(W.UIElement item,bool visible){item.Visibility=visible?W.Visibility.Visible:W.Visibility.Collapsed;}
+    void Progress(double fraction){meter.Value=Math.Max(0,Math.Min(1,fraction));}
+    void Actions(bool launch=false,bool capture=false,bool canSkip=false){
+        bool idle=run==null;
+        ShowPart(start,idle);ShowPart(external,idle);ShowPart(stop,!idle);
+        ShowPart(play,!idle&&launch);ShowPart(delayed,!idle&&capture);
+        ShowPart(skip,!idle&&canSkip&&run.Mode>1);
+        follow.IsEnabled=idle&&Hardware.Current.Legacy;
+        target.IsEnabled=follow.IsEnabled&&follow.IsChecked!=true;
+        automatic.IsEnabled=idle?Hardware.Current.Legacy:!paused&&!run.Recorded&&!run.Reader.Recording;
     }
-    void Actions(){
-        start.Visible=run==null;
-        play.Visible=run!=null&&play.Enabled;
-        delayed.Visible=run!=null&&delayed.Enabled;
-        stop.Visible=run!=null;
-        skip.Visible=run!=null&&skip.Enabled;
-    }
-    public Benchmark(Game g,string folder):base("Benchmark",934,664,820){
-        game=g;home=folder;var display=DisplayTarget.Primary();hz=display.Target;
-        Caption(Body,"FRAME GENERATION    /    BENCHMARK",26,16,590,23,Accent,9,true);
-        Caption(Body,g.Name,24,40,714,44,Color.White,20,true);
-        outputLabel=Caption(Body,display.Label,26,84,712,25,Dim);
-        Caption(Body,"Target Hz",798,26,108,26,Dim,10,true,Edge);
-        target=Target(Body,798,58,hz,"Target refresh rate");
-        target.ValueChanged+=delegate{if(run==null)manualTarget=true;};
-        Tips.SetToolTip(target,"The first capture uses the game's display. Edit this field to lock a custom target.");
-        var card=Place(Body,new Panel{BackColor=PanelTint},26,124,882,112,Wide);
-        state=Caption(card,"",18,9,846,32,Accent,13,true);
-        hint=Caption(card,"",18,42,846,60,Color.White);
-        Place(card,stage,0,108,882,4,Wide);
-        meter.Dock=DockStyle.Left;stage.Controls.Add(meter);
-        stage.SizeChanged+=delegate{Progress(shownProgress);};
-        var table=Place(Body,new TableLayoutPanel{ColumnCount=7,RowCount=6,BackColor=PanelTint,Margin=Padding.Empty},
-            26,252,882,204,Wide);
-        table.SuspendLayout();
-        for(int j=0;j<6;j++)table.RowStyles.Add(new RowStyle(SizeType.Percent,100f/6));
-        string[] headers={"Mode","Real FPS","1% low","P99 ms","Est. FPS","FG ms","Result"};
-        string[] help={"Off is the baseline.","Rendered frames per second.","Average rate of the slowest 1% of frames.",
-            "99% of frame times were at or below this value. Lower is better.","Estimated FPS including generated frames.",
-            "GPU time spent on frame generation.","The best valid result is applied after the final pass."};
-        int[] widths={10,14,12,12,13,11,28};
-        for(int i=0;i<7;i++){
-            table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,widths[i]));
-            for(int j=0;j<6;j++){
-                var c=new Label{Text=j==0?headers[i]:"",Font=new Font(j==0||i==0?"Segoe UI Semibold":"Segoe UI",j==0?9:10),
-                    TextAlign=ContentAlignment.MiddleLeft,UseMnemonic=false,AutoEllipsis=true,Padding=new Padding(12,0,0,0),
-                    BackColor=j==0?Raised:PanelTint,ForeColor=Dim,Margin=Padding.Empty,Dock=DockStyle.Fill};
-                table.Controls.Add(c,i,j);
-                if(j>0)cells[j-1,i]=c;
-                else Tips.SetToolTip(c,help[i]);
-            }
-        }
-        table.ResumeLayout();
-        Caption(Body,"Est. FPS includes generated frames. Displayed FPS and input latency are unmeasured. FG ms is GPU time.",
-            26,460,882,42,Dim,9.5f);
-        summary=Caption(Body,"",26,506,882,70,Color.White);
-        Command(Bar,"LSFG fallback",24,155,delegate{
-            if(run!=null){
-                if(MessageBox.Show(this,"Cancel this benchmark and restore the original configuration first?","Switch to LSFG",MessageBoxButtons.YesNo)!=DialogResult.Yes)return;
-                Stop(null,EventArgs.Empty);if(run!=null)return;
-            }
+    public Benchmark(Game g,string folder):base("Frame generation benchmark",g.Name,980,800){
+        game=g;home=folder;
+        var display=DisplayTarget.Primary();
+        var top=Card();
+        step=Add(top,TextLine("",12,Violet,true));Space(top,4);
+        state=Add(top,TextLine("",20,Bright,true));Space(top,7);
+        hint=Add(top,TextLine("",14,Muted));Space(top,12);
+        meter=Add(top,new C.ProgressBar{Minimum=0,Maximum=1,Height=5,Background=Line,Foreground=Violet,BorderThickness=new W.Thickness(0)});
+        System.Windows.Automation.AutomationProperties.SetName(meter,"Overall benchmark progress");
+        var options=Card();
+        var left=new C.StackPanel();var number=new C.StackPanel();
+        Add(options,Pair(left,number));
+        follow=Choice(left,"Match the game display on first capture",true);
+        outputLabel=Add(left,TextLine(display.Label,12,Muted));
+        Add(number,TextLine("Target FPS",12,Muted,true));
+        target=Number(number,display.Target,"Benchmark target FPS");
+        target.ToolTip="30 to 600 FPS. The score caps output credit at this target.";
+        Space(options,12);
+        automatic=Choice(options,"Capture automatically after 12 seconds of active timing",false);
+        Add(options,TextLine("Menus can trigger capture too. For a precise start, leave this off and use Ctrl + Alt + B in gameplay.",12,Muted));
+        follow.Checked+=delegate{target.Text=DisplayTarget.Primary(false).Target.ToString();target.IsEnabled=false;};
+        follow.Unchecked+=delegate{target.IsEnabled=run==null&&Hardware.Current.Legacy;};
+        automatic.Unchecked+=delegate{gate.Reset();};
+        guide=Card("How the comparison works");
+        GuideStep("01","Record a baseline","Turn frame generation off for the first pass. Keep DLSS Super Resolution on.");
+        GuideStep("02","Compare multipliers","After the chime, exit the game. FrameDeck prepares the next pass. You can skip unsupported modes.");
+        GuideStep("03","Keep the smoothest result","FrameDeck checks rendered FPS, frame pacing and estimated output. If no mode qualifies, it restores your settings.");
+        results=Card("Pass results");
+        Table(results);
+        Space(results,9);
+        Add(results,TextLine("Est. FPS includes generated frames. On target shows the share of one-second intervals meeting output and base FPS goals. Displayed FPS and latency are unmeasured.",12,Muted));
+        Space(results,9);summary=Add(results,TextLine("",13,Bright));
+        external=ActionButton(Secondary,"Lossless Scaling",delegate{
+            if(run!=null)return;
             game.Inspect();using(var f=new Fallback(game))f.ShowDialog(this);
             Close();
         });
-        stop=Command(Bar,"Stop + restore",199,155,Stop);stop.ForeColor=Rose;
-        skip=Command(Bar,"Skip pass",590,126,Skip,false,true);
-        start=Command(Bar,"Start auto tune",728,182,Begin,true,true);
-        play=Command(Bar,"Play via Steam",728,182,Launch,true,true);
-        delayed=Command(Bar,"Capture in 8 s",728,182,Delay,true,true);
-        foreach(var button in new[]{play,delayed,skip})button.EnabledChanged+=delegate{Actions();};
+        stop=ActionButton(Secondary,"Stop and restore",Stop);stop.Foreground=Rose;
+        skip=ActionButton(Footer,"Skip pass",Skip);
+        start=ActionButton(Footer,"Start benchmark",Begin,true);
+        play=ActionButton(Footer,"Launch via Steam",Launch,true);
+        delayed=ActionButton(Footer,"Capture in 8 s",Delay,true);
         timer.Tick+=Tick;
         FormClosing+=ClosingTrial;
         FormClosed+=delegate{Release();timer.Dispose();};
         Idle();
-        try{ShowRows(BenchHistory.Load(home,g),true);}
-        catch{ShowRows(new List<TrialResult>(),false);summary.Text="Previous results unavailable. Start a fresh test.";}
+        History();
         if(g.Current<0){
-            run=new TuneRun(g,hz);
-            Pause("A previous test was interrupted. Close the game and choose Stop + restore.");
+            run=new TuneRun(g,display.Target);
+            Pause("A previous test was interrupted. Close the game normally, then restore your original settings.");
         }
-        FinishLayout();
+    }
+    void GuideStep(string number,string title,string note){
+        var grid=Add(guide,new C.Grid{Margin=new W.Thickness(0,6,0,6)});
+        grid.ColumnDefinitions.Add(new C.ColumnDefinition{Width=new W.GridLength(40)});
+        grid.ColumnDefinitions.Add(new C.ColumnDefinition());
+        Add(grid,TextLine(number,15,Violet,true)).VerticalAlignment=W.VerticalAlignment.Top;
+        var info=Add(grid,new C.StackPanel());C.Grid.SetColumn(info,1);
+        Add(info,TextLine(title,14,Bright,true));Space(info,3);
+        Add(info,TextLine(note,13,Muted));
+    }
+    void Table(C.Panel panel){
+        var table=Add(panel,new C.Grid());
+        string[] headers={"Mode","Real FPS","1% low","P99 ms","Est. FPS","FG ms","On target","Decision"};
+        string[] tips={"Off is the baseline.","Rendered frames per second.","Average rate of the slowest 1% of frames.",
+            "99% of frame times were at or below this value. Lower is better.","Estimated FPS including generated frames.",
+            "GPU time spent on frame generation.","Time at the target with enough rendered frames.",
+            "The best stable result is applied after the final pass."};
+        foreach(int weight in new[]{10,11,10,10,11,9,12,27})table.ColumnDefinitions.Add(new C.ColumnDefinition{Width=new W.GridLength(weight,W.GridUnitType.Star)});
+        for(int j=0;j<6;j++){
+            table.RowDefinitions.Add(new C.RowDefinition{Height=W.GridLength.Auto});
+            for(int i=0;i<8;i++){
+                var c=TextLine(j==0?headers[i]:"—",j==0?12:13,Muted,j==0||i==0);
+                c.Padding=new W.Thickness(5,7,4,7);c.VerticalAlignment=W.VerticalAlignment.Stretch;
+                if(j==0){c.ToolTip=tips[i];c.Background=Line;}else cells[j-1,i]=c;
+                C.Grid.SetRow(c,j);C.Grid.SetColumn(c,i);Add(table,c);
+            }
+        }
+    }
+    void History(){
+        try{ShowRows(BenchHistory.Load(home,game),true);}
+        catch{ShowRows(new List<TrialResult>(),false);summary.Text="Previous results unavailable. Start a fresh test.";}
     }
     void Idle(){
-        start.Enabled=target.Enabled=Hardware.Current.Legacy;
-        stop.Enabled=play.Enabled=delayed.Enabled=skip.Enabled=false;
+        bool supported=Hardware.Current.Legacy;
+        start.IsEnabled=supported;
         Actions();Progress(0);
-        state.ForeColor=Accent;
-        state.Text=Package.CanFollow(game)?"Five 30-second passes, including game-controlled FG":"Four 30-second passes";
-        hint.Text="Close the game before starting. Replay the same offline DX12 scene with DLSS Super Resolution on. Keep resolution and graphics fixed. FrameDeck applies the best valid result automatically.";
-        summary.Text="Start with DLSS Quality. You handle each launch, exit and in-game change. FrameDeck changes the mod’s multiplier. To revert, choose Undo in the library.";
+        step.Text="SETUP    /    "+(Package.CanFollow(game)?"5":"4")+" PASSES    ·    30 SEC EACH";
+        state.Foreground=supported?Bright:Gold;
+        state.Text=supported?"Find the smoothest multiplier":"This test requires a compatible RTX 30 series GPU";
+        hint.Text=supported?"Start with the game closed. Replay the same offline DX12 scene each time. Keep the resolution and graphics settings fixed.":Hardware.Current.Guide(game);
+        summary.Text="Exit normally after each capture. Stop and restore returns the original settings.";
     }
     void ShowRows(List<TrialResult> rows,bool history){
+        bool empty=run==null&&rows.Count==0;
+        ShowPart(guide.Parent as W.UIElement,empty);ShowPart(results.Parent as W.UIElement,!empty);
         var best=TrialResult.Pick(rows);
         var baseline=rows.FirstOrDefault(x=>x.Mode==1);
+        bool dynamicMode=Package.CanFollow(game);
         for(int i=0;i<5;i++){
             var r=rows.FirstOrDefault(x=>x.Mode==i+1);
-            string[] values={TrialResult.Name(i+1),"—","—","—","—","—",run!=null&&run.Mode==i+1?"Testing":"—"};
-            if(i==4&&!Package.CanFollow(game))values[6]="Needs SL 2.11+";
+            bool active=run!=null&&i+1==run.Mode&&r==null;
+            string why="";
+            string[] values={TrialResult.Name(i+1),"—","—","—","—","—","—",active?"Current pass":
+                i==4&&!dynamicMode?"Needs SL 2.11+":run!=null&&run.Mode>i+1?"Skipped":"—"};
             if(r!=null){
-                string why=baseline==null?"":TrialResult.Reject(baseline,r);
+                why=baseline==null?"Missing baseline":TrialResult.Reject(baseline,r);
                 values=new[]{TrialResult.Name(i+1),r.Render.ToString("F1"),r.Low.ToString("F1"),r.Tail.ToString("F1"),
-                    r.Output.ToString("F1"),r.Cost<0?"—":r.Cost.ToString("F2"),why!=""?why:r==best?"Best so far":i==0?"Baseline":"Valid"};
-                if(i==4&&r.MaxFactor>r.MinFactor){
-                    values[0]=r.MinFactor+"–"+r.MaxFactor+"x";
-                    if(why==""&&r!=best)values[6]="Variable count";
-                }
-                if(r==best&&run==null)values[6]=history?"Previous pick":"Selected";
+                    r.Output.ToString("F1"),r.Cost<0?"—":r.Cost.ToString("F2"),r.HasCoverage?r.Coverage.ToString("F0")+"%":"—",
+                    why!=""?"Rejected · "+why:r==best?(history?"Previous pick":run==null?"Selected":"Best so far"):i==0?"Baseline":"Accepted"};
+                if(i==4&&r.MaxFactor>r.MinFactor)values[0]=r.MinFactor+"–"+r.MaxFactor+"×";
             }
-            for(int k=0;k<7;k++){
+            for(int k=0;k<8;k++){
                 var c=cells[i,k];c.Text=values[k];
-                bool active=run!=null&&i+1==run.Mode;
-                c.ForeColor=r!=null&&r==best?Mint:active?Accent:r==null&&k>0?Dim:Color.White;
-                c.BackColor=active?Color.FromArgb(40,35,59):i%2==0?PanelTint:Color.FromArgb(29,32,42);
+                c.Foreground=why!=""&&k==7?Gold:r!=null&&r==best?Mint:active?Violet:r==null&&k>0?Muted:Bright;
+                c.Background=active?Line:null;
             }
         }
         if(baseline==null)return;
-        string note=baseline.Render<60?(baseline.Util>=90?"GPU load was high. Try DLSS Balanced or lower ray tracing, then retest.":baseline.Util<0?"Try DLSS Balanced and retest before increasing generation.":"Check frame caps or CPU load before reducing detail."):"Keep the same graphics settings for comparable results.";
+        string note=baseline.Render<60?(baseline.Util>=90?"GPU load was high. Try DLSS Balanced or lower ray tracing, then retest.":baseline.Util<0?"Try DLSS Balanced and retest before increasing generation.":"Check frame caps or CPU load before reducing detail."):"Keep graphics settings fixed for comparable results.";
         summary.Text=(history?"Last test  ·  "+baseline.Date+"  ·  ":"")+baseline.GPU+"  /  "+baseline.Size+"  /  "+baseline.Hz+" Hz"+
             (baseline.Util>=0?"  /  "+baseline.Util.ToString("F0")+"% GPU at baseline":"")+"\n"+note;
     }
-    void Begin(object sender,EventArgs e){
+    void Begin(){
         if(run!=null)return;
         try{
             Hardware.RequireLegacy();
+            int hz=follow.IsChecked==true?Rate():ReadTarget(target);
             game.Inspect();
             if(!game.CanChange)throw new IOException(game.Reason);
-            var candidate=new TuneRun(game,(int)target.Value);
-            candidate.Next();
-            run=candidate;
+            var candidate=new TuneRun(game,hz);
+            candidate.Next();run=candidate;
             registered=RegisterHotKey(Handle,Hotkey,0x4003,(uint)Keys.B);
-            summary.Text="This test saves the latest comparison locally. Wait for the completion sound, then exit the game normally to advance. Alt+Tab during capture discards that sample.";
+            summary.Text="Captures are saved locally. Switching away from the game discards the active sample.";
             Prepared();
         }catch(Exception ex){if(run!=null)Pause(ex.Message);else hint.Text=ex.Message;}
     }
+    string Instructions(){
+        return run.Mode==5?"Select Dynamic in game and set "+run.Reader.Target+" FPS if available. Otherwise close the game and skip. ":
+            "Use DX12 and DLSS Super Resolution. Set frame generation "+(run.Mode==1?"off":"to "+run.Mode+"× if offered")+". ";
+    }
     void Prepared(){
-        paused=false;stop.Enabled=true;target.Enabled=start.Enabled=false;
-        state.ForeColor=Accent;
+        paused=false;gate.Reset();
+        state.Foreground=Bright;
         displayPasses=run.Passes;
         Progress((run.Mode-1.0)/displayPasses);
-        countdown=DateTime.MaxValue;play.Enabled=true;delayed.Enabled=false;skip.Enabled=run.Mode>1;
-        state.Text="Pass "+run.Mode+" / "+displayPasses+"    ·    "+TrialResult.Name(run.Mode)+"    ·    Ready to launch";
-        hint.Text="Launch the game in DX12. Turn DLSS Super Resolution on and Frame Generation "+(run.Mode==1?"off":"on at "+run.Mode+"x if offered")+". Load the same save. "+Prompt();
-        if(run.Mode==5)hint.Text="Choose Dynamic FG in game and set "+run.Reader.Target+" FPS if available. Otherwise close the game and skip. "+Prompt();
-        Actions();ShowRows(run.Rows,false);timer.Start();
+        countdown=DateTime.MaxValue;launchUntil=DateTime.MinValue;
+        step.Text="PASS "+run.Mode+" OF "+displayPasses+"    /    "+TrialResult.Name(run.Mode);
+        state.Text="Launch the game and load the same save";
+        hint.Text=Instructions()+Prompt();
+        Actions(true,false,true);ShowRows(run.Rows,false);timer.Start();
     }
-    string Prompt(){return registered?"Press Ctrl + Alt + B in gameplay. Wait for the chime, then exit normally.":"Alt+Tab to FrameDeck, choose Capture in 8 s and return to gameplay.";}
-    void Launch(object sender,EventArgs e){
+    string Prompt(){
+        return automatic.IsChecked==true?"Stay in the game for 12 seconds of active timing. Wait for the chime before exiting.":
+            registered?"Press Ctrl + Alt + B in gameplay. Wait for the chime before exiting.":
+            "Return to FrameDeck, choose Capture in 8 s and switch back to the game.";
+    }
+    void Launch(){
+        if(run==null||paused||run.Recorded||run.Reader.Recording||DateTime.UtcNow<launchUntil)return;
         try{
             Hardware.RequireLegacy();
             uint id;if(!uint.TryParse(game.AppId,out id)||Package.Verify(game)!=-run.Mode)throw new IOException("Settings changed. Restore the trial first.");
             game.Guard(false,true);
-            Process.Start("steam://rungameid/"+id);play.Enabled=false;
+            Process.Start("steam://rungameid/"+id);
+            launchUntil=DateTime.UtcNow.AddSeconds(20);Actions();
+            state.Text="Waiting for Steam";hint.Text=Instructions()+Prompt();
         }catch(Exception ex){hint.Text=ex.Message;}
     }
     bool Running(){
@@ -457,99 +432,140 @@ class Benchmark : FrameDialog {
         try{using(var p=Process.GetProcessById((int)pid))return string.Equals(p.MainModule.FileName,game.Exe,StringComparison.OrdinalIgnoreCase);}
         catch{return false;}
     }
-    void Delay(object sender,EventArgs e){countdown=DateTime.UtcNow.AddSeconds(8);delayed.Enabled=false;}
+    void Delay(){gate.Reset();countdown=DateTime.UtcNow.AddSeconds(8);Actions();}
     protected override void WndProc(ref Message m){
         if(m.Msg==0x312&&m.WParam.ToInt32()==Hotkey&&registered){StartSample();return;}
         base.WndProc(ref m);
     }
+    void Discard(string reason){
+        automatic.IsChecked=false;gate.Reset();countdown=DateTime.MaxValue;
+        run.Reader.Fail(reason);
+        state.Text="Capture paused";state.Foreground=Gold;
+        hint.Text=reason+" "+Prompt();
+        System.Media.SystemSounds.Hand.Play();
+    }
     void StartSample(){
-        countdown=DateTime.MaxValue;
+        countdown=DateTime.MaxValue;gate.Reset();
         if(paused||run==null||run.Recorded||run.Reader.Recording)return;
         try{
             var r=run.Reader;r.Poll();
-            if(!r.Ready||!GameFocused()){hint.Text="Wait for DLSS timing and bring the game to the foreground. "+Prompt();System.Media.SystemSounds.Hand.Play();return;}
+            if(!r.Ready||!GameFocused()){Discard("Wait for DLSS timing and bring the game to the foreground.");return;}
             var output=DisplayTarget.Foreground(r.Pid);
-            if(!run.SelectOutput(output,manualTarget)){
-                hint.Text=output.Device==""?"Game display unavailable. Return to gameplay and retry.":"Return to the first display and refresh rate, then retry.";
-                System.Media.SystemSounds.Hand.Play();return;
+            if(!run.SelectOutput(output,follow.IsChecked!=true)){
+                Discard(output.Device==""?"Game display unavailable. Return to gameplay and retry.":"Return to the first display and refresh rate, then retry.");return;
             }
-            outputLabel.Text=output.Label;target.Value=r.Target;
-            r.Arm();delayed.Enabled=false;System.Media.SystemSounds.Beep.Play();
+            outputLabel.Text=output.Label;target.Text=r.Target.ToString();
+            r.Arm();Actions();progressAt=DateTime.UtcNow;lastSeconds=0;
+            System.Media.SystemSounds.Beep.Play();
         }catch(Exception ex){Pause(ex.Message);}
     }
+    bool restorePending;
     void Tick(object sender,EventArgs e){
-        if(run==null||paused)return;
+        if(run==null)return;
         try{
+            if(restorePending){if(!Running())Stop();return;}
+            if(paused)return;
             var r=run.Reader;
-            if(!run.Recorded){
-                if(!r.Ready&&!r.Recording&&!play.Enabled&&!Running())play.Enabled=true;
-                if(r.Recording&&!GameFocused())r.Fail("Game left the foreground. Retry this pass.");
-                if(r.Recording&&!run.Output.SameMode(DisplayTarget.Foreground(r.Pid,false)))
-                    r.Fail("Game display or refresh rate changed. Retry on the same screen.");
-                bool capturing=r.Recording;
-                r.Poll();
-                if(r.Result!=null){
-                    run.Record();ShowRows(run.Rows,false);delayed.Enabled=skip.Enabled=play.Enabled=false;
-                    Progress((double)run.Mode/displayPasses);state.ForeColor=Mint;
-                    state.Text=TrialResult.Name(run.Mode)+" recorded    ·    Close the game normally";
-                    hint.Text=run.Mode<run.Passes?"The next mode will be prepared automatically after exit.":"After exit, FrameDeck will apply the best valid result.";
-                    System.Media.SystemSounds.Asterisk.Play();
-                }else if(r.Recording){
-                    Progress((run.Mode-1+r.Seconds/30.0)/displayPasses);
-                    state.Text=TrialResult.Name(run.Mode)+"   ·   Recording   ·   "+r.Seconds.ToString("F1")+" of 30 s";
-                    hint.Text="Stay in gameplay until the chime. The first two seconds are discarded.";
-                }else if(countdown!=DateTime.MaxValue){
-                    if(DateTime.UtcNow>=countdown)StartSample();
-                    else state.Text="Return to gameplay   ·   "+Math.Ceiling((countdown-DateTime.UtcNow).TotalSeconds)+" s";
-                }else if(r.Ready||r.Problem!=""){
-                    if(capturing)System.Media.SystemSounds.Hand.Play();
-                    Progress((run.Mode-1.0)/displayPasses);
-                    bool live=Running();
-                    play.Enabled=!live;delayed.Enabled=live&&r.Ready;
-                    state.Text=TrialResult.Name(run.Mode)+"   ·   "+(!live?"Relaunch to retry":r.Problem==""?"Ready to capture":"Sample discarded");
-                    hint.Text=r.Problem+" "+Prompt();
-                }
+            if(run.Recorded){if(!Running())Advance();return;}
+            DateTime now=DateTime.UtcNow;
+            bool capturing=r.Recording;
+            if(capturing&&!GameFocused())r.Fail("Game left the foreground. Retry this pass.");
+            if(r.Recording&&!run.Output.SameMode(DisplayTarget.Foreground(r.Pid,false)))
+                r.Fail("Display changed. Retry on the same screen.");
+            r.Poll();
+            if(r.Result!=null){
+                run.Record();ShowRows(run.Rows,false);Actions();
+                Progress((double)run.Mode/displayPasses);state.Foreground=Mint;
+                state.Text=TrialResult.Name(run.Mode)+" recorded    ·    Close the game normally";
+                hint.Text=run.Mode<run.Passes?"FrameDeck will prepare the next mode after exit.":"FrameDeck will apply the best valid result after exit.";
+                System.Media.SystemSounds.Asterisk.Play();return;
+            }
+            if(r.Recording&&r.Seconds>lastSeconds){lastSeconds=r.Seconds;progressAt=now;}
+            if(r.Recording&&(now-progressAt).TotalSeconds>10)r.Fail("Timing stopped. Check DX12 and the in-game overlay.");
+            if(r.Recording){
+                Progress((run.Mode-1+r.Seconds/30.0)/displayPasses);
+                state.Foreground=Bright;
+                state.Text=r.Seconds==0?"Warming up":TrialResult.Name(run.Mode)+"   ·   Recording   ·   "+r.Seconds.ToString("F1")+" of 30 s";
+                hint.Text="Play the same scene until the chime. The first two seconds are discarded.";
                 return;
             }
-            if(!Running())Advance();
+            if(capturing)Discard(r.Problem);
+            if(countdown!=DateTime.MaxValue){
+                if(now>=countdown)StartSample();
+                else state.Text="Return to gameplay   ·   "+Math.Ceiling((countdown-now).TotalSeconds)+" s";
+                return;
+            }
+            Progress((run.Mode-1.0)/displayPasses);
+            bool live=Running();
+            if(live)launchUntil=DateTime.MinValue;
+            bool waiting=!live&&now<launchUntil;
+            Actions(!live&&!waiting,live&&r.Ready,!live&&!waiting);
+            bool observe=live&&r.Ready&&automatic.IsChecked==true&&GameFocused();
+            if(gate.Ready(now,observe?r.Pid:0,r.Signals)){StartSample();return;}
+            if(observe&&!gate.Active){
+                state.Text="Waiting for matching frame timing";
+                hint.Text=Instructions()+"Check the in-game multiplier if timing does not start.";return;
+            }
+            if(observe){
+                state.Text=gate.Remaining==0?"Waiting for fresh frames":"Auto capture in "+gate.Remaining+" s";
+                state.Foreground=Violet;hint.Text="Stay in the same scene. If the menu is still open, turn off auto capture.";return;
+            }
+            state.Foreground=r.Problem!=""?Gold:Bright;
+            state.Text=waiting?"Waiting for Steam":!live?(r.Problem!=""||r.Ready?"Relaunch to retry":"Launch the game and load the same save"):
+                !r.Ready?"Waiting for DLSS timing":r.Problem==""?"Ready to capture":"Retry this pass";
+            hint.Text=(r.Problem!=""?r.Problem+" ":Instructions())+Prompt();
         }catch(Exception ex){Pause(ex.Message);}
     }
     void Advance(){
         if(run.Mode<run.Passes){run.Next();Prepared();return;}
         var rows=run.Rows;
         var best=run.Finish();
-        End();
+        End();Progress(1);
         ShowRows(rows,false);
-        state.ForeColor=best==null?Gold:Mint;
-        state.Text=best==null?"No valid comparison   ·   Original restored":"Applied "+TrialResult.Name(best.Mode)+"   ·   "+rows.Count+" measured passes";
-        hint.Text=best==null?"At least one matching generation pass is required.":(best.Mode==1?"Generation added too little benefit or missed the stability limits. Keep in-game FG off.":best.Mode==5?"The generation count varied. Use the same in-game Dynamic setting. This observation cannot confirm target tracking.":"Set in-game Frame Generation to "+TrialResult.Name(best.Mode)+" if the menu offers it. The score favors real frames and smoothness, with output credit capped at your target.")+" Restart to use this setting.";
+        step.Text="FINISHED    /    "+rows.Count+" RECORDED";
+        state.Foreground=best==null?Gold:Mint;
+        state.Text=best==null?"Original restored":"Selected "+TrialResult.Name(best.Mode);
+        hint.Text=best==null?"At least one matching generation pass is required. Try another run.":
+            (best.Mode==1?"Generation added too little benefit or missed the stability limits. Leave frame generation off.":
+             best.Mode==5?"Use the same Dynamic setting in game. The changing multiplier alone cannot prove display target tracking.":
+             "Set frame generation to "+TrialResult.Name(best.Mode)+" in game if offered. The score favors real frames and smoothness.")+
+             " Launch again to play with this setting.";
         try{BenchHistory.Save(home,game,rows);}catch{summary.Text+=" Results could not be saved.";}
     }
-    void Skip(object sender,EventArgs e){
-        if(run==null||run.Mode<=1||run.Recorded)return;
+    void Skip(){
+        if(paused||run==null||run.Mode<=1||run.Recorded||run.Reader.Recording)return;
         try{if(Running()){hint.Text="Close the game before skipping.";return;}Advance();}
         catch(Exception ex){Pause(ex.Message);}
     }
     void Pause(string why){
-        paused=true;timer.Stop();Release();
-        start.Enabled=play.Enabled=target.Enabled=delayed.Enabled=skip.Enabled=false;stop.Enabled=true;
-        Actions();Progress(0);state.ForeColor=Gold;
-        state.Text="Test stopped   ·   Restore original settings";hint.Text=why;
+        paused=true;restorePending=false;timer.Stop();Release();gate.Reset();
+        automatic.IsChecked=false;Actions();Progress(0);state.Foreground=Gold;
+        step.Text="RECOVERY";state.Text="Restore original settings";hint.Text=why;
         if(run!=null&&run.Mode==0){End();state.Text="Original restored   ·   No new setting applied";hint.Text=why;}
     }
     void Release(){if(registered){UnregisterHotKey(Handle,Hotkey);registered=false;}}
     void End(){
-        timer.Stop();Release();run=null;paused=false;Idle();
+        timer.Stop();Release();run=null;paused=restorePending=false;gate.Reset();Idle();
     }
-    void Stop(object sender,EventArgs e){
+    void Stop(){
         if(run==null)return;
-        try{run.Restore();End();state.Text="Original restored   ·   Test cancelled";ShowRows(BenchHistory.Load(home,game),true);}
-        catch(Exception ex){if(run!=null)Pause(ex.Message);else hint.Text="History unavailable.";}
+        try{
+            if(Running()){
+                Pause("Exit the game normally. FrameDeck will restore the original settings after it closes.");
+                state.Text="Waiting to restore";restorePending=true;timer.Start();return;
+            }
+            run.Restore();End();state.Text="Original restored   ·   Test cancelled";History();
+        }catch(Exception ex){if(run!=null)Pause(ex.Message);else hint.Text="History unavailable.";}
     }
     void ClosingTrial(object sender,FormClosingEventArgs e){
         if(run!=null&&e.CloseReason==CloseReason.UserClosing){
-            Stop(sender,e);
-            if(run!=null)e.Cancel=MessageBox.Show(this,"Could not restore. Close the game first. Exit anyway and leave the temporary trial active until you use Restore trial?","Benchmark",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes;
+            Stop();
+            if(run!=null){
+                timer.Stop();
+                e.Cancel=!FlowDialog.Confirm(this,"Leave temporary settings active?",
+                    "FrameDeck could not restore yet. Stay here and close the game normally to restore your original settings. If you leave, use Restore trial in the library later.","Leave trial active");
+                if(e.Cancel&&restorePending)timer.Start();
+            }
         }
     }
 }

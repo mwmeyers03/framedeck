@@ -75,7 +75,7 @@ partial class Deck : Form {
     }
     bool diskStopped;
     void HaltMonitoring(){
-        diskStopped=true;MarkWatchReady(false);CancelReads();updatePage=null;
+        GameArt.Stop();diskStopped=true;MarkWatchReady(false);CancelReads();updatePage=null;
         Notify("Disk error. Monitoring stopped. Exclude the affected drive before scanning again.");
     }
     void WatchGame(object sender,EventArgs e){
@@ -133,11 +133,11 @@ partial class Deck : Form {
         if(!Hardware.Current.Legacy||!AutoInstall.Load(Home).AllowNeural)return;
         bool enable=!Neural.Enabled(Home)||!AutoNR.Enabled;
         string msg=enable?"Enable automatic Neural Rendering tests for managed Encore games?\n\n• Install the pinned NR runtime where needed (254 MiB per game). Request preset K, hide the overlay and back up the settings.\n• Assign F7 to stats and F8 to NR unless custom bindings conflict.\n• While a supported game has focus, send its F8 shortcut, verify the change and keep the better setting. Check that F8 is free in the game.\n\nClose games before setup. Use only for permitted offline play.":"Pause Neural setup and automatic comparisons? Saved choices and shortcuts stay installed. Unfinished trials recover after game exit.";
-        if(MessageBox.Show(this,msg,"FrameDeck   /   Neural setup",MessageBoxButtons.OKCancel,MessageBoxIcon.Information)!=DialogResult.OK)return;
+        if(!FlowDialog.Confirm(this,"Neural Rendering tests",msg,enable?"Enable tests":"Pause tests"))return;
         try{
             Neural.Enroll(Home,enable);AutoNR.Enable(enable);UpdateAuto();
             if(enable)Scan();else Notify("Neural setup and comparisons paused.");
-        }catch(Exception ex){MessageBox.Show(this,ex.Message);}
+        }catch(Exception ex){FlowDialog.Notice(this,"Action stopped",ex.Message);}
     }
     string encoreZip=Encore.DefaultZip();
     bool SelectEncore(){
@@ -145,14 +145,14 @@ partial class Deck : Form {
         using(var d=new System.Windows.Forms.OpenFileDialog{Title="Select "+Encore.ZipName,Filter="Encore package|"+Encore.ZipName,RestoreDirectory=true}){
             if(d.ShowDialog(this)==DialogResult.OK){encoreZip=d.FileName;return true;}
         }
-        if(MessageBox.Show(this,"Open the RTX Encore 2.7.0 release page? Save the original ZIP beside FrameDeck or in Downloads.","Encore",MessageBoxButtons.YesNo)==DialogResult.Yes)Process.Start(Encore.Release);
+        if(FlowDialog.Confirm(this,"Get RTX Encore","Open the RTX Encore 2.7.0 release page? Save the original ZIP beside FrameDeck or in Downloads.","Open release"))Process.Start(Encore.Release);
         return false;
     }
     void SwitchEncore(){
         var g=Selected;
         bool coexist=Encore.KnownLayout(g);
         if(busy||g==null||!(g.EncoreReady||g.Ready||g.CanChange||coexist)||!Encore.Candidate(g))return;
-        try{if(!Hardware.Current.Legacy||!SelectEncore())return;}catch(Exception ex){MessageBox.Show(this,ex.Message);return;}
+        try{if(!Hardware.Current.Legacy||!SelectEncore())return;}catch(Exception ex){FlowDialog.Notice(this,"Action stopped",ex.Message);return;}
         if(coexist&&!Confirm(g,"This game already uses UE4SS or an ASI loader. Add Encore alongside it without replacing the existing mods? They can conflict. Remove Encore if the game stops working."))return;
         if(!Confirm(g,"Use RTX Encore 2.7.0 Dynamic following the game monitor? Any managed SM86 installation will be backed up for rollback. This third-party DLL runs inside the game and can crash or add lag. Only use where permitted in offline games without anti-cheat. Timing logs stay local.\n\n"+encoreZip))return;
         Execute(g,delegate{Encore.Install(g,encoreZip,coexist);AutoInstall.Hold(Home,g,false);g.Inspect();
@@ -190,7 +190,7 @@ partial class Deck : Form {
         }
         if(!SelectEncore())return false;
         string note="Automatically choose the frame generator on each scan?\n\n• Use Encore Dynamic in reviewed offline games.\n• For supported old runtime sets, download a verified NVIDIA SDK and back up originals before upgrading.\n• Add LSFG Adaptive profiles for eligible fallback games. Lossless Scaling may restart to load changes.\n\nOnly proceed if you trust this release and the games permit mods. Protected titles, custom profiles and excluded drives are skipped.\n\n"+encoreZip;
-        if(MessageBox.Show(this,note,"Enable automatic installation",MessageBoxButtons.OKCancel,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.OK)return false;
+        if(!FlowDialog.Confirm(this,"Enable Auto setup",note,"Enable Auto setup"))return false;
         AutoInstall.Save(Home,encoreZip,true,true);UpdateAuto();return true;
     }
     void ToggleAuto(object sender,EventArgs e){
@@ -198,13 +198,13 @@ partial class Deck : Form {
         try{
             bool enable=!AutoInstall.Enabled(Home);
             if(!enable&&!AutoInstall.Full(Home)){
-                var answer=MessageBox.Show(this,"Upgrade to Auto setup? Select No to turn automation off, or Cancel to keep the previous mode.","Auto setup",MessageBoxButtons.YesNoCancel);
+                var answer=FlowDialog.Request(this,"Auto setup","Upgrade your previous automation settings or turn them off. Cancel keeps your current settings.","Upgrade","Turn off");
                 if(answer==DialogResult.Cancel)return;
                 enable=answer==DialogResult.Yes;
             }
             if(!SetAuto(enable))return;
             if(enable)Scan();else Notify("Automatic installation off. Existing game files are unchanged.");
-        }catch(Exception ex){MessageBox.Show(this,ex.Message,"Automatic installation");}
+        }catch(Exception ex){FlowDialog.Notice(this,"Automatic installation",ex.Message);}
     }
 
 
@@ -230,7 +230,7 @@ partial class Deck : Form {
             try{
                 if(busy){Notify("Wait for the scan to finish.");return;}
                 var keys=games.Where(VerifiedEncore).Select(x=>x.Name+"\n"+Neural.Shortcuts(x,false)).ToArray();
-                MessageBox.Show(keys.Length==0?"No managed Encore games loaded.":String.Join("\n\n",keys),"FrameDeck   /   In-game shortcuts");
+                FlowDialog.Notice(this,"In-game shortcuts",keys.Length==0?"No managed Encore games loaded.":String.Join("\n\n",keys));
             }catch(Exception ex){MessageBox.Show(ex.Message,"In-game shortcuts");}
         });
         menu.Items.Add("Exit FrameDeck",null,delegate{if(busy)RestoreDeck();Close();});
@@ -240,7 +240,7 @@ partial class Deck : Form {
         tray.BalloonTipClicked+=delegate{RestoreDeck();};
         Resize+=delegate{if(WindowState==FormWindowState.Minimized)CancelLaunch();else if(Visible)tray.Visible=false;};
         watch.Tick+=WatchGame;
-        FormClosed+=delegate{rendererWatch.Dispose();StopWake();MarkWatchReady(false);CancelReads();if(typing!=null)typing.Stop();watch.Dispose();tray.Visible=false;tray.Dispose();menu.Dispose();};
+        FormClosed+=delegate{GameArt.Stop();rendererWatch.Dispose();StopWake();MarkWatchReady(false);CancelReads();if(typing!=null)typing.Stop();watch.Dispose();tray.Visible=false;tray.Dispose();menu.Dispose();};
         if(!playNow)RefreshDetails();
         Action startup=delegate{
             StartWake();
@@ -280,35 +280,23 @@ partial class Deck : Form {
         if(busy||checkingLaunch)return;
         var volumesFound=Catalog.Volumes();
         var current=primaryOnly?volumesFound.Except(File.ReadAllLines(prefs),StringComparer.OrdinalIgnoreCase).ToList():drives;
-        using(var d=new Form{Text="Local drives  /  FrameDeck",ClientSize=new Size(500,490),AutoScroll=true,StartPosition=FormStartPosition.CenterParent,BackColor=Ink,ForeColor=Color.White,Font=Font,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false}){
-            var explain=new Label{Text="Choose drives to scan for games",Font=new Font("Segoe UI",15,FontStyle.Bold),Left=22,Top=19,Width=460,Height=36};
-            var hint=new Label{Text="Uncheck any failing drive. Excluded libraries can still appear as cached entries from the Steam index. Network shares are skipped.",Left=24,Top=65,Width=455,Height=67,ForeColor=Gold};
-            var boxes=new CheckedListBox{Left=24,Top=134,Width=452,Height=141,CheckOnClick=true,BackColor=PanelColor,ForeColor=Color.White,Font=new Font("Segoe UI",12)};
-            foreach(string drive in volumesFound)boxes.Items.Add(drive,current.Contains(drive)||current.Count==0&&!File.Exists(prefs));
-            var keep=new CheckBox{Text="Remember excluded drive letters on this PC",Checked=true,Left=24,Top=282,Width=456,Height=34};
-            bool wasAuto=AutoInstall.Enabled(Home);
-            var doAuto=new CheckBox{Text=wasAuto&&!AutoInstall.Full(Home)?"Previous automation enabled (upgrade in Settings)":Hardware.Current.Legacy?"Auto setup • Encore Dynamic or LSFG Adaptive":"Auto setup • External profiles only",Checked=wasAuto,ForeColor=Mint,Left=24,Top=323,Width=455,Height=32};
-            var other=new CheckBox{Text=WatchingStores?"Non-Steam games already in Game watch":"Include non-Steam games for this session (library only)",Checked=WatchingStores||browseDrives.Length!=0,Enabled=!WatchingStores,Left=24,Top=357,Width=455,Height=38};
-            var ok=new Button{Text="Scan selected",Left=264,Top=416,Width=210,Height=42,BackColor=Mint,ForeColor=Ink,FlatStyle=FlatStyle.Flat};
-            ok.Click+=delegate{if(boxes.CheckedItems.Count>0)d.DialogResult=DialogResult.OK;else MessageBox.Show(d,"Choose at least one local drive.");};
-            var cancel=new Button{Text="Cancel",Left=24,Top=416,Width=129,Height=42,FlatStyle=FlatStyle.Flat,DialogResult=DialogResult.Cancel};
-            boxes.AccessibleName="Drives to scan";
-            d.CancelButton=cancel;d.AcceptButton=ok;d.Controls.AddRange(new Control[]{explain,hint,boxes,keep,doAuto,other,ok,cancel});
-            d.MaximumSize=Screen.FromControl(this).WorkingArea.Size;
+        bool wasAuto=AutoInstall.Enabled(Home);
+        var selected=current.Count==0&&!File.Exists(prefs)?volumesFound.ToArray():current.ToArray();
+        using(var d=new LibrarySetup(volumesFound.ToArray(),selected,wasAuto,wasAuto&&!AutoInstall.Full(Home),WatchingStores,browseDrives.Length!=0)){
             if(d.ShowDialog(this)!=DialogResult.OK)return;
-            if(doAuto.Checked!=wasAuto){
-                try{if(!SetAuto(doAuto.Checked))Notify("Auto disabled. Scan only.");}
-                catch(Exception ex){MessageBox.Show(this,ex.Message,"Auto setting unchanged");if(wasAuto)return;}
+            if(d.Automatic!=wasAuto){
+                try{if(!SetAuto(d.Automatic))Notify("Auto disabled. Scan only.");}
+                catch(Exception ex){FlowDialog.Notice(this,"Auto setting unchanged",ex.Message);if(wasAuto)return;}
             }
-            primaryOnly=false;drives=boxes.CheckedItems.Cast<string>().ToList();
-            browseDrives=other.Enabled&&other.Checked?drives.ToArray():new string[0];
+            primaryOnly=false;drives=d.Selected.ToList();
+            browseDrives=d.Browse?drives.ToArray():new string[0];
             if(steamWatch!=null&&steamWatch.Drives.Any(root=>!drives.Contains(root,StringComparer.OrdinalIgnoreCase))){
                 StopWatch();Notify("Steam watch stopped. Enable it in Settings to use the revised drives.");
             }
             try{
-                if(keep.Checked){Directory.CreateDirectory(Path.GetDirectoryName(prefs));File.WriteAllLines(prefs,volumesFound.Except(drives));}
+                if(d.Remember){Directory.CreateDirectory(Path.GetDirectoryName(prefs));File.WriteAllLines(prefs,volumesFound.Except(drives));}
                 else if(File.Exists(prefs))File.Delete(prefs);
-            }catch{MessageBox.Show("These choices apply to this session only.");}
+            }catch{FlowDialog.Notice(this,"FrameDeck","These choices apply to this session only.");}
             Scan();
         }
     }
@@ -336,7 +324,7 @@ partial class Deck : Form {
         profileWrite=File.GetLastWriteTimeUtc(Lossless.FileName);
         var roots=new List<string>(drives);var folders=new List<string>(extra);
         preferred=Selected;
-        busy=true;CancelReads();RetireLibrary();BusyState();
+        GameArt.Stop();busy=true;CancelReads();RetireLibrary();BusyState();
         Notify((browseOnly?"Finding launcher games on ":"Checking libraries on ")+String.Join(", ",roots)+" …");
         var worker=new System.ComponentModel.BackgroundWorker();
         worker.DoWork+=delegate(object sender,System.ComponentModel.DoWorkEventArgs e){
@@ -366,7 +354,7 @@ partial class Deck : Form {
             if(IsDisposed)return;
             games=e.Error==null?(List<Game>)e.Result:browseOnly?previous:new List<Game>();
             RefreshEnrollment();
-            if(e.Error==null){diskStopped=false;inventoryLoaded=true;}
+            if(e.Error==null){diskStopped=false;inventoryLoaded=true;GameArt.Configure(roots,HaltMonitoring);}
             else if(Game.DiskFault(e.Error))HaltMonitoring();
             else if(browseOnly)inventoryLoaded=true;
             else if(steamWatch!=null){steamWatch=null;watchStatus="Review your library before enabling Steam watch again.";MarkWatchReady(false);}
@@ -407,7 +395,7 @@ partial class Deck : Form {
         using(var d=new FolderBrowserDialog{Description="Choose a local Steam library or parent folder of games.",ShowNewFolderButton=false}){
             if(d.ShowDialog()!=DialogResult.OK)return;
             if(!drives.Any(r=>Catalog.Under(d.SelectedPath,r))||Directory.GetParent(d.SelectedPath)==null){
-                MessageBox.Show("Use Drives to enable the local disk, then choose a library folder.");return;
+                FlowDialog.Notice(this,"FrameDeck","Use Drives to enable the local disk, then choose a library folder.");return;
             }
             if(!extra.Contains(d.SelectedPath))extra.Add(d.SelectedPath);
             filling=true;search.Clear();filling=false;filter=0;Scan();
@@ -432,6 +420,7 @@ partial class Deck : Form {
             return LaunchPadApps.Picker(g)??"Library only";
         }
         if(!Hardware.Current.Legacy&&g.FoundFG&&Hardware.Current.Native&&!g.HasEncore&&!g.Blocked&&!g.Incomplete&&!g.Deferred&&g.External=="")return "Native DLSS-G candidate";
+        if(g.ManualScaling)return "LSFG "+g.Scaling.Target+"  ·  Manual start";
         if(g.ReviewScaling)return g.HasEncore?"Check Encore + LSFG":"Check LSFG";
         if(g.External!="")return g.External+(g.Deferred?" (cached)":"");
         if(g.Deferred)return "Cached";
@@ -531,6 +520,7 @@ partial class Deck : Form {
         if(g!=null&&g.BrowseOnly){
             primary.Enabled=choose.Enabled=factor.Enabled=factor.Visible=lsfg.Enabled=false;
             if(!g.RestoreOriginals)undo.Enabled=false;
+            lsfg.Enabled=g.CanSelectExternal||!g.Deferred&&g.External!="";
             if(g.Current>=0)benchmark.Enabled=false;
             if(!g.ReviewLaunch&&!g.RecompListing){
                 reason.Text=Hardware.Current.Guide(g);activity.Text="";
@@ -545,32 +535,32 @@ partial class Deck : Form {
     void ResumeAuto(){
         var g=Selected;
         if(busy||!CanResume(g)||!Confirm(g,"Let Auto setup choose again for this game? This will rescan your selected libraries."))return;
-        try{AutoInstall.Hold(Home,g,false);Scan();}catch(Exception ex){MessageBox.Show(this,ex.Message);}
+        try{AutoInstall.Hold(Home,g,false);Scan();}catch(Exception ex){FlowDialog.Notice(this,"Action stopped",ex.Message);}
     }
     void OpenLossless(object sender,EventArgs e){
-        var g=Selected;if(busy||g==null)return;
+        var g=Selected;if(busy||checkingLaunch||diskStopped||g==null||g.Deferred||!lsfg.Enabled)return;
         if(g.HasEncore){RestoreRuntime(true);return;}
         try{using(var dialog=new Fallback(g))dialog.ShowDialog(this);}
-        catch(Exception ex){MessageBox.Show(this,ex.Message,"LSFG Adaptive");}
+        catch(Exception ex){FlowDialog.Notice(this,"LSFG Adaptive",ex.Message);}
         finally{RefreshGame(g);}
     }
     void RunBenchmark(object sender,EventArgs e){
         var g=Selected;if(busy||g==null)return;
         if(g.HasEncore){
             try{Section(2);}
-            catch(Exception ex){MessageBox.Show(this,ex.Message);}
+            catch(Exception ex){FlowDialog.Notice(this,"Action stopped",ex.Message);}
             return;
         }
         if(!Package.Managed(g))return;
         try{using(var dialog=new Benchmark(g,Home))dialog.ShowDialog(this);}
-        catch(Exception ex){MessageBox.Show(this,ex.Message,"Benchmark");}
+        catch(Exception ex){FlowDialog.Notice(this,"Benchmark",ex.Message);}
         finally{RefreshGame(g);}
     }
     void OpenFolder(object sender,EventArgs e){
         var g=Selected;
         if(g==null||g.Deferred)return;
         try{string path=g.Dir??g.Root;Game.CheckPath(path);if(Directory.Exists(path))Process.Start(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),"explorer.exe"),"\""+path+"\"");}
-        catch(Exception ex){MessageBox.Show(ex.Message);}
+        catch(Exception ex){FlowDialog.Notice(this,"Action stopped",ex.Message);}
     }
     void Pick(object sender,EventArgs e){
         using(var d=new System.Windows.Forms.OpenFileDialog{Filter="Mod archive (*.zip)|*.zip",Title="Select "+Package.ZipName})
@@ -578,20 +568,20 @@ partial class Deck : Form {
                 try{
                     if(AutoInstall.Read(Home)!=null&&!AutoInstall.Dynamic(Home))AutoInstall.Save(Home,d.FileName);
                     zip=d.FileName;RefreshDetails(false);
-                }catch(Exception ex){MessageBox.Show(this,ex.Message,"ZIP unchanged");}
+                }catch(Exception ex){FlowDialog.Notice(this,"ZIP unchanged",ex.Message);}
             }
     }
     void OpenNvidia(object sender,EventArgs e){
         string file=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),@"NVIDIA Corporation\NVIDIA App\CEF\NVIDIA App.exe");
         try{if(!File.Exists(file))throw new IOException();Process.Start(file);}
-        catch{MessageBox.Show("Open NVIDIA App from the Start menu, then select Graphics.");}
+        catch{FlowDialog.Notice(this,"FrameDeck","Open NVIDIA App from the Start menu, then select Graphics.");}
     }
     bool Confirm(Game g,string question){
-        return MessageBox.Show(this,question+"\n\n"+g.Exe,"FrameDeck · "+g.Name,MessageBoxButtons.OKCancel,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)==DialogResult.OK;
+        return FlowDialog.Confirm(this,g.Name,question+(g.Exe==null?"":"\n\n"+g.Exe),"Continue");
     }
     void Execute(Game g,Func<string> action){
-        try{UseWaitCursor=true;string msg=action();if(msg!=null)MessageBox.Show(this,msg,"FrameDeck");}
-        catch(Exception ex){MessageBox.Show(this,ex.Message,"Operation stopped");}
+        try{UseWaitCursor=true;string msg=action();UseWaitCursor=false;if(msg!=null)FlowDialog.Notice(this,g.Name,msg);}
+        catch(Exception ex){FlowDialog.Notice(this,"Operation stopped",ex.Message);}
         finally{UseWaitCursor=false;g.Decision="";RefreshGame(g);}
     }
     void Apply(object sender,EventArgs e){

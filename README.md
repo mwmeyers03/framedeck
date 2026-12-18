@@ -12,7 +12,18 @@ Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
 
-## Version 30 · Library and settings
+## Version 31 · Game setup
+
+Choose a game and open **Game setup** for graphics options, frame pacing, external profiles and recovery. Press **Ctrl+K** and type **Benchmark**, **Analyze CSV** or **LSFG** followed by the game name to go straight to the tool.
+
+- **Benchmark** opens Performance on a verified Encore installation, the guided multiplier comparison on an editable SM86 installation, or a local timing report for other installed games. **Analyze CSV** reads a saved PresentMon or compatible CapFrameX export from a single process and swap chain. It summarizes long frames, percentiles and time above the primary display's frame budget. This cannot prove displayed FPS, generated frames, latency or the cause of a hitch.
+- **Game art** loads local Steam, Epic and RecompLauncher cache entries, supported Xbox and GOG images, nearby artwork or verified executable icons in the background. FrameDeck draws a matching cover and banner while loading or when art is unavailable. No online artwork lookup is required.
+- **Play** now recognizes the Epic v2 installation log, including updates and separate add-ons. Verified RecompLauncher and GOG Galaxy titles use their own clients. Incomplete setup or an unverified location may offer **Open** instead. FrameDeck never runs a setup script or game command from the artwork cache.
+- **Lossless Scaling** can store separate 240 FPS Adaptive targets for multiple games, even when the executable filenames match. Select the actual rendering EXE. The target is a request to Lossless Scaling and does not guarantee output or game compatibility.
+
+[Benchmark walkthrough](benchmark-preview.png) · [Sample frame pacing report](report-preview.png)
+
+## Library and settings
 
 - **Play via** sends a verified launch request to the store. **Open** takes you to a launcher where you choose the game. **Find launcher** helps when a shortcut is missing.
 - On a managed Encore game, use **Overview**, **Performance**, **Session** or **Auto tune** under the banner. **Ctrl+1** through **Ctrl+4** select those tabs. Overview distinguishes estimated output from frames rendered by the game. Target percentages use software presentation samples and require at least five samples and a verified target.
@@ -23,7 +34,7 @@ Run **build.cmd test** to compile and run the synthetic tests. They use temporar
 
 1. Choose your drives in **Manage libraries**. Select **Include non-Steam games for this session** or use **Launchers → Find games** after your first scan. This searches selected drives for supported stores, local game folders and Steam shortcut targets. No launcher account or automatic graphics setup is required.
 2. In **Launchers**, choose **View games** on a store card using its game count. Its count excludes cached entries. Search within that store, use the arrow keys to select a game and press **Enter** on the game list. Press **Esc** to clear the filter.
-3. **Play** sends a checked request to Steam, Epic or Ubisoft. **Open** starts an available launcher so you can pick the game there. For example, **Ctrl+K → play Astral Chain** can offer **Open RecompLauncher**. Other titles may require starting the game manually. Opening a launcher cannot confirm a successful game launch or FPS.
+3. **Play** sends a checked request to Steam, Epic, Ubisoft, GOG Galaxy or RecompLauncher. **Open** starts an available launcher so you can pick the game there. For example, **Ctrl+K → play Astral Chain** can offer **Play via RecompLauncher** after setup. Other titles may require starting the game manually. Opening a launcher cannot confirm a successful game launch or FPS.
 
 **Library only** lasts until you exit FrameDeck. **Refresh games** updates those entries. They stay out of automatic installation, live tuning and automatic Lossless Scaling startup. Existing settings in games and external apps stay in effect. **Watch non-Steam games** is a separate opt-in for ongoing discovery and setup. When that watch is already on, choose **View non-Steam games** instead. **F5** runs the normal library scan, including any existing Auto setup permissions.
 
@@ -48,9 +59,9 @@ After an update, reopen **Launchers** to refresh Windows shortcuts. The app chec
 
 ## Version 26 · Play and Launchers
 
-Choose a game and press **Play**, or press **Ctrl+K** and search for **play** followed by its name. FrameDeck checks the installation again before handing the title to Steam, Epic Games Launcher or Ubisoft Connect. A missing or ambiguous store record can hide the action. Press F5 after an update.
+Choose a game and press **Play**, or press **Ctrl+K** and search for **play** followed by its name. FrameDeck checks the installation again before handing the title to Steam, Epic Games Launcher, Ubisoft Connect, GOG Galaxy or RecompLauncher. A missing or ambiguous store record can hide the action. Press F5 after an update.
 
-**Launchers** opens supported apps from recognized Windows shortcuts. It ignores unexpected targets and custom arguments. GOG Galaxy, Playnite, Battle.net and RecompLauncher open the app for you to choose a game. Run `FrameDeck.exe --list-launchers` with redirected stdout for a read-only inventory.
+**Launchers** opens supported apps from recognized Windows shortcuts. It ignores unexpected targets and custom arguments. Use **Open** to choose a game in the launcher, including apps such as Battle.net and Playnite. Run `FrameDeck.exe --list-launchers` with redirected stdout for a read-only inventory.
 
 ### Longshot 4× on a desktop RTX 3080
 
@@ -169,7 +180,7 @@ In **Settings**, enable **Auto setup** with the original [Encore 2.7.0 ZIP](http
 ## Library and live performance
 
 * Use **Ctrl+K** for quick find. Type a title, initials, **Performance FFVII**, **GTA** or **Settings**, then use the arrow keys and Enter. **Ctrl+F** searches library metadata. **Esc** returns to the previous view or clears filters.
-* **Library** uses available Steam art from the system drive’s local cache. Missing artwork falls back to initials. No external artwork requests are made. **Configured** includes LSFG, Encore and SM86 profiles. A cached listing does not verify current game files. **+** adds a library and **F5** rescans the selected drives.
+* **Library** uses local covers and banners. Missing artwork falls back to a title-specific illustration. No external artwork requests are made. **Configured** includes LSFG, Encore and SM86 profiles. A cached listing does not verify current game files. **+** adds a library and **F5** rescans the selected drives.
 * **Overview** shows rolling 30-second frame timing from Encore’s CSV. **Performance** expands this with 1% lows, P99, input and output dimensions, the configured generation mode and Neural Rendering results. The estimated rate uses each source interval’s logged multiplier. A 1× interval contributes only one frame. Mixed samples are labelled. A live badge identifies an active session, including menus. Prior data is marked separately.
 * **Auto tune** shows per-game results, recovery and retests. The ••• menu on the banner groups file and mod management. **Settings** contains the global automation switches. Paused games stay paused. Close the game before restoring or retesting.
 * **Launchers** shows renderer reports. **To tray** hides the window and stops chart rendering while the enabled monitors continue. Reopen it from the purple FrameDeck icon. Nothing about the redesign requires reinstallation of the game mods.
@@ -266,9 +277,9 @@ FrameDeck prefers **RTX Encore Dynamic** for eligible offline games with a recen
 
 **Benchmark** appears for a verified, editable SM86 installation. Close the game, select its entry and check the target Hz. The primary display supplies the initial rate. When the game has focus, the first capture follows its monitor unless you entered a custom target. Fractional modes reported as 239 Hz are treated as 240. Check the target when using multiple displays or if detection fails.
 
-1. Click **Start auto tune**. Start the game normally or choose **Play via Steam**. Use the same DX12 offline save, graphics preset, resolution and DLSS Super Resolution setting for every pass. Allow shaders to finish compiling. Keep dynamic resolution off. For the baseline, turn in-game Frame Generation off. The mod loader remains installed for timing.
-2. In gameplay press **Ctrl + Alt + B**, or choose **Capture in 8 s** and return to the game. Play through a repeatable section. After a two-second warmup FrameDeck measures 30 seconds. It checks the foreground process and rejects gaps, wrong frame counts and resolution changes. The success chime means the pass is complete. If sound is muted, check the app after about 35 seconds.
-3. Exit the game normally after each pass. The next configuration loads on restart. Turn FG on for 2x, 3x and 4x, matching the menu multiplier where available. Use **Skip pass** with the game closed for unsupported modes. If the mod never produces a timing session with DLSS on, use **Stop + restore** or **LSFG fallback**.
+1. Click **Start benchmark**. Start the game normally or choose **Launch via Steam**. Use the same DX12 offline save, graphics preset, resolution and DLSS Super Resolution setting for every pass. Allow shaders to finish compiling. Keep dynamic resolution off. For the baseline, turn in-game Frame Generation off. The mod loader remains installed for timing.
+2. Optional automatic capture starts after 12 seconds of continuous active timing in the focused game. Menus can trigger it. For a precise start, leave automatic capture off and press **Ctrl + Alt + B** in gameplay, or choose **Capture in 8 s** and return to the game. Play through a repeatable section. After a two-second warmup FrameDeck measures 30 seconds. It checks the foreground process and rejects gaps, wrong frame counts and resolution changes. The success chime means the pass is complete. If sound is muted, check the app after about 35 seconds.
+3. Exit the game normally after each pass. The next configuration loads on restart. Turn FG on for 2x, 3x and 4x, matching the menu multiplier where available. Use **Skip pass** with the game closed for unsupported modes. If the mod never produces a timing session with DLSS on, use **Stop and restore** before trying **Lossless Scaling**.
 4. A fifth pass appears for Streamline 2.11+ within the 2.x series. **Game** sets `MaxGeneratedFrames=0` to let the game and runtime choose. Select **Dynamic** and the target in game if offered. Skip this pass otherwise. Version alone cannot establish support. The test requires at least two different FG multipliers each observed on 3% of real frames. A varying count alone cannot prove the game targets your refresh rate. FrameDeck never forces 6x. See [Streamline modes](https://github.com/NVIDIA-RTX/Streamline/blob/main/docs/ProgrammingGuideDLSS_G.md) and [SM86 options](https://github.com/sdli1995/dlssg_for_sm86/blob/main/docs/INSTALL.en.md).
 5. After the final exit FrameDeck restores the original configuration, then applies the best qualifying setting with **Undo** if different. Check the game's own FG menu again. An interrupted trial has **Restore trial** in the library. Use this version to restore before opening earlier versions. A closed game and intact managed files are required.
 
@@ -278,13 +289,19 @@ The scoring heuristic gives up to 55 points for estimated output capped at the t
 
 Only the latest comparison per game is stored in `%LOCALAPPDATA%\FrameDeck\Benchmarks`. Old scores are display-only. SM86 appends detailed logs to `dlssg_sm86\logs\frame_timing.txt` inside the game. Logs may contain local paths. Keep them private. Normal profiles disable detailed timing.
 
-## LSFG Adaptive fallback
+## LSFG Adaptive
 
-If the mod fails, select **LSFG Adaptive**. Requires a separately installed copy of [Lossless Scaling](https://store.steampowered.com/app/993090/Lossless_Scaling/) with the 3.2.2-style profile schema. Check the mode and shortcut shown. Use a windowed or borderless game and turn off any other frame generation first.
+Use **Game setup → Set up LSFG** with the game and Lossless Scaling closed. Pick **240** or your display rate. Check the EXE, then choose **Save profile**. For games with several executables, FrameDeck favors a unique shipping renderer and excludes common launchers and anti-cheat helpers. Each profile matches a full path. Only the focused game can use the active scaling session.
 
-For automatic activation, fully exit the game and Lossless Scaling including the tray icon. Select **Save Auto Scale** and confirm the rendering executable. This creates a per-game adaptive LSFG 3 profile using the selected target and no additional spatial upscaling. It switches managed FG to Off. Restart Lossless Scaling and focus the game. Check its overlay. Auto Scale relies on Lossless Scaling's own filters. Each target stays fixed until updated here. Actual performance depends on hardware and the game.
+A local `dinput8.dll` may handle controller input or load another mod. Its name cannot tell FrameDeck what else it loads. FrameDeck preserves the file and flags possible conflicts. Check other mods before setting up external scaling. A detected second generator or an unresolved installation still needs attention.
 
-FrameDeck backs up `settings.xml` beside the original before replacing it. **Remove profile** removes the matching FrameDeck entry and can allow automatic installation again. Other profiles are preserved. Restart Lossless Scaling after changes. Recognized matching Auto Scale rules block enabling managed FG. Custom filters, manual toggles and in-game FG cannot all be detected. Avoid stacking generators. FrameDeck never force-quits a game or utility.
+**Protected and online games** can offer an explicit external profile, including Fortnite when the rendering EXE is verified. Use it only if permitted, with other frame generation turned off. FrameDeck does not install a mod in a protected game or automatically start the helper for it. A saved Auto Scale rule can still activate whenever Lossless Scaling is already running. Open the helper separately and check its overlay. If a game blocks it, stop. [Epic does not certify third-party tools](https://www.epicgames.com/help/c-34254770/c-40491939/a15028164).
+
+This feature requires a separately installed copy of [Lossless Scaling](https://store.steampowered.com/app/993090/Lossless_Scaling/) with the 3.2.2-style profile schema. Check the mode and shortcut shown. Use a windowed or borderless game and turn off any other frame generation first.
+
+For automatic activation, fully exit the game and Lossless Scaling including the tray icon. Select **Save profile** and confirm the rendering executable. This creates a per-game adaptive LSFG 3 profile using the selected target and no additional spatial upscaling. It switches managed FG to Off. Restart Lossless Scaling and focus the game. Check its overlay. Auto Scale relies on Lossless Scaling's own filters. Each target stays fixed until updated here. Actual performance depends on hardware and the game.
+
+FrameDeck backs up `settings.xml` beside the original before replacing it. **Remove profile** deletes that FrameDeck entry and pauses automatic setup for the game. Other profiles are preserved. Restart Lossless Scaling after changes. Recognized matching Auto Scale rules block enabling managed FG. Custom filters, manual toggles and in-game FG cannot all be detected. Avoid stacking generators. FrameDeck never force-quits a game or utility.
 
 ## Scanning and preferences
 

@@ -6,6 +6,46 @@ using System.Xml.Linq;
 
 static class ScalingTests {
     static void Check(bool ok,string why){if(!ok)throw new Exception("LSFG readiness: "+why);}
+    static void ManualScaling(string home,Game scan,string file){
+        int value;
+        Check(FlowDialog.TargetValid("240",out value)&&value==240,"manual rate");
+        foreach(var bad in new[]{"","0","29","601","1e2","240.5"," 240","-60"})
+            Check(!FlowDialog.TargetValid(bad,out value),"target validation");
+        var g=new Game{Root=scan.Root,Install=scan.Install,Name="Example online game",Library=scan.Library,AppId=scan.AppId,
+            Info=new SteamInfo{Id=scan.AppId,Type="Game",Protected=true,Tags={1}},BrowseOnly=true};
+        g.Inspect(true);
+        Check(g.HasInputProxy&&Deck.LoaderHelp(g).Contains("dinput8.dll")&&g.SuggestedRenderer()==file,"proxy explained and renderer found");
+        Check(g.CanSelectExternal&&!g.Info.Eligible,"external-only path");
+        string settings=Path.Combine(home,"test-external.xml");
+        File.WriteAllText(settings,"<Settings><GameProfiles><Profile><Title>Default</Title><FrameGeneration>Off</FrameGeneration><AutoScale>false</AutoScale><LSFG3Target>120</LSFG3Target><LSFG3Mode1>FIXED</LSFG3Mode1><ScalingType>Off</ScalingType></Profile></GameProfiles></Settings>");
+        var before=File.ReadAllBytes(settings);
+        var ls=new Lossless(settings);
+        // No Save here. It checks for a real helper process. Inspect the in-memory candidate.
+        g.OtherGenerator=true;
+        try{ls.EditSelected(g,file,240);throw new Exception("Stacked generation");}catch(IOException){}
+        g.OtherGenerator=false;
+        try{ls.EditSelected(g,file+"-not-scanned",240);throw new Exception("Unknown renderer");}catch(IOException){}
+        string late=Path.Combine(g.Root,"optiscaler.ini");
+        File.WriteAllText(late,"existing");
+        try{ls.EditSelected(g,file,240);throw new Exception("Late conflicting mod");}catch(IOException){}
+        File.Delete(late);
+        ls.EditSelected(g,file,240);
+        string root=Directory.CreateDirectory(Path.Combine(home,"Second")).FullName;
+        string next=Path.Combine(root,Path.GetFileName(file));
+        File.Copy(file,next);
+        var second=new Game{Root=root,AppId="99009",Name="Different game",Install=new SteamInstall{Root=root,Id="99009"},
+            Info=new SteamInfo{Id="99009",Type="Game",Protected=true},BrowseOnly=true};
+        second.Inspect(true);ls.EditSelected(second,next,240);
+        Check(ls.OwnedTarget(second)==240&&ls.OwnedPath(second)==next,"same filename in separate titles");
+        ls.Edit(second,next,0,true);
+        Check(ls.OwnedPath(second)==null,"remove one profile");
+        Check(ls.OwnedPath(g)==file&&ls.OwnedTarget(g)==240&&ls.Enabled(g),"adaptive exact path");
+        g.ReadProfile(ls);
+        Check(g.ManualScaling&&g.ReviewScaling&&Deck.Badge(g).Contains("240"),"manual start visible");
+        Check(!ls.CanStart(g)&&!g.Info.Eligible&&File.ReadAllBytes(settings).SequenceEqual(before),"no unattended protected writes");
+        Check(File.ReadAllText(Path.Combine(g.Root,"dinput8.dll"))=="unknown loader","loader unchanged");
+        Console.WriteLine("PASS explicit external-only 240 FPS profile, loader preservation and no automatic protected launch");
+    }
     internal static void Run(){
         var now=DateTime.UtcNow;
         var session=new ScalingSession();
@@ -70,6 +110,7 @@ static class ScalingTests {
             var unresolved=Path.Combine(root,"dinput8.dll");
             File.WriteAllText(unresolved,"unknown loader");
             Check(!ready()&&g.Scaling.Issue.Contains("dinput8.dll"),"unknown loader requires review");
+            ManualScaling(home,g,exe);
             File.Delete(unresolved);
             var dbg=Path.Combine(root,"dbghelp.dll");
             File.Copy(exe,dbg);

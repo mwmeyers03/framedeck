@@ -15,68 +15,18 @@ using W=System.Windows;
 using Ui=System.Windows.Controls;
 using Media=System.Windows.Media;
 
-partial class Game {
+partial class Game : System.ComponentModel.INotifyPropertyChanged {
     internal bool ListedManaged;
     internal string ModeLabel {get{return RecompListing?"Location unverified":Recomp&&RecompMode=="native"?"Built-in generation":Launcher==null?Info.Mode:Blocked?"Protected":Incomplete?"Incomplete scan":Info.Eligible?"Offline likely":External!=""||ExternalTarget?"External only":"Renderer unverified";}}
     public string CardName {get{return Name;}}
-    public string Initial {get{return String.IsNullOrWhiteSpace(Name)?"?":Name.Substring(0,1).ToUpperInvariant();}}
     public string Dot {get{return Deferred?"#777F94":RecompCrash||ReviewScaling||ReviewLaunch?"#FFBD82":HasEncore||Recomp&&RecompMode=="native"||External!=""||CanChange?"#63E6BB":Ready||EncoreReady?"#BAACFF":Blocked?"#FFBD82":"#828A9D";}}
-    public ImageSource Artwork {get{return RecompListing||Launcher!=null?null:Cover.Read(AppId,false);}}
-}
-
-// Artwork never leaves the machine. Use only Steam's own local cache, never a game directory.
-static class Cover {
-    // Separate budgets prevent a large library or repeated searches from
-    // retaining hundreds of decoded 1440px banners. Cache misses are bounded too.
-    sealed class ArtCache {
-        readonly int capacity;
-        readonly Dictionary<string,ImageSource> items=new Dictionary<string,ImageSource>();
-        readonly LinkedList<string> order=new LinkedList<string>();
-        public ArtCache(int size){capacity=size;}
-        public ImageSource Get(string id,bool hero){
-            ImageSource result;
-            if(items.TryGetValue(id,out result))order.Remove(id);
-            else{
-                if(items.Count>=capacity){items.Remove(order.Last.Value);order.RemoveLast();}
-                result=Decode(id,hero);items[id]=result;
-            }
-            order.AddFirst(id);
-            return result;
-        }
-    }
-    static readonly ArtCache covers=new ArtCache(112),banners=new ArtCache(5);
-    static string folder;
-    internal static bool Stopped;
-    public static ImageSource Read(string id,bool hero){
-        if(Stopped||id==null||!Regex.IsMatch(id,@"^\d{1,10}$"))return null;
-        return (hero?banners:covers).Get(id,hero);
-    }
-    static ImageSource Decode(string id,bool hero){
-        try{
-            if(folder==null){
-                string root=Deck.DefaultRoot();
-                if(!String.Equals(Path.GetPathRoot(root),Path.GetPathRoot(Environment.SystemDirectory),StringComparison.OrdinalIgnoreCase))return null;
-                folder=Path.GetFullPath(Path.Combine(root,@"..\..\appcache\librarycache"));
-            }
-            string path=Path.Combine(folder,id);
-            if(!Directory.Exists(path))return null;
-            Game.CheckPath(path);
-            var dirs=new[]{path}.Concat(Directory.EnumerateDirectories(path).Where(x=>Regex.IsMatch(Path.GetFileName(x),"^[a-fA-F0-9]{32,64}$")).Take(16)).ToArray();
-            foreach(string name in hero?new[]{"library_hero.jpg","library_header.jpg"}:new[]{"library_600x900.jpg","library_header.jpg"})
-                foreach(var dir in dirs){
-                    if((File.GetAttributes(dir)&FileAttributes.ReparsePoint)!=0)continue;
-                    var f=new FileInfo(Path.Combine(dir,name));
-                    if(!f.Exists||f.Length>5000000||(f.Attributes&(FileAttributes.Offline|FileAttributes.ReparsePoint))!=0)continue;
-                    using(var input=f.OpenRead()){
-                        var bitmap=new BitmapImage();
-                        bitmap.BeginInit();bitmap.CacheOption=BitmapCacheOption.OnLoad;
-                        bitmap.DecodePixelWidth=hero?1440:108;bitmap.StreamSource=input;bitmap.EndInit();bitmap.Freeze();
-                        return bitmap;
-                    }
-                }
-        }catch(Exception ex){if(Game.DiskFault(ex))Stopped=true;}
-        return null;
-    }
+    public event System.ComponentModel.PropertyChangedEventHandler PropertyChanged;
+    public ImageSource Artwork {get{
+        return GameArt.Read(this,false,delegate{
+            var changed=PropertyChanged;
+            if(changed!=null)changed(this,new System.ComponentModel.PropertyChangedEventArgs("Artwork"));
+        });
+    }}
 }
 
 partial class Deck {
@@ -243,14 +193,15 @@ partial class Deck {
     }
     void PlayGame(Game g){
         if(busy||checkingLaunch||diskStopped||page!=0||g!=Selected||DateTime.UtcNow-lastLaunch<TimeSpan.FromSeconds(2))return;
+        var scope=drives.ToArray();
         var request=BeginLaunch("Checking "+g.Platform+"…");
         var previous=Hardware.Current;
         var dispatcher=view.Dispatcher;
         System.Threading.ThreadPool.QueueUserWorkItem(delegate{
-            string uri=null;Exception error=null;
+            string uri=null;System.Diagnostics.ProcessStartInfo command=null;Exception error=null;
             try{
                 if(g.HasEncore||g.ListedManaged)Hardware.Detect();
-                uri=GamePlay.Verify(g);
+                command=GamePlay.Prepare(g,scope,out uri);
             }catch(Exception ex){error=ex;}
             if(dispatcher.HasShutdownStarted)return;
             dispatcher.BeginInvoke(new Action(delegate{
@@ -260,9 +211,9 @@ partial class Deck {
                 if(RefreshHardwareIfChanged(previous)||busy||diskStopped)return;
                 if(!allowed||!games.Contains(g))return;
                 if(error!=null){Notify(error.Message);return;}
-                if(uri==null||uri!=GamePlay.Route(g)){Notify("Game details changed. Rescan with F5.");return;}
+                if(command==null||!scope.SequenceEqual(drives,StringComparer.OrdinalIgnoreCase)||uri==null||uri!=GamePlay.Route(g)){Notify("Game details changed. Rescan with F5.");return;}
                 try{
-                    using(var client=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri){UseShellExecute=true})){}
+                    using(var client=System.Diagnostics.Process.Start(command)){}
                     lastLaunch=DateTime.UtcNow;
                     Notify("Sent "+g.Name+" to "+g.Platform+".");
                 }catch(Exception ex){
@@ -475,6 +426,7 @@ partial class Deck {
         };
         var items=new List<Tuple<SearchKey,Action>>();
         Game current=Selected;
+        if(current!=null)items.Add(Tuple.Create(new SearchKey("Game setup   ·   "+current.Name),(Action)(()=>ShowGame(current,SetupTab))));
         if(UsableEncore(current)){
             items.Add(Tuple.Create(new SearchKey("Performance   ·   "+current.Name),(Action)(()=>ShowGame(current,1))));
             items.Add(Tuple.Create(new SearchKey("Session report   ·   "+current.Name),(Action)(()=>ShowGame(current,3))));
@@ -503,6 +455,16 @@ partial class Deck {
             var game=item.Game;
             playItems.Add(Tuple.Create(new SearchKey("Play "+game.Name+"   ·   "+game.Platform),(Action)(()=>{ShowGame(game,0);PlayGame(game);})));
         }
+        foreach(var game in games.Where(x=>!x.Deferred)){
+            if(game.CanSelectExternal||game.External!="")
+                items.Add(Tuple.Create(new SearchKey("LSFG   ·   Lossless Scaling   ·   "+game.Name),(Action)(()=>{
+                    ShowGame(game,SetupTab);
+                    if(game==Selected&&page==0&&lsfg.Enabled&&!game.ReviewLaunch&&!game.HasEncore)OpenLossless(null,null);
+                })));
+            items.Add(Tuple.Create(new SearchKey("Benchmark   ·   "+game.Name),(Action)(()=>MeasureGame(game))));
+            items.Add(Tuple.Create(new SearchKey("Analyze CSV   ·   "+game.Name),(Action)(()=>{ShowGame(game,SetupTab);AnalyzeFrames(game);})));
+        }
+        foreach(var game in games.Where(x=>x!=current))items.Add(Tuple.Create(new SearchKey("Game setup   ·   "+game.Name),(Action)(()=>ShowGame(game,SetupTab))));
         foreach(var g in games.Where(x=>x!=current&&UsableEncore(x))){
             items.Add(Tuple.Create(new SearchKey("Performance   ·   "+g.Name),(Action)(()=>ShowGame(g,1))));
             items.Add(Tuple.Create(new SearchKey("Session report   ·   "+g.Name),(Action)(()=>ShowGame(g,3))));

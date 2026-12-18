@@ -13,7 +13,7 @@ static class LaunchPadApps {
     internal static string ChoiceLabel(Game game,string name){return "Open "+name+"   ·   Choose "+game.Name;}
     // This is an app picker, never a fallback around a failed Play verification.
     internal static string Picker(Game game){
-        if(game==null||game.Deferred||game.Ambiguous||game.Incomplete||game.HasEncore||game.ListedManaged||
+        if(game==null||game.Deferred&&!game.RecompListing||game.Ambiguous||game.Incomplete||game.HasEncore||game.ListedManaged||
            game.Current!=0||game.CanChange||game.RecompCrash||game.ReviewLaunch||GamePlay.Route(game)!=null)return null;
         switch(game.Platform){
             case "RecompLauncher":return "RecompLauncher";
@@ -38,11 +38,27 @@ static class LaunchPadApps {
         new[]{"EA","EALauncher.exe",@"EA\EA app"},
         new[]{"Rockstar","Launcher.exe",@"Rockstar Games\Rockstar Games Launcher"}
     };
-    internal static bool Allowed(string name,string path,string args){
-        return !String.IsNullOrEmpty(path)&&(name==HomeMenu?args==Arguments(name):String.IsNullOrWhiteSpace(args))&&
+    internal static bool LocalPath(string path){
+        return !String.IsNullOrEmpty(path)&&
             System.Text.RegularExpressions.Regex.IsMatch(path,@"\A[A-Za-z]:\\[^:\r\n""]+\z")&&
-            path.Substring(3).Split('\\').All(x=>x.Length>0&&x==x.Trim()&&!x.EndsWith(".")&&x.IndexOfAny(Path.GetInvalidFileNameChars())<0)&&
+            path.Substring(3).Split('\\').All(x=>x.Length>0&&x==x.Trim()&&!x.EndsWith(".")&&x.IndexOfAny(Path.GetInvalidFileNameChars())<0);
+    }
+    internal static bool Allowed(string name,string path,string args){
+        return LocalPath(path)&&(name==HomeMenu?args==Arguments(name):String.IsNullOrWhiteSpace(args))&&
             apps.Any(a=>a[0]==name&&String.Equals(Path.GetFileName(path),a[1],StringComparison.OrdinalIgnoreCase));
+    }
+    // Shortcut arguments must still be empty. Only compose a client-specific
+    // Play request after verifying the game record and resolving the app anew.
+    internal static ProcessStartInfo GameCommand(Game g,string route,string name,string file,string[] drives){
+        if(route==null||route!=GamePlay.Route(g)||drives==null||!Allowed(name,file,"")||
+           !InScope(g.Root,drives)||!InScope(file,drives)||!Available(file)||!Game.X64(file,false)&&!Game.X86(file))
+            throw new IOException("Launcher or game changed. Refresh games and check launcher shortcuts.");
+        string args;
+        if(g.Recomp&&name=="RecompLauncher")args="--play "+g.Launcher.Id;
+        else if(g.Platform=="GOG"&&name=="GOG Galaxy")
+            args="/command=runGame /gameId="+g.Launcher.Id+" /path=\""+g.Root+"\"";
+        else throw new IOException("The launcher does not match the game.");
+        return new ProcessStartInfo(file,args){WorkingDirectory=Path.GetDirectoryName(file),UseShellExecute=false};
     }
     static bool Available(string file){
         try{

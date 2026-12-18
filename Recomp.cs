@@ -42,7 +42,7 @@ internal static partial class LauncherIndex {
         }
     }
     internal sealed partial class Index {
-        internal void Recomp(string file,List<Game> notices=null){
+        internal void Recomp(string file,List<Game> notices=null,string onlyId=null){
             file=Absolute(file);
             if(file==null||!scope.Any(d=>Under(file,d)))return;
             var data=RecompJson<RecompLibrary>(file,16777216);
@@ -53,6 +53,7 @@ internal static partial class LauncherIndex {
                 if(dir!=null&&OtherStores.Scoped(dir,scope))roots.Add(dir);
             }
             foreach(var pair in data.installed)Attempt(delegate{
+                if(onlyId!=null&&pair.Key!=onlyId)return;
                 var item=pair.Value;
                 if(item==null||pair.Key!=item.id||!Plain(item.name)||!Plain(item.id)||
                     !Regex.IsMatch(item.id,@"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"))return;
@@ -133,6 +134,7 @@ partial class Game {
         foreach(string folder in new[]{Root,dir}.Distinct(StringComparer.OrdinalIgnoreCase)){
             foreach(var item in new DirectoryInfo(folder).EnumerateFileSystemInfos()){
                 string n=item.Name.ToLowerInvariant();
+                if(n=="dinput8.dll")HasInputProxy=true;
                 if(ProtectionMarker(n))Blocked=true;
                 if(n=="nvngx_dlss.dll")FoundSR=true;
                 if(n=="nvngx_dlssg.dll")FoundFG=true;

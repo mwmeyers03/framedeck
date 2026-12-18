@@ -14,7 +14,6 @@ using ShapePath=System.Windows.Shapes.Path;
 using System.Windows.Automation;
 using System.Windows.Input;
 using W=System.Windows;
-using Msg=System.Windows.Forms.MessageBox;
 
 // Short, read-only preview. The benchmark and its stricter timing checks are independent.
 sealed class SessionChart {
@@ -202,7 +201,7 @@ partial class Deck {
             info.HorizontalAlignment=HorizontalAlignment.Center;Put(body,info);return;
         }
         try{
-            if(!UsableEncore(g))section=0;
+            if(section!=SetupTab&&!UsableEncore(g))section=0;
             heroSlot=Put(body,Stack());below=Put(body,Stack());Section(section,false);
         }catch(Exception ex){Notify(ex.Message);}
     }
@@ -210,12 +209,13 @@ partial class Deck {
     void Section(int tab,bool scroll=true){
         var g=Selected;if(g==null||g!=profile||heroSlot==null)return;
         if(diskStopped)return;
-        if(tab!=0&&!UsableEncore(g))return;
+        if(tab!=0&&tab!=SetupTab&&!UsableEncore(g))return;
         CancelHistory();activeGameLink=null;section=tab;updatePage=null;heroSlot.Children.Clear();below.Children.Clear();
         if(scroll)Get<ScrollViewer>("sheet").ScrollToTop();
         var hero=new Grid();
-        var art=g.Launcher!=null?null:Cover.Read(g.AppId,true);
-        var outer=Box(hero,0,art==null?landscape.Value:new ImageBrush(art){Stretch=Stretch.UniformToFill,AlignmentY=AlignmentY.Center},17);
+        var outer=Box(hero,0,Illustrate(g.Name,false),17);
+        Action<ImageSource> paintArt=image=>{if(profile==g&&outer.Child==hero)outer.Background=new ImageBrush(image){Stretch=Stretch.UniformToFill,AlignmentY=AlignmentY.Center};};
+        var art=GameArt.Read(g,true,paintArt);if(art!=null)paintArt(art);
         Put(heroSlot,outer);
         var shade=new LinearGradientBrush();
         shade.StartPoint=new Point(0,.5);shade.EndPoint=new Point(1,.5);
@@ -223,7 +223,7 @@ partial class Deck {
         shade.GradientStops.Add(new GradientStop(Color.FromArgb(192,13,15,24),.43));
         shade.GradientStops.Add(new GradientStop(Color.FromArgb(14,13,15,24),1));
         Put(hero,new Border{Background=shade,CornerRadius=new CornerRadius(16)});
-        bool compact=section!=0&&UsableEncore(g);
+        bool compact=section!=0;
         var heroCopy=Put(hero,Stack());heroCopy.Margin=compact?new Thickness(20,14,61,14):new Thickness(26,20,61,20);
         var meta=Put(heroCopy,new WrapPanel());
         bool warning=g.ReviewLaunch||g.ReviewScaling||g.RecompCrash||g.RecompListing||g.Incomplete;
@@ -240,7 +240,16 @@ partial class Deck {
         var actions=Put(heroCopy,new WrapPanel());
         if(!compact)AddPlayButton(actions,g);
         else{playButton=null;updatePicker=null;pickerNote=null;}
-        if(encore){
+        if(!compact&&!busy){
+            var setup=Put(actions,Btn("Game setup","\uE713",()=>Section(SetupTab),actions.Children.Count==0));
+            setup.Margin=new Thickness(0,2,9,2);setup.MinHeight=40;
+            actions.Margin=new Thickness(0,17,0,0);
+        }
+        if(section==SetupTab){
+            var tabs=TabStrip(heroSlot);
+            PageLink(Put(tabs,Btn("Overview","\uE80F",()=>ChooseGameTab(0))),false);
+            activeGameLink=Put(tabs,Btn("Game setup","\uE713",()=>{}));PageLink(activeGameLink,true);
+        }else if(encore){
             var tabs=TabStrip(heroSlot);
             foreach(int i in new[]{0,1,3,2}){
                 if(i==2&&!benchmark.Enabled)continue;
@@ -249,23 +258,9 @@ partial class Deck {
                 PageLink(b,section==i);if(section==i)activeGameLink=b;
                 b.ToolTip=labels[i]+"   ·   Ctrl+"+(i==3?3:i==2?4:i+1);
             }
-        }else if(g.RecompListing){
-            // A shared folder is never a game target.
-        }else if(g.Recomp&&!busy&&g.External==""){
-            if(g.ManagedSR||!g.BrowseOnly&&Hardware.Current.Dlss&&g.AstralGame&&g.RecompMode=="native"&&!g.FoundSR&&!g.FoundFG&&g.Launcher.Release=="1.25.1"&&!g.Blocked&&!g.Incomplete){
-                actions.Margin=new Thickness(0,17,0,0);
-                Put(actions,Btn(g.ManagedSR?"Restore previous upscaler":"Enable DLSS Quality","\uE713",()=>SwitchSR(g),!g.ManagedSR));
-            }
-        }else if(g.Deferred){
-            actions.Margin=new Thickness(0,17,0,0);if(g.Desktop)Put(actions,Btn("Manage app profile","\uE713",PickDesktop,true));else Put(actions,Btn("Review drives","\uEDA2",ChooseDrives,true));
-        }else if(!busy){
-            bool mods=Package.Managed(g);
+        }else if(!busy&&g.ReviewLaunch&&!g.Deferred){
             if(!g.HasEncore&&RuntimeSet.Active(g))Put(actions,Btn("Restore originals",null,()=>RestoreRuntime(false),true));
-            else if(benchmark.Enabled&&mods)Put(actions,Btn(benchmark.Text,"\uE9D9",()=>RunBenchmark(null,null),true));
-            else if(g.ReviewLaunch&&remove.Enabled)Put(actions,Btn("Remove mod…",null,()=>Remove(null,null),true));
-            else if(!factor.Enabled&&primary.Enabled)Put(actions,Btn(primary.Text,"\uE713",()=>Apply(null,null),true));
-            else if(lsfg.Enabled&&!factor.Enabled&&!g.HasEncore)Put(actions,Btn("LSFG options","\uE713",()=>OpenLossless(null,null)));
-            if(actions.Children.Count>0)actions.Margin=new Thickness(0,18,0,0);
+            else if(benchmark.Enabled&&Package.Managed(g))Put(actions,Btn("Recover trial",null,()=>RunBenchmark(null,null),true));
         }
         // Reserve the strongest color for the launch action, even when setup is also available.
         if(GamePlay.Route(g)!=null||LaunchPadApps.Picker(g)!=null){
@@ -274,6 +269,7 @@ partial class Deck {
             }
         }
         Gap(below,18);
+        if(section==SetupTab){GameSetup(g);return;}
         if(encore&&g.ReviewScaling){Put(below,Box(CopyBlock("Check Lossless Scaling before playing",g.Scaling.Issue+" Review Auto Scale in Lossless Scaling.")));Gap(below);}
         if(!encore||busy){Basic(g);return;}
         try{
@@ -287,6 +283,8 @@ partial class Deck {
     void Manage(Game g,Button button){
         if(Selected!=g||busy)return;
         var options=new List<Tuple<string,Action>>();
+        options.Add(Entry("Game setup",()=>Section(SetupTab)));
+        if(!g.Deferred)options.Add(Entry(UsableEncore(g)?"Performance":benchmark.Enabled?"Benchmark":"Analyze timing CSV",()=>MeasureGame(g)));
         if(open.Enabled)options.Add(Entry("Open game folder",()=>OpenFolder(null,null)));
         if(g.AppId!=null&&g.Launcher==null)options.Add(Entry("Copy Steam ID",()=>W.Clipboard.SetText(g.AppId)));
         if(!g.Deferred){
@@ -325,11 +323,11 @@ partial class Deck {
             bool recent=last!=null&&(DateTime.UtcNow-last.Seen).TotalSeconds<6;
             bool warning=g.RecompCrash||g.ReviewScaling||exe==null||last!=null&&last.Failed&&!running;
             state.Foreground=warning?Amber:running?Green:White;
-            state.Text=g.RecompCrash?"Startup paused after an error":g.ReviewScaling?"Automatic start skipped":exe==null?"Lossless Scaling installation unverified":
+            state.Text=g.RecompCrash?"Startup paused after an error":g.ManualScaling?(running?"Lossless Scaling is open":"Profile saved   ·   Manual start"):g.ReviewScaling?"FrameDeck won’t start the helper":exe==null?"Lossless Scaling installation unverified":
                 running?"Lossless Scaling is running":!enabled?"Automatic start is off":link.NeedsProof?"Waiting for gameplay":
                 last==null?"Ready to start with the game":last.Running?"Lossless Scaling has closed":
                 last.Failed?"Steam launch unconfirmed":last.Consumed?"Start requested from Steam":last.Next>DateTime.UtcNow?"Waiting to retry":"Checking startup";
-            hint.Text=g.RecompCrash?"Check Auto Scale in Lossless Scaling before the next launch.":g.ReviewScaling?link.Issue:exe==null?"Check the Steam installation and your selected drives.":
+            hint.Text=g.RecompCrash?"Check Auto Scale in Lossless Scaling before the next launch.":g.ReviewScaling?link.Issue+" A saved Auto Scale profile can still run when Lossless Scaling is open.":exe==null?"Check the Steam installation and your selected drives.":
                 last!=null?(recent?"Game matched":"Last match at "+last.Seen.ToLocalTime().ToString("HH:mm"))+"   ·   "+
                     (running?"Check the overlay for generated frames.":!enabled?"Open Lossless Scaling manually.":last.Running?"Reopen manually to use it again this session.":last.Message):
                 !enabled?"Open Lossless Scaling manually or check Settings and Game watch.":
@@ -363,7 +361,16 @@ partial class Deck {
                 "This game stays in your library until you exit FrameDeck. Its graphics settings stay unchanged.",13,Muted));
             Put(below,Box(start,19));Gap(below);
         }
+        string loader=LoaderHelp(g);
+        if(loader!=""){
+            Put(below,Box(Pair(CopyBlock("Existing loader detected",loader),Btn("Review setup",null,()=>Section(SetupTab))),18));Gap(below);
+        }
         if(g.Recomp)RecompPanel(g);
+        if(!g.Deferred&&lsfg.Enabled&&!g.HasEncore&&g.CanSelectExternal&&g.External==""&&!g.ReviewLaunch&&
+            (g.Blocked||g.Info.Protected||g.Info.Multiplayer||g.BrowseOnly||g.HasInputProxy)){
+            Put(below,Box(Pair(CopyBlock("Lossless Scaling","Set a per-game FPS target for borderless or windowed play. Check game rules and disable other frame generation first."),
+                Btn("Set up LSFG",null,()=>OpenLossless(null,null))),18));Gap(below);
+        }
         if(!g.Deferred&&!g.Desktop&&g.External!=""&&!Hardware.Current.Legacy){
             Put(below,Box(CopyBlock(Hardware.Current.Name,Hardware.Current.Guide(g))));Gap(below);
         }
@@ -579,7 +586,7 @@ partial class Deck {
         updatePage();
     }
     bool Ask(string question,string caption){
-        return Msg.Show(this,question,caption,Forms.MessageBoxButtons.OKCancel,Forms.MessageBoxIcon.Information,Forms.MessageBoxDefaultButton.Button2)==Forms.DialogResult.OK;
+        return FlowDialog.Confirm(this,caption,question,"Continue");
     }
     void TuningPage(Game game){
         var q=game.Tuning;
@@ -942,7 +949,7 @@ partial class Deck {
             var header=new DockPanel();
             var letter=Txt(LauncherInitials(name),16,White,true);
             letter.HorizontalAlignment=HorizontalAlignment.Center;
-            Put(header,new Border{Width=45,Height=45,CornerRadius=new CornerRadius(12),Margin=new Thickness(0,0,14,0),Background=TileColor(name),Child=letter});
+            Put(header,new Border{Width=45,Height=45,CornerRadius=new CornerRadius(12),Margin=new Thickness(0,0,14,0),Background=Illustrate(name,true),Child=new Border{Background=InkBrush("#62000000"),CornerRadius=new CornerRadius(12),Child=letter}});
             if(available){
                 var item=new KeyValuePair<string,string>(name,file);
                 var open=Btn("Open","\uE8A7",()=>OpenApp(item),false,false,file);
@@ -953,7 +960,7 @@ partial class Deck {
                 DockPanel.SetDock(open,System.Windows.Controls.Dock.Right);Put(header,open);
             }
             content.VerticalAlignment=VerticalAlignment.Center;Put(header,content);
-            Put(grid,Box(header,17)).Margin=new Thickness(6,0,6,12);
+            var tile=Put(grid,Box(header,17));tile.Margin=new Thickness(6,0,6,12);
         }
         if(restore!=null&&finder==null)restore.Focus();
     }

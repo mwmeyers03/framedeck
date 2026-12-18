@@ -34,6 +34,23 @@
    </ControlTemplate.Triggers>
   </ControlTemplate></Setter.Value></Setter>
  </Style>
+ <Style TargetType="CheckBox">
+  <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
+   <Grid Background="Transparent" MinHeight="26">
+    <Grid.ColumnDefinitions><ColumnDefinition Width="31"/><ColumnDefinition/></Grid.ColumnDefinitions>
+    <Border x:Name="box" Background="#0D1019" BorderBrush="#667087" BorderThickness="1" CornerRadius="5" Width="20" Height="20" HorizontalAlignment="Left">
+     <Path x:Name="mark" Data="M1,6 L5,10 L13,1" Stroke="#11141C" StrokeThickness="2" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
+    </Border>
+    <ContentPresenter Grid.Column="1" VerticalAlignment="Center"/>
+   </Grid>
+   <ControlTemplate.Triggers>
+    <Trigger Property="IsChecked" Value="True"><Setter TargetName="box" Property="Background" Value="#BAACFF"/><Setter TargetName="mark" Property="Visibility" Value="Visible"/></Trigger>
+    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="box" Property="BorderBrush" Value="#DCD5FF"/></Trigger>
+    <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="box" Property="BorderBrush" Value="White"/><Setter TargetName="box" Property="BorderThickness" Value="2"/></Trigger>
+    <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".65"/></Trigger>
+   </ControlTemplate.Triggers>
+  </ControlTemplate></Setter.Value></Setter>
+ </Style>
  <Style TargetType="ScrollBar">
   <Setter Property="Width" Value="10"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
    <Track Name="PART_Track" IsDirectionReversed="True"><Track.Thumb><Thumb>
@@ -103,7 +120,7 @@
     <ListBox.ItemTemplate><DataTemplate>
      <Grid ToolTip="{Binding CardName}">
       <Grid.ColumnDefinitions><ColumnDefinition Width="42"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-      <Border Background="{Binding TileBrush}" Height="52" CornerRadius="6"><TextBlock Text="{Binding Initial}" FontSize="18" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+      <Border Background="{Binding TileBrush}" Height="52" CornerRadius="6"/>
       <Border CornerRadius="6" Height="52"><Border.Background><ImageBrush ImageSource="{Binding Artwork}" Stretch="UniformToFill"/></Border.Background></Border>
       <StackPanel VerticalAlignment="Center" Grid.Column="1" Margin="13,0,2,0">
        <TextBlock Text="{Binding CardName}" TextWrapping="NoWrap" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>

@@ -110,6 +110,7 @@ class FrameReader {
     public bool Ready{get{return matching&&session>0&&size.Length>0;}}
     public int Target{get{return hz;}}
     public int Pid{get{return session;}}
+    internal long Signals {get;private set;}
     public double Seconds{get{return elapsed/1000;}}
     public bool Recording{get{return armed;}}
     public string Problem="";
@@ -178,7 +179,7 @@ class FrameReader {
         if(line.StartsWith("# vulkan")||line.StartsWith("# cap")){
             matching=false;Fail("No supported timing data. Use DX12 and restart the game.");return;
         }
-        if(!armed)return;
+        if(!armed&&(!Ready||!Char.IsDigit(line[0])))return;
         if(line.StartsWith("# second")){
             var m=utilPattern.Match(line);double v;
             if(m.Success&&Number(m.Groups[1].Value,out v)&&v>=0&&v<=100)util.Add(v);return;
@@ -186,7 +187,13 @@ class FrameReader {
         if(line.StartsWith("#"))return;
         var fields=white.Split(line);int frame,n;double dt,cost;
         if(fields.Length<6||!int.TryParse(fields[0],out frame)||!Number(fields[2],out dt)||dt<=0||dt>2000){
-            Fail("Gap or invalid frame. Repeat during continuous gameplay.");return;
+            if(armed)Fail("Gap or invalid frame. Repeat during continuous gameplay.");
+            return;
+        }
+        if(!armed){
+            int generated;
+            if(frame>0&&!line.Contains("orphan")&&(fields[5]=="-"?mode==1:int.TryParse(fields[5],out generated)&&generated>=0&&generated<=5&&(mode==5||generated==mode-1)))Signals++;
+            return;
         }
         if(seq<0&&frame==0)return;
         if(seq>=0&&frame!=seq+1){Fail("Missing or interleaved frames. Repeat this run.");return;}
