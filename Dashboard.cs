@@ -196,6 +196,15 @@ partial class Deck {
         var outer=Box(hero,0,Gradient("#28223C","#252B41"),17);
         Put(heroSlot,outer);
         if(art!=null)outer.Background=new ImageBrush(art){Stretch=Stretch.UniformToFill,AlignmentY=AlignmentY.Center};
+        if(g.Recomp||g.RecompListing){
+            outer.Background=Gradient("#222040","#263F52");
+            var waves=new Canvas{Width=294,Height=164,HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Center,IsHitTestVisible=false,ClipToBounds=true};
+            for(int i=0;i<12;i++){
+                var arc=new System.Windows.Shapes.Path{Data=Geometry.Parse("M 0,170 C 88,162 52,24 154,67 S 252,12 304,14"),Stroke=Gradient("#9285F6","#66E0C7"),StrokeThickness=1.45,Opacity=.33+i*.03};
+                Canvas.SetTop(arc,i*6-36);Canvas.SetLeft(arc,i*2);Put(waves,arc);
+            }
+            Put(hero,waves);
+        }
         var shade=new LinearGradientBrush();
         shade.StartPoint=new Point(0,.5);shade.EndPoint=new Point(1,.5);
         shade.GradientStops.Add(new GradientStop(Color.FromArgb(249,13,15,24),0));
@@ -283,20 +292,20 @@ partial class Deck {
             var file=System.IO.Path.GetFileName(link.File);
             line.Text=(link.Target==0?"SAVED PROFILE":"ADAPTIVE   /   "+link.Target+" FPS TARGET")+(file==null?"":"     ·     "+file);
             line.ToolTip=link.File;
-            bool enabled=steamWatch!=null&&(g.Launcher==null||steamWatch.Other)&&ScalingEnabled&&AutoInstall.Full(Home)&&
+            bool enabled=!g.RecompCrash&&steamWatch!=null&&(g.Launcher==null||steamWatch.Other)&&ScalingEnabled&&AutoInstall.Full(Home)&&
                 !String.IsNullOrEmpty(g.AppId)&&g.AppId.All(Char.IsDigit)&&!AutoInstall.Held(Home,g)&&!g.TuningPaused;
             Game helper;
             string exe=HelperFile(games,out helper);
             if(enabled)enabled=exe!=null&&steamWatch.Drives.Any(d=>Catalog.Under(g.Root,d))&&steamWatch.Drives.Any(d=>Catalog.Under(helper.Root,d));
             bool running=HelperRunning(exe);
             bool recent=last!=null&&(DateTime.UtcNow-last.Seen).TotalSeconds<6;
-            bool warning=g.ReviewScaling||exe==null||last!=null&&last.Failed&&!running;
+            bool warning=g.RecompCrash||g.ReviewScaling||exe==null||last!=null&&last.Failed&&!running;
             state.Foreground=warning?Amber:running?Green:White;
-            state.Text=g.ReviewScaling?"Automatic start skipped":exe==null?"Lossless Scaling installation unverified":
+            state.Text=g.RecompCrash?"Startup paused after an error":g.ReviewScaling?"Automatic start skipped":exe==null?"Lossless Scaling installation unverified":
                 running?"Lossless Scaling is running":!enabled?"Automatic start is off":link.NeedsProof?"Waiting for gameplay":
                 last==null?"Ready to start with the game":last.Running?"Lossless Scaling has closed":
                 last.Failed?"Steam launch unconfirmed":last.Consumed?"Start requested from Steam":last.Next>DateTime.UtcNow?"Waiting to retry":"Checking startup";
-            hint.Text=g.ReviewScaling?link.Issue:exe==null?"Check the Steam installation and your selected drives.":
+            hint.Text=g.RecompCrash?"Check Auto Scale in Lossless Scaling before the next launch.":g.ReviewScaling?link.Issue:exe==null?"Check the Steam installation and your selected drives.":
                 last!=null?(recent?"Game matched":"Last match at "+last.Seen.ToLocalTime().ToString("HH:mm"))+"   ·   "+
                     (running?"Check the overlay for generated frames.":!enabled?"Open Lossless Scaling manually.":last.Running?"Reopen manually to use it again this session.":last.Message):
                 !enabled?"Open Lossless Scaling manually or check Settings and Game watch.":
@@ -316,16 +325,16 @@ partial class Deck {
         });
     }
     void Basic(Game g){
+        if(g.Recomp)RecompPanel(g);
         var panel=Stack();Put(below,Box(panel,23));
         Put(panel,Heading(g.RecompListing?"RecompLauncher":g.Recomp&&g.External==""?(g.Exe==null?"Waiting for setup":"Game graphics"):g.Desktop?"Desktop profile":g.Deferred?"Cached game":g.External!=""?"Lossless Scaling":g.Ready||g.EncoreReady||Package.Managed(g)?"Frame generation":"Compatibility","\uE946"));
         Gap(panel,14);
         if(g.Scaling!=null&&!busy)ScalingPanel(g,panel);
         Put(panel,Txt(g.RecompListing?g.Reason:g.Desktop?"External LSFG profile. Select the same executable again to remove it.":g.Deferred?"This library is listed in Steam. Game files have not been checked on "+Drive(g)+" and installation is disabled.":Clean(reason.Text),14,Muted));
         if(g.Recomp&&g.Exe!=null&&g.External==""){
-            Gap(panel,13);
-            Put(panel,CopyBlock("Game process",System.IO.Path.GetFileName(g.Exe)+"   ·   "+(g.Launcher.Release??"Local installation")));
+            Gap(panel,9);Put(panel,Txt(System.IO.Path.GetFileName(g.Exe)+"   ·   "+(g.Launcher.Release??"Local installation"),13,Purple));
             if(g.AstralGame){
-                Gap(panel,12);Put(panel,CopyBlock("Vulkan compatibility","Use the game's own upscaler and frame generation. Encore is excluded after a startup crash on version 1.25.1."));
+                Gap(panel,8);Put(panel,Txt("Encore is excluded after a Vulkan startup crash on version 1.25.1.",13,Muted));
             }
         }
         if(!g.Deferred&&activity.Text!=""&&g.External==""){
@@ -631,7 +640,7 @@ partial class Deck {
         Put(row,Btn("NVIDIA App","\uE8A7",()=>OpenNvidia(null,null)));
         Put(row,Btn("Encore guide","\uE8A7",()=>System.Diagnostics.Process.Start("https://github.com/SilyNoMeta/rtx-encore/blob/v2.7.0/docs/SETTINGS.md")));
         foreach(Button b in row.Children)b.Margin=new Thickness(0,0,9,4);
-        Gap(globalBody);Put(globalBody,Txt("FrameDeck 18    ·    Ctrl + 1–4 for game tabs    ·    Ctrl + F to search    ·    F5 to rescan    ·    Esc to go back",12,Muted));
+        Gap(globalBody);Put(globalBody,Txt("FrameDeck 19    ·    Ctrl + 1–4 for game tabs    ·    Ctrl + F to search    ·    F5 to rescan    ·    Esc to go back",12,Muted));
     }
     readonly TextBlock[] launcherConfig=new TextBlock[2],launcherReading=new TextBlock[2];
     void LauncherPage(){

@@ -21,7 +21,7 @@ partial class Game {
     public string CardName {get{return Name;}}
     public string Initial {get{return String.IsNullOrWhiteSpace(Name)?"?":Name.Substring(0,1).ToUpperInvariant();}}
     public string CardStatus {get{return RecompListing?"RecompLauncher  ·  Check location":(Deferred?"Cached  ·  ":"")+(ReviewScaling?"Check LSFG":External!=""?External.Replace(" Adaptive",""):Deferred?"Library":Deck.Badge(this))+"  ·  "+Path.GetPathRoot(Library??Root??"").TrimEnd('\\').ToUpperInvariant();}}
-    public string Dot {get{return Deferred?"#777F94":ReviewScaling||HasEncore&&(Blocked||Incomplete)?"#FFBD82":HasEncore||Recomp&&RecompMode=="native"||External!=""||CanChange?"#63E6BB":Ready||EncoreReady?"#BAACFF":Blocked?"#FFBD82":"#828A9D";}}
+    public string Dot {get{return Deferred?"#777F94":RecompCrash||ReviewScaling||HasEncore&&(Blocked||Incomplete)?"#FFBD82":HasEncore||Recomp&&RecompMode=="native"||External!=""||CanChange?"#63E6BB":Ready||EncoreReady?"#BAACFF":Blocked?"#FFBD82":"#828A9D";}}
     public ImageSource Artwork {get{return RecompListing||Launcher!=null?null:Cover.Read(AppId,false);}}
 }
 
@@ -266,7 +266,7 @@ partial class Deck {
         public Listing(Game g){
             Game=g;
             string badge=Badge(g);
-            Library=new SearchKey(g.Name+" "+Drive(g)+" "+g.ModeLabel+" "+badge+" "+(g.Scaling!=null?Path.GetFileName(g.Scaling.File):"")+" "+g.Features+" "+g.Platform+" "+g.AppId);
+            Library=new SearchKey(g.Name+" "+(g.Recomp?Path.GetFileName(g.Exe):"")+" "+Drive(g)+" "+g.ModeLabel+" "+badge+" "+(g.Scaling!=null?Path.GetFileName(g.Scaling.File):"")+" "+g.Features+" "+g.Platform+" "+g.AppId);
             Quick=new SearchKey(g.Name+"   ·   "+badge);
         }
     }
@@ -333,6 +333,8 @@ partial class Deck {
         }
         items.Add(Tuple.Create(new SearchKey("Launchers   ·   GTA, Lichii & Eden"),(Action)(()=>Navigate(1))));
         items.Add(Tuple.Create(new SearchKey("Settings   ·   Game watch, Steam, Epic, GOG, Xbox & DLSS"),(Action)(()=>Navigate(2))));
+        if(games.Any(g=>g.Recomp||g.RecompListing))
+            items.Add(Tuple.Create(new SearchKey("RecompLauncher   ·   Games and session reports"),(Action)ShowRecomp));
         items.Add(Tuple.Create(new SearchKey("Check LSFG   ·   Review startup issues"),(Action)ShowScaling));
         items.Add(Tuple.Create(new SearchKey("LSFG   ·   Add or remove desktop app EXE"),(Action)PickDesktop));
         items.Add(Tuple.Create(new SearchKey("Library   ·   All games"),(Action)(()=>{Navigate(0);ClearSearch();})));
@@ -370,6 +372,12 @@ partial class Deck {
             e.Handled=true;
         };
         refresh();input.Focus();
+    }
+    void ShowRecomp(){
+        if(busy)return;
+        Navigate(0);filter=12;filling=true;search.Clear();filling=false;Filter();
+        var latest=games.Where(g=>g.Recomp&&g.LastRun!=null).OrderByDescending(g=>g.LastRun.WriteTime).FirstOrDefault();
+        if(latest!=null)ShowGame(latest,0);
     }
     void ShowScaling(){
         if(busy)return;

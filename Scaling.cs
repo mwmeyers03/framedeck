@@ -223,7 +223,7 @@ partial class Deck {
         CheckRequests();
         string key;
         var g=Compare.ExternalFocus(games,out key);
-        if(g==null)return;
+        if(g==null||g.RecompCrash)return;
         var link=g.Scaling;
         var session=Latest(g);
         var now=DateTime.UtcNow;
@@ -249,7 +249,7 @@ partial class Deck {
             check.Dispose();checkingScale=false;
             if(IsDisposed)return;
             if(e.Error!=null&&Game.DiskFault(e.Error)){HaltMonitoring();return;}
-            if(diskStopped||busy||inventory!=games||watch!=steamWatch||g.Scaling!=link||!Enabled||finder!=null)return;
+            if(diskStopped||busy||g.RecompCrash||inventory!=games||watch!=steamWatch||g.Scaling!=link||!Enabled||finder!=null)return;
             try{
                 if(e.Error!=null){session.Wait(DateTime.UtcNow,"Waiting to recheck. "+e.Error.Message);return;}
                 if(e.Result!=null){session.Wait(DateTime.UtcNow,(string)e.Result);return;}

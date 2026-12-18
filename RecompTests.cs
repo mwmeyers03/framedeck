@@ -53,6 +53,20 @@ static class RecompTests {
             string changed=Astral.Edit(before);
             Check(changed.Contains("upscaling = dlss")&&changed.Contains("upscaling_quality = quality")&&changed.Contains("frame_generation_method = fsr3")&&Astral.Edit(changed,before)==before,"upscaler-only restore");
             Check(Astral.Edit(changed.Replace("13","16"),before)==before.Replace("13","16"),"preserve other preferences");
+            var fake=RecompSession.Parse(new StringReader("[host] dlaa: NGX up; DLSS available\n[host] dlssg: frame generation auto; using NVIDIA DLSS Frame Generation\n"));
+            Check(fake.Generator==null&&fake.Scale==null,"capabilities do not prove FG");
+            const string sample="[host] dlaa: DLSS feature created at 1280x720, preset K, test\n"+
+                "[host] dlaa: DLSS, 32 frames resolved (scene 1280x720, output 1920x1080; 0 resets)\n"+
+                "[host] dlssg: frame generation runs, 2x, AMD FSR 3 frame generation\n"+
+                "[host] ffxfg: GPU time per frame made, mean of 60: 1.53 ms (test)\n"+
+                "[host] frametime: 60 s: 3600 frames in 60.0 s, mean 60.0 fps, 1% low 50.0 fps, over 25 ms 3, 50 ms 0, 100 ms 0\n"+
+                "[host] frametime: exit: 500 frames in 10.0 s, mean 50.0 fps, 1% low 48.0 fps, over 25 ms 1, 50 ms 0, 100 ms 0\n";
+            var report=RecompSession.Parse(new StringReader(sample));
+            Check(report.Preset=="K"&&report.Frames=="32"&&report.Scale.Contains("1280")&&report.Generator.Contains("2×")&&report.Cost=="1.53","observed scaling");
+            Check(report.Last.Final&&report.First.Slow=="3"&&report.Last.Mean=="50.0"&&report.Last.Low=="48.0","separate time windows");
+            Check(RecompSession.Parse(new StringReader(sample+"[host] dlssg: frame generation paused: menu\nFATAL: test\n")).Fatal,"fatal overrides past results");
+            Check(RecompSession.Preference("# upscaling_quality = quality\nupscaling_quality = native\n")=="native","saved quality");
+            Console.WriteLine("PASS runtime evidence, crash detection, render dimensions, generation, timing windows and saved quality");
             Console.WriteLine("PASS RecompLauncher inventory, pending builds, settings, external eligibility, overlapping generators and rollback");
         }finally{RuntimeSet.Home=old;if(Directory.Exists(home))Directory.Delete(home,true);}
     }

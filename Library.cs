@@ -79,6 +79,7 @@ partial class Deck : Form {
     }
     void WatchGame(object sender,EventArgs e){
         if(busy||diskStopped)return;
+        PollRecomp();
         if(view!=null&&Visible&&finder==null)UpdateDashboard();
         if(diskStopped)return;
         if(DateTime.UtcNow>=recoveryDue){
@@ -207,6 +208,7 @@ partial class Deck : Form {
         var menu=new ContextMenuStrip{BackColor=PanelColor,ForeColor=Color.White,ShowImageMargin=false,Font=new Font("Segoe UI",10),Renderer=new TrayTheme()};
         menu.Items.Add("Open FrameDeck",null,delegate{RestoreDeck();});
         menu.Items.Add("Game watch & settings",null,delegate{RestoreDeck();Navigate(2);});
+        menu.Items.Add("RecompLauncher sessions",null,delegate{RestoreDeck();ShowRecomp();});
         menu.Items.Add("Check LSFG",null,delegate{RestoreDeck();ShowScaling();});
         menu.Items.Add("GTA + Lichii FG",null,ShowLaunchers);
         menu.Items.Add("Session report",null,delegate{OpenTrayTab(3);});
@@ -361,6 +363,7 @@ partial class Deck : Form {
     static string Drive(Game g){return Path.GetPathRoot(g.Library??g.Root??"").TrimEnd('\\');}
     internal static string Badge(Game g){
         if(g.RecompListing)return "Check location";
+        if(g.RecompCrash)return "Launch failed";
         if(g.Recomp&&!g.ReviewScaling){
             if(g.Incomplete||g.Blocked)return "Check files";
             if(g.Exe==null)return "Awaiting setup";

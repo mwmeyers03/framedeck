@@ -118,7 +118,9 @@ static class OtherStores {
     internal static Game Inspect(string common,SteamInstall item,Lossless ls){
         var g=new Game{Install=item,Name=item.Name,Root=item.Root,Library=item.Library,AppId=item.Id,Inferred=true,
             SteamBase=Path.GetFullPath(Path.Combine(common,@"..\..")),Info=new SteamInfo{Id=item.Id,Name=item.Name,Type="Game"}};
-        g.Inspect(true);if(ls!=null)g.Name=ls.LauncherName(g);g.ReadProfile(ls);
+        g.Inspect(true);
+        if(g.Recomp)try{g.LastRun=RecompSession.Read(g,null);}catch(Exception ex){if(Game.DiskFault(ex))throw;}
+        if(ls!=null)g.Name=ls.LauncherName(g);g.ReadProfile(ls);
         return g;
     }
     internal static void Merge(string common,List<Game> games,IEnumerable<SteamInstall> items){

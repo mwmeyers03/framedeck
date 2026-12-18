@@ -8,6 +8,13 @@ Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
 
+## Version 19 · RecompLauncher session evidence
+
+* **RecompLauncher sessions** in the tray or **Ctrl+K → RecompLauncher** opens the latest recorded game. FrameDeck checks local game-output logs in the background. It reads at most the last MiB per changed log. It does not upload logs or keep a second copy.
+* For recognized Astral Chain log records the card reports actual resolved frames, input and output sizes, preset, observed generator and GPU time per generated frame. The game’s last timing window and first report are separate. The FPS figure is the game's reported rate. Displayed FPS is not inferred from a multiplier.
+* A saved setting can differ from the one used in the previous run. Availability messages alone never confirm activation. A fatal error in the latest log suspends FrameDeck’s automatic setup and helper startup for that game. Existing external Auto Scale rules remain under Lossless Scaling’s control.
+* Other RecompLauncher titles may have different output formats or no logs. FrameDeck still checks their installation and displays the game EXE when verified.
+
 ## Version 18 · RecompLauncher
 
 * Turn on **Watch non-Steam games** and choose **Filters → RecompLauncher**. FrameDeck reads local format 4 installation records and the game's start program. It checks the selected drives and waits for a generated game EXE to appear. It skips setup programs and bundled compilers. Shared or unmanaged locations are listed for review without a directory scan.
