@@ -8,6 +8,24 @@ static class LongshotTests {
         catch(IOException){}
     }
     internal static void Run(){
+        const string ini="[Overlay]\r\nFirstLaunchMenuShown=1\r\nToggleKey=135\r\n";
+        var alt=Longshot.PacingText(ini,false);
+        Check(alt.Contains("[Compatibility]\r\nRtx30FlipMetering=0")&&Longshot.PacingText(alt,true)==ini,"lossless pacing rollback");
+        try{Longshot.PacingText(ini+"Other=1",false);throw new Exception("Custom settings overwritten");}catch(IOException){}
+        const string log="Streamline DLSS Frame Generation: on, 4x\nvi: 2200 frames presented (60.0 fps over the last 5.0 s, interval 1)\nStreamline DLSS Frame Generation: of the last 600 game presents 599 with DLSS-G on, 599 of them given the HUD-less picture";
+        Check(Longshot.Evidence(log).Contains("599 of 600")&&Longshot.Evidence(log).Contains("60.0 base")&&!Longshot.Evidence(log).Contains("240"),"native coverage");
+        Check(Longshot.Evidence(log+"\nStreamline DLSS Frame Generation: off (the Insert menu is open)").Contains("paused"),"menu");
+        Check(Longshot.Evidence(log+"\nDLSS Frame Gen (NGX): the feature was not made").Contains("NGX failed"),"provider failure");
+        var sample=new RendererFG.Status{pid=18,processBirth=123,heartbeat=300,appliedFrameGenerationOn=true,activeFrameGeneration="dlss",actualFramesPresented=2,appliedMultiplier=2,safeMaximumMultiplier=2,ampereOutputReuseLatches=1,realFpsMilli=59984,dlssFpsMilli=119967,fpsOutputSource=4,fpsSampleAgeMs=96};
+        string output=Longshot.Measurement(sample,18,123,321);
+        Check(output.Contains("120.0 FPS")&&output.Contains("Limited to 2")&&!output.Contains("240"),"4x requested but 2x applied");
+        Check(Longshot.Measurement(sample,18,122,321)==""&&Longshot.Measurement(sample,18,123,355)==""&&Longshot.Measurement(sample,17,123,321)=="","reject stale and unrelated samples");
+        sample.fpsSampleAgeMs=4294967295L;
+        Check(Longshot.Measurement(sample,18,123,321).Contains("unverified"),"expired FPS");
+        sample.fpsSampleAgeMs=50;sample.appliedMultiplier=sample.actualFramesPresented=sample.safeMaximumMultiplier=4;sample.dlssFpsMilli=239960;
+        Check(Longshot.Measurement(sample,18,123,321).Contains("240.0 FPS"),"4x applied");
+        sample.appliedFrameGenerationOn=false;
+        Check(Longshot.Measurement(sample,18,123,321)=="","inactive");
         Check(Longshot.Evidence("NGX extensions loaded").StartsWith("No DLSS-G"),"runtime alone is insufficient");
         Check(Longshot.Evidence("600 of the last 600 game presents with DLSS-G on").Contains("600 of 600"),"present evidence");
         Check(Longshot.Evidence("700 of the last 600 game presents with DLSS-G on").StartsWith("No valid"),"reject broken counter");
@@ -16,6 +34,10 @@ static class LongshotTests {
                 "frame_generation = \"auto\"","frame_generation_by = \"built-in-fg\"","dlss = \"nvidia-dlaa\"",
                 "nvidia_reflex = \"on\"","[\"system/interface\"]","language = \"fr\"",""});
             string trial=Longshot.Change(original);
+            string ngx=original.Replace("frame_generation = \"auto\"","frame_generation = \"fixed\""+nl+"frame_generation_multiplier = 4"+nl+"dlss_fg_through = \"ngx\"").Replace("nvidia_reflex = \"on\"","nvidia_reflex = \"on-boost\"");
+            string repaired=Longshot.RepairText(ngx);
+            Check(!repaired.Contains("dlss_fg_through")&&repaired.Contains("\"dlss-fg\"")&&repaired.Contains("\"on-boost\""),"restore Streamline without resetting Reflex");
+            try{Longshot.RepairText(repaired);throw new Exception("Repair overwrote fresh choice");}catch(IOException){}
             Check(trial.Contains("frame_generation_by = \"dlss-fg\""+nl)&&trial.Contains("frame_generation_multiplier = 4"+nl),"4x");
             Check(trial.Contains("dlss = \"nvidia-dlaa\""+nl)&&trial.Contains("nvidia_reflex = \"on\""),"preserve quality");
             Check(Longshot.Change(trial,original)==original,"round trip");

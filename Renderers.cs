@@ -96,7 +96,7 @@ static class RendererFG {
         if(gta){
             if(!File.Exists(Path.Combine(Release,"vodka.exe"))||!File.Exists(Path.Combine(Release,@"mfg\MFGUnlocker.dll"))||
                !File.Exists(Path.Combine(Release,@"streamline\sl.dlss_g.dll")))throw new IOException("Missing VODKA runtime files.");
-            var s=ReadStatus();
+            var s=ReadStatus(StatusPath);
             if(!s.appliedFrameGenerationOn||s.activeFrameGeneration!="dlss"||s.actualFramesPresented<2||s.wrapperNativeMaximumMultiplier<4||s.mode!="follow")
                 throw new IOException("Need a working DLSS FG session in Follow mode with 4× capability.");
         }else{
@@ -144,8 +144,16 @@ static class RendererFG {
         }finally{if(File.Exists(tmp))File.Delete(tmp);}
         return restore?"Original FG settings restored.":"Verified settings. Launch normally to check actual generation.";
     }
-    [DataContract] sealed class Status {
+    [DataContract] internal sealed class Status {
         [DataMember] public int pid {get;set;}
+        [DataMember] public long processBirth {get;set;}
+        [DataMember] public long heartbeat {get;set;}
+        [DataMember] public int safeMaximumMultiplier {get;set;}
+        [DataMember] public int ampereOutputReuseLatches {get;set;}
+        [DataMember] public int realFpsMilli {get;set;}
+        [DataMember] public int dlssFpsMilli {get;set;}
+        [DataMember] public int fpsOutputSource {get;set;}
+        [DataMember] public long? fpsSampleAgeMs {get;set;}
         [DataMember] public bool appliedFrameGenerationOn {get;set;}
         [DataMember] public string activeFrameGeneration {get;set;}
         [DataMember] public string mode {get;set;}
@@ -154,8 +162,8 @@ static class RendererFG {
         [DataMember] public int appliedMultiplier {get;set;}
     }
     static string StatusPath {get{return Path.Combine(Release,"RTXMFG-Universal.status.json");}}
-    static Status ReadStatus(){
-        using(var data=new MemoryStream(Encoding.UTF8.GetBytes(Read(StatusPath))))
+    internal static Status ReadStatus(string path){
+        using(var data=new MemoryStream(Encoding.UTF8.GetBytes(Read(path))))
             return (Status)new DataContractJsonSerializer(typeof(Status)).ReadObject(data);
     }
     internal static string Activity(string text){
@@ -175,7 +183,7 @@ static class RendererFG {
             string cfg=Read(FileFor(gta));
             string line=Tune(gta,cfg)==cfg?(gta?"DLSS FG 4× requested   /   60 FPS base cap":"Integrated LSFG requested   /   240 FPS target"):"Other settings active";
             if(gta){
-                var s=ReadStatus();
+                var s=ReadStatus(StatusPath);
                 bool live=false;
                 try{using(var p=Process.GetProcessById(s.pid)){
                     var stamp=File.GetLastWriteTimeUtc(StatusPath);

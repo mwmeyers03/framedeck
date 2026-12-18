@@ -683,22 +683,31 @@ partial class Deck {
         Put(row,Btn("NVIDIA App","\uE8A7",()=>OpenNvidia(null,null)));
         Put(row,Btn("Encore guide","\uE8A7",()=>System.Diagnostics.Process.Start("https://github.com/SilyNoMeta/rtx-encore/blob/v2.7.0/docs/SETTINGS.md")));
         foreach(Button b in row.Children)b.Margin=new Thickness(0,0,9,4);
-        Gap(globalBody);Put(globalBody,Txt("FrameDeck 22    ·    Ctrl + 1–4 for game tabs    ·    Ctrl + F to search    ·    F5 to rescan    ·    Esc to go back",12,Muted));
+        Gap(globalBody);Put(globalBody,Txt("FrameDeck 23    ·    Ctrl + 1–4 for game tabs    ·    Ctrl + F to search    ·    F5 to rescan    ·    Esc to go back",12,Muted));
     }
     readonly TextBlock[] launcherConfig=new TextBlock[2],launcherReading=new TextBlock[2];
     TextBlock longshotStatus;
-    Button longshotAction;
+    Button longshotAction,longshotRepair;
     void LongshotControls(){
         longshotStatus=null;longshotAction=null;
         if(!File.Exists(Longshot.Index))return;
         var p=Stack();Put(globalBody,Box(p,22));Gap(globalBody);
         Put(p,Heading("Longshot","\uE7FC"));Gap(p,10);
         longshotStatus=Put(p,Txt("Checking the default profile…",14,Purple));
-        Gap(p,8);Put(p,Txt("The 240 FPS trial requests 4× from a 60 FPS base. The game’s FPS counter confirms the active provider. Actual output depends on gameplay.",13,Muted));
+        Gap(p,8);Put(p,Txt("4× is a request. Check the mod sample for actual output. Close the Insert menu to resume generation and exit the game before making changes here.",13,Muted));
         Gap(p,12);
-        longshotAction=Put(p,Btn("Restore backup",null,()=>{
+        var actions=Put(p,Stack(true));
+        longshotRepair=Put(actions,Btn("Restore Streamline",null,()=>{
+            if(Ask("Back up this profile and switch the NGX trial back to Streamline with fixed 4× requested? The runtime can limit output.","Restore Streamline")){
+                new Longshot().Repair(false);
+                Notify("Streamline restored. Check actual output after launching.");
+                UpdateLaunchers();
+            }
+        },true));
+        longshotRepair.Margin=new Thickness(0,0,9,0);
+        longshotAction=Put(actions,Btn("Restore backup",null,()=>{
             if(Longshot.Queued()){
-                if(Ask("Cancel the queued Longshot trial?","Longshot"))Longshot.Queued(true);
+                if(Ask("Cancel the queued Longshot change?","Longshot"))Longshot.Queued(true);
             }else{
                 var game=new Longshot();
                 if(game.Managed&&Ask("Restore the previous Longshot generation settings and move the trial files into the backup folder? Close the game first.","Restore Longshot")){
@@ -743,14 +752,16 @@ partial class Deck {
         if(longshotStatus!=null){
             try{
                 var game=new Longshot();bool pending=Longshot.Queued();
-                longshotStatus.Text=pending?"Trial queued    ·    Waiting for Longshot to exit":game.Status();
-                ((TextBlock)((StackPanel)longshotAction.Content).Children[0]).Text=pending?"Cancel trial":"Restore backup";
-                AutomationProperties.SetName(longshotAction,pending?"Cancel trial":"Restore backup");
+                longshotStatus.Text=pending?"Change queued    ·    Waiting for Longshot to exit":game.Status();
+                ShowPart(longshotRepair,!pending&&game.Managed&&game.HasNgxOverride);
+                longshotRepair.IsEnabled=!busy&&!game.Open;
+                ((TextBlock)((StackPanel)longshotAction.Content).Children[0]).Text=pending?"Cancel change":"Restore backup";
+                AutomationProperties.SetName(longshotAction,pending?"Cancel change":"Restore backup");
                 ShowPart(longshotAction,pending||game.Managed);
-                longshotAction.IsEnabled=!busy;
+                longshotAction.IsEnabled=!busy&&(pending||!game.Open);
             }catch(Exception ex){
                 if(Game.DiskFault(ex))throw;
-                longshotStatus.Text=ex.Message;ShowPart(longshotAction,false);
+                longshotStatus.Text=ex.Message;ShowPart(longshotAction,false);ShowPart(longshotRepair,false);
             }
         }
         for(int i=0;i<2;i++){

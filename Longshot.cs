@@ -15,6 +15,7 @@ sealed class Longshot {
     const string Mod="AE31D1D40AD47C017E7A61C94B40EE828475EBC544BF4A84711C70B7FA46DB7C";
     const string Overlay="[Overlay]\r\nFirstLaunchMenuShown=1\r\nToggleKey=135\r\n";
     const string Pref="RTX40MFG-UI.ini";
+    const string CpuPacing=Overlay+"\r\n[Compatibility]\r\nRtx30FlipMetering=0\r\n";
     const string Proxy="winmm.dll";
     const string Fg="frame_generation",By="frame_generation_by",Multiplier="frame_generation_multiplier";
     static readonly string[] Fields={Fg,By,Multiplier};
@@ -175,7 +176,8 @@ sealed class Longshot {
         Require(Read(Saved("receipt.txt"))==RuntimeSet.Hash(Saved("original.toml"))+" "+RuntimeSet.Hash(Saved("trial.toml"))&&Change(original)==trial,"Backup mismatch.");
         if(Game.Exists(At(Proxy)))MatchFile(At(Proxy),Mod);
         foreach(var f in Files)if(Game.Exists(At(f[2])))MatchFile(At(f[2]),f[0]);
-        bool ownedPref=Game.Exists(At(Pref))&&Read(At(Pref))==Overlay;
+        string prefs=Game.Exists(At(Pref))?Read(At(Pref)):"";
+        bool ownedPref=prefs==Overlay||(prefs==CpuPacing&&SteamInstall.Regular(Saved("before-pacing.ini"))&&Read(Saved("before-pacing.ini"))==Overlay);
         var now=Read(settings);var target=now==trial?original:now==original?now:Change(now,original);
         string folder=Saved("restored-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
@@ -190,31 +192,153 @@ sealed class Longshot {
         Require(Read(settings)==target,"Restore failed. Backup retained.");
         Directory.Move(backup,backup+"-restored-"+Guid.NewGuid().ToString("N"));
     }
-    internal static string Evidence(string log){
-        var m=Regex.Matches(log,@"(?i)\b(\d{1,8})\s+of\s+(?:the\s+last\s+)?(\d{1,8})\s+game presents with DLSS-G on\b");
-        if(m.Count==0)return "No DLSS-G presentation counts in the launch log.";
-        var sample=m[m.Count-1];
-        int count=int.Parse(sample.Groups[1].Value),total=int.Parse(sample.Groups[2].Value);
-        if(total<=0||count>total)return "No valid DLSS-G presentation counts.";
-        return "Last log    ·    DLSS-G on for "+count+" of "+total+" game presents. Output FPS unmeasured.";
+    internal static string RepairText(string text){
+        var lines=text.Split('\n').ToList();
+        const string section="[\"system/graphics\"]";
+        Require(lines.Count(x=>x.Trim()==section)==1,"Unexpected graphics section.");
+        int start=lines.FindIndex(x=>x.Trim()==section)+1;
+        int end=lines.FindIndex(start,x=>x.TrimStart().StartsWith("["));
+        if(end<0)end=lines.Count;
+        int through=-1,provider=-1,mode=-1,mult=-1;
+        var keys=new HashSet<string>();
+        for(int i=start;i<end;i++){
+            string line=lines[i].Trim();
+            if(line.Length==0||line.StartsWith("#"))continue;
+            var m=Regex.Match(line,@"^([a-z0-9_]+)\s*=\s*(.+)$");
+            Require(m.Success&&keys.Add(m.Groups[1].Value),"Unknown or duplicate graphics option.");
+            var value=m.Groups[2].Value;
+            switch(m.Groups[1].Value){
+                case "dlss":Require(value.StartsWith("\"nvidia-")&&value!="\"nvidia-off\"","Select DLSS or DLAA first.");break;
+                case "dlss_fg_through":Require(value=="\"ngx\"","NGX override no longer present.");through=i;break;
+                case By:Require(value=="\"built-in-fg\""||value=="\"dlss-fg\"","Custom provider preserved.");provider=i;break;
+                case Fg:Require(value=="\"fixed\""||value=="\"auto\"","Generation disabled. Review first.");mode=i;break;
+                case Multiplier:Require(value=="4","Custom multiplier preserved.");mult=i;break;
+                case "frame_rate_cap":case "frame_generation_target":throw new IOException("Custom target preserved.");
+            }
+        }
+        Require(mode>=0&&through>=0&&mult>=0&&keys.Contains("dlss"),"No matching NGX trial to repair.");
+        string cr=lines[mode].EndsWith("\r")?"\r":"";
+        lines[mode]=Fg+" = \"fixed\""+cr;
+        if(provider>=0)lines[provider]=By+" = \"dlss-fg\""+cr;
+        if(provider<0)lines[through]=By+" = \"dlss-fg\""+cr;
+        else lines.RemoveAt(through); // The installed build's default is Streamline.
+        return String.Join("\n",lines.ToArray());
     }
-    internal static string LastReport(){
-        string log=Path.Combine(Local,@"LongshotLauncher\logs\last-launch.log");
+    void Installed(){
+        Identity();Hardware.RequireLegacy();
+        Require(Managed&&SteamInstall.Regular(Saved("installed.txt")),"No installed trial.");
+        Require(Read(Saved("receipt.txt"))==RuntimeSet.Hash(Saved("original.toml"))+" "+RuntimeSet.Hash(Saved("trial.toml")),"Unexpected backup.");
+        MatchFile(At(Proxy),Mod);
+        foreach(var f in Files)MatchFile(At(f[2]),f[0]);
+        CheckExternal();
+    }
+    internal static string PacingText(string text,bool undo){
+        Require(text==(undo?CpuPacing:Overlay),"Unexpected or custom mod preferences preserved.");
+        return undo?Overlay:CpuPacing;
+    }
+    internal void Pacing(bool checkOnly,bool undo){
+        Installed();
+        var path=At(Pref);string current=Read(path),target=PacingText(current,undo);
+        string original=Saved("before-pacing.ini");
+        if(undo||Game.Exists(original))Require(Read(original)==Overlay,"Original pacing backup missing or changed.");
+        if(!undo){
+            string profileText=Read(settings);
+            Require(profileText.Contains("frame_generation = \"fixed\"")&&Regex.IsMatch(profileText,@"(?m)^frame_generation_multiplier = 4\s*$")&&
+                !profileText.Contains("dlss_fg_through")&&!profileText.Contains("frame_rate_cap")&&
+                (!profileText.Contains(By)||profileText.Contains("frame_generation_by = \"dlss-fg\"")),"Expected the fixed Streamline trial. Existing graphics options preserved.");
+        }
+        if(checkOnly)return;
+        Safe();
+        if(!Game.Exists(original))File.Copy(path,original);
+        Require(Read(original)==Overlay,"Could not verify the original pacing backup.");
+        string temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+        File.WriteAllText(temp,target,Utf);
+        Safe();
+        Require(Read(path)==current,"Mod preferences changed.");
+        File.Replace(temp,path,null);
+        Require(Read(path)==target,"Could not verify the pacing change.");
+    }
+    internal void Repair(bool checkOnly){
+        Installed();
+        var current=Read(settings);var target=RepairText(current);
+        if(checkOnly)return;
+        Safe();
+        string snapshot=Saved("before-ngx-repair-"+Guid.NewGuid().ToString("N")+".toml");
+        File.Copy(settings,snapshot);
+        Require(Read(snapshot)==current&&Read(settings)==current,"Settings changed. Backup retained.");
+        Safe();Replace(target);
+        Require(Read(settings)==target,"Could not verify the repaired profile.");
+    }
+    internal static string Evidence(string log){
+        // Only describe observed game presents. A requested multiplier never measures output FPS.
+        var flags=Regex.Matches(log,@"(?i)Streamline DLSS Frame Generation: (on|off)\b|DLSS Frame Gen \(NGX\): the feature was not made|DLSS FG does not make frames now");
+        var counts=Regex.Matches(log,@"(?i)\b(?:(?<on>\d{1,8}) of (?:the last )?(?<total>\d{1,8}) game presents|of the last (?<total>\d{1,8}) game presents (?<on>\d{1,8})) with DLSS-G on\b");
+        var rate=Regex.Matches(log,@"vi: \d+ frames presented \((\d{1,3}(?:\.\d{1,2})?) fps over");
+        string fps=rate.Count==0?"":"   ·   "+rate[rate.Count-1].Groups[1].Value+" base FPS";
+        if(flags.Count>0){
+            var last=flags[flags.Count-1];
+            if(last.Value.Contains("NGX"))return "NGX failed to create DLSS FG.";
+            if(last.Value.Contains("does not make"))return "DLSS FG inactive. Check the selected backend.";
+            if(last.Groups[1].Value=="off")return "Streamline FG paused or off"+fps;
+            if(counts.Count==0||last.Index>counts[counts.Count-1].Index)return "Streamline on, waiting for game presents"+fps;
+        }
+        if(counts.Count==0)return "No DLSS-G presentation counts yet"+fps;
+        var sample=counts[counts.Count-1];
+        int count=int.Parse(sample.Groups["on"].Value),total=int.Parse(sample.Groups["total"].Value);
+        if(total<=0||count>total)return "No valid DLSS-G presentation counts.";
+        return "DLSS-G on for "+count+" of "+total+" game presents"+fps;
+    }
+    internal static string Measurement(RendererFG.Status s,int pid,long birth,long now){
+        if(s==null||pid<=0||s.pid!=pid||birth<=0||s.processBirth!=birth||s.heartbeat<=0||
+            s.heartbeat>now||now-s.heartbeat>45)return "";
+        if(!s.appliedFrameGenerationOn||s.activeFrameGeneration!="dlss"||s.actualFramesPresented<2||
+           s.appliedMultiplier<2||s.appliedMultiplier>6)return "";
+        string rate="Output FPS unverified";
+        if(s.fpsSampleAgeMs>=0&&s.fpsSampleAgeMs<=1500&&s.fpsOutputSource==4&&
+           s.realFpsMilli>0&&s.dlssFpsMilli>s.realFpsMilli&&s.dlssFpsMilli<=2000000)
+            rate=String.Format(System.Globalization.CultureInfo.InvariantCulture,"{0:0.0} FPS output from {1:0.0} base",s.dlssFpsMilli/1000.0,s.realFpsMilli/1000.0);
+        string reason=s.safeMaximumMultiplier==2&&s.ampereOutputReuseLatches>0&&s.appliedMultiplier==2?
+            "\nLimited to 2× after repeated frames. Increasing the requested multiplier won’t help.":"";
+        return "Mod sample ("+(now-s.heartbeat)+"s ago)   ·   "+s.appliedMultiplier+"× applied   ·   "+rate+reason;
+    }
+    string RecentSample(){
+        var path=At("RTXMFG-Universal.status.json");
+        if(!SteamInstall.Regular(path))return "";
+        try{
+            var s=RendererFG.ReadStatus(path);
+            if(s==null||s.pid<=0)return "";
+            using(var proc=Process.GetProcessById(s.pid)){
+                if(!String.Equals(proc.MainModule.FileName,At("longshot-game.exe"),StringComparison.OrdinalIgnoreCase))return "";
+                return Measurement(s,proc.Id,proc.StartTime.ToFileTimeUtc(),(long)(DateTime.UtcNow-new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc)).TotalSeconds);
+            }
+        }catch(Exception ex){if(Game.DiskFault(ex))throw;return "";}
+    }
+    string LastReport(){
+        string log=At(@"diagnostics\logs\longshot_log.txt");
+        if(!SteamInstall.Regular(log))log=Path.Combine(Local,@"LongshotLauncher\logs\last-launch.log");
         if(!SteamInstall.Regular(log))return "Waiting for a launch report.";
         Game.CheckPath(Path.GetDirectoryName(log));
         using(var file=new FileStream(log,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)){
-            file.Position=Math.Max(0,file.Length-131072);
-            var bytes=new byte[131072];int length=file.Read(bytes,0,bytes.Length);
-            return Evidence(Encoding.UTF8.GetString(bytes,0,length));
+            int size=(int)Math.Min(file.Length,262144);
+            file.Position=file.Length-size;
+            var bytes=new byte[size];int length=file.Read(bytes,0,size);
+            return "Last log   ·   "+Evidence(Encoding.UTF8.GetString(bytes,0,length));
         }
     }
+    internal bool HasNgxOverride {get;private set;}
+    internal bool Open {get;private set;}
     internal string Status(){
         Identity();
         string text=Read(settings);
+        Open=Running();
+        HasNgxOverride=Regex.IsMatch(text,"(?m)^dlss_fg_through = \"ngx\"\\s*$");
         string state=Managed?File.Exists(Saved("installed.txt"))&&SteamInstall.Regular(At(Proxy))?"Experimental trial":"Incomplete trial · restore backup":Hardware.Current.Family==GpuFamily.RTX50?"Native DLSS FG candidate":"Longshot 4.1";
         bool fixed4=Regex.IsMatch(text,"(?m)^frame_generation = \"fixed\"\\s*$")&&Regex.IsMatch(text,@"(?m)^frame_generation_multiplier = 4\s*$");
-        return state+"    ·    "+(text.Contains("frame_generation_by = \"dlss-fg\"")?"DLSS FG requested":text.Contains("frame_generation_by = \"built-in-fg\"")?"Built-in FG selected":"Check in-game provider")+
-            (fixed4?"    ·    4× requested":"")+"    ·    "+(Running()?"Running":"Closed")+"\n"+LastReport();
+        string report=LastReport(),sample=Open?RecentSample():"";
+        if(report.Contains("paused or off")||report.Contains("NGX failed")||report.Contains("inactive")||report.Contains("on for 0 of"))sample="";
+        return state+"   ·   "+(text.Contains("frame_generation_by = \"dlss-fg\"")?"DLSS FG requested":text.Contains("frame_generation_by = \"built-in-fg\"")?"Built-in FG selected":"Game default provider")+
+            (HasNgxOverride?"   ·   NGX override":"")+(fixed4?"   ·   4× requested":"")+"   ·   "+(Open?"Running":"Closed")+"\n"+report+
+            (sample==""?"\nOutput FPS unverified":"\n"+sample);
     }
     const string CancelName=@"Local\FrameDeck.Longshot.Cancel";
     internal static bool Queued(bool cancel=false){
@@ -227,6 +351,27 @@ sealed class Longshot {
             if(args.Length==1&&args[0]=="--longshot-cancel")return Queued(true)?0:3;
             Hardware.Detect();var game=new Longshot();
             if(args.Length==1&&args[0]=="--longshot-status"){Console.WriteLine(game.Status());return 0;}
+            if(args.Length==1&&(args[0]=="--longshot-repair"||args[0]=="--longshot-cpu-pacing"||args[0]=="--longshot-reset-pacing")){
+                bool repair=args[0]=="--longshot-repair",undo=args[0]=="--longshot-reset-pacing";
+                if(repair)game.Repair(true);else game.Pacing(true,undo);
+                Console.WriteLine("Verified the installed trial. Waiting for game exit.");Console.Out.Flush();
+                bool fresh;
+                using(var stop=new EventWaitHandle(false,EventResetMode.ManualReset,CancelName,out fresh)){
+                    Require(fresh,"Another request is queued.");
+                    var elapsed=Stopwatch.StartNew();
+                    while(Running()){
+                        if(elapsed.Elapsed.TotalHours>=2)return 4;
+                        if(stop.WaitOne(1200))return 3;
+                    }
+                    if(stop.WaitOne(1800))return 3;
+                    if(!repair){
+                        game.Pacing(false,undo);
+                        Console.WriteLine(undo?"Default mod pacing restored.":"CPU pacing requested and verified. Check runtime output after launch.");return 0;
+                    }
+                    game.Repair(false);
+                    Console.WriteLine("Verified Streamline default and fixed DLSS FG 4x. Previous settings backed up.");return 0;
+                }
+            }
             if(args.Length==1&&args[0]=="--longshot-restore"){game.Restore();Console.WriteLine("Longshot restored.");return 0;}
             if(args.Length!=2||args[0]!="--longshot-check"&&args[0]!="--longshot-after-exit")return 2;
             string archive=Path.GetFullPath(args[1]);

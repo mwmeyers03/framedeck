@@ -8,6 +8,14 @@ Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
 
+## Version 23 · Longshot monitoring and recovery
+
+Open **Launchers** to compare the saved request, the renderer’s recent game presents and the mod’s last output sample. The sample must match the running process and start time. It expires after 45 seconds. The mod reports FPS periodically, so the game counter can change first. A full window of DLSS-G activity at 60 base FPS can still mean 120 FPS output when the mod limits itself to 2×. FrameDeck never multiplies the base rate to claim an output measurement.
+
+* **Restore Streamline** or `--longshot-repair` backs up the managed trial’s NGX profile and restores fixed 4× through Streamline. Close Longshot before using the button.
+* For repeated output buffers on RTX 30, `--longshot-cpu-pacing` tries the mod’s [alternative pacing option](https://github.com/dashdogy/MFG-Unlocker/blob/v1.7.3/docs/troubleshooting.md#rtx-30-pacing). It backs up the default mod INI and leaves the safety limit intact. Pacing can worsen and 4× is not guaranteed. Use `--longshot-reset-pacing` to undo this change alone.
+* These three commands wait up to two hours for exit. Leave the command running. A fresh launch is required to test the result. Custom mod preferences are preserved.
+
 ## Version 22 · Hardware and display detection
 
 Open **Settings** to see the detected adapter and primary display. Run `FrameDeck.exe --hardware` with redirected stdout for the read-only report. Detection is based on the Windows adapter inventory. Multiple adapters or failed detection pause automatic graphics changes. Restart after changing hardware.
