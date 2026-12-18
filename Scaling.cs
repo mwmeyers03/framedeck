@@ -183,10 +183,10 @@ partial class Deck {
     DateTime profileWrite,nextProfileCheck;
     bool readingProfiles;
     void RefreshScaling(){
-        if(readingProfiles||checkingScale||polling||busy||!Enabled||finder!=null||games.Count==0||DateTime.UtcNow<nextProfileCheck)return;
+        if(ScalingApp.Pending||readingProfiles||checkingScale||polling||busy||!Enabled||finder!=null||games.Count==0||DateTime.UtcNow<nextProfileCheck)return;
         nextProfileCheck=DateTime.UtcNow.AddSeconds(6);
         DateTime stamp=File.GetLastWriteTimeUtc(Lossless.FileName);
-        if(profileWrite==stamp)return;
+        if(profileWrite==stamp||stamp>DateTime.UtcNow.AddSeconds(-2)&&stamp<=DateTime.UtcNow)return;
         var inventory=games;
         var current=inventory.Where(g=>!g.Deferred&&g.Install!=null).ToArray();
         var original=current.Select(g=>g.Scaling).ToArray();

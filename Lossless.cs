@@ -18,7 +18,7 @@ partial class Lossless {
         return Auto(defaults)||profiles.Elements("Profile").Skip(1).Any(x=>(Match(x,g)||Value(x,"Title")==Title(g))&&(x!=owned||!Auto(x)||Value(x,"FrameGeneration")!="LSFG3"||Value(x,"LSFG3Mode1")!="ADAPTIVE"||Value(x,"Path").Contains(";")));
     }
     public void RevertLastSave(){
-        if(previous==null||Running("LosslessScaling")||!written.SequenceEqual(File.ReadAllBytes(path))||!initial.SequenceEqual(File.ReadAllBytes(previous)))
+        if(previous==null||Running("LosslessScaling")||!written.SequenceEqual(Snapshot(path))||!initial.SequenceEqual(File.ReadAllBytes(previous)))
             throw new IOException("Lossless Scaling settings changed. Original backup preserved.");
         string temp=path+"."+Guid.NewGuid().ToString("N");
         try{File.Copy(previous,temp);File.Replace(temp,path,null);}finally{if(File.Exists(temp))File.Delete(temp);}
@@ -42,13 +42,32 @@ partial class Lossless {
             if(rate==hz-1)return hz;
         return rate;
     }
+    // The helper saves on startup and while switching profiles. Never deny
+    // it write or replacement access while observing its settings.
+    internal static byte[] Snapshot(string path){
+        DateTime before=File.GetLastWriteTimeUtc(path);
+        byte[] bytes;
+        using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)){
+            long length=stream.Length;
+            if(length<=0||length>4194304)throw new IOException("Waiting for stable Lossless Scaling settings.");
+            bytes=new byte[(int)length];
+            for(int pos=0;pos<bytes.Length;){
+                int n=stream.Read(bytes,pos,bytes.Length-pos);
+                if(n==0)throw new IOException("Lossless Scaling settings changed during the read.");
+                pos+=n;
+            }
+            if(stream.Length!=length)throw new IOException("Lossless Scaling settings changed during the read.");
+        }
+        if(before!=File.GetLastWriteTimeUtc(path))throw new IOException("Lossless Scaling settings changed during the read.");
+        return bytes;
+    }
     public Lossless(string file){
         path=file;
         if(!File.Exists(path))throw new IOException("Open Lossless Scaling once and save settings before using this feature.");
         Game.CheckPath(Path.GetDirectoryName(path));
         var info=new FileInfo(path);
         if(info.Length>4194304||(info.Attributes&FileAttributes.ReparsePoint)!=0)throw new IOException("Unexpected Lossless Scaling settings file.");
-        initial=File.ReadAllBytes(path);
+        initial=Snapshot(path);
         using(var data=new MemoryStream(initial))
         using(var reader=XmlReader.Create(data,new XmlReaderSettings{DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null,MaxCharactersInDocument=4194304}))
             doc=XDocument.Load(reader);
@@ -193,7 +212,7 @@ partial class Lossless {
             using(var buffer=new MemoryStream()){doc.Save(buffer);intended=buffer.ToArray();}
             using(var output=new FileStream(temp,FileMode.CreateNew))output.Write(intended,0,intended.Length);
             var check=new Lossless(temp);
-            if(!intended.SequenceEqual(check.initial)||!initial.SequenceEqual(File.ReadAllBytes(path))||Running("LosslessScaling"))
+            if(!intended.SequenceEqual(check.initial)||!initial.SequenceEqual(Snapshot(path))||Running("LosslessScaling"))
                 throw new IOException("Settings changed. Reopen this panel.");
             string backup=path+".FrameDeck-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N").Substring(0,5)+".bak";
             written=intended;File.Replace(temp,path,backup);previous=backup;

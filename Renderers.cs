@@ -46,7 +46,7 @@ static class RendererFG {
         var file=new FileInfo(path);
         if(!file.Exists||file.Length>1048576||(file.Attributes&(FileAttributes.ReparsePoint|FileAttributes.Offline))!=0)
             throw new IOException("No recognized local settings file.");
-        var content=new UTF8Encoding(false,true).GetString(File.ReadAllBytes(path));
+        var content=new UTF8Encoding(false,true).GetString(path==Lossless.FileName?Lossless.Snapshot(path):File.ReadAllBytes(path));
         if(content.Contains('\0'))throw new IOException("Unsupported encoding.");
         return content;
     }

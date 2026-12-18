@@ -12,6 +12,10 @@ Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
 
+## Version 35 · Lossless Scaling settings
+
+FrameDeck lets Lossless Scaling write and replace its settings file while checking profiles. It delays background profile refresh during startup and immediately after a save. If a file is empty or changes during a read, FrameDeck discards that snapshot.
+
 ## Version 34 · Reopen Lossless Scaling on game focus
 
 With **Auto LSFG for all games** and **Start Lossless Scaling with games** on, FrameDeck can reopen Lossless Scaling if it closed between sessions. For online games using external-only rules, one unique foreground executable name can prompt a request to Steam. Only Lossless Scaling decides whether the full path matches its saved rule. FrameDeck never uses that name to install a mod, change a game file or claim frame generation is active. Closing the helper during a recognized session keeps it closed for that session.

@@ -19,6 +19,12 @@ static class ScalingTests {
         string settings=Path.Combine(home,"test-external.xml");
         File.WriteAllText(settings,"<Settings><GameProfiles><Profile><Title>Default</Title><FrameGeneration>Off</FrameGeneration><AutoScale>false</AutoScale><LSFG3Target>120</LSFG3Target><LSFG3Mode1>FIXED</LSFG3Mode1><ScalingType>Off</ScalingType></Profile></GameProfiles></Settings>");
         var before=File.ReadAllBytes(settings);
+        using(var writer=new FileStream(settings,FileMode.Open,FileAccess.Write,FileShare.ReadWrite|FileShare.Delete)){
+            Check(Lossless.Snapshot(settings).SequenceEqual(before)&&new Lossless(settings)!=null,"profile read allows concurrent writer");
+        }
+        string saving=Path.Combine(home,"saving.xml");File.WriteAllBytes(saving,new byte[0]);
+        try{Lossless.Snapshot(saving);throw new Exception("empty snapshot");}catch(IOException){}
+        Console.WriteLine("PASS shared profile reads during Lossless Scaling writes and incomplete save handling");
         Check(!AdaptiveCoverage.Enabled(home),"separate opt-in required");
         AdaptiveCoverage.Set(home,true);
         Check(AdaptiveCoverage.Enabled(home)&&!ScalingApp.Enabled(home),"external coverage is independent");
