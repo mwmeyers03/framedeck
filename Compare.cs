@@ -17,7 +17,7 @@ sealed class Compare {
         try{
             using(var p=Process.GetProcessById((int)pid)){
                 string name=p.ProcessName+".exe";
-                return games.FirstOrDefault(g=>g.Launcher!=null&&g.External!=""&&g.ExternalTarget&&
+                return games.FirstOrDefault(g=>(g.Launcher!=null||g.Learned)&&g.External!=""&&g.ExternalTarget&&
                     String.Equals(Path.GetFileName(g.Exe),name,StringComparison.OrdinalIgnoreCase)&&
                     String.Equals(g.Exe,p.MainModule.FileName,StringComparison.OrdinalIgnoreCase));
             }

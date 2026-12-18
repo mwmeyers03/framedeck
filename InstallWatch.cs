@@ -166,6 +166,12 @@ sealed class InstallWatch {
         if(!SteamInfo.Load(g.SteamBase,new HashSet<string>{g.AppId}).TryGetValue(g.AppId,out fresh)||fresh.Protected||
             (!fresh.Single&&!fresh.Multiplayer)||!fresh.Type.Equals("game",StringComparison.OrdinalIgnoreCase)&&!fresh.Type.Equals("demo",StringComparison.OrdinalIgnoreCase))
             throw new IOException("Steam details changed. Waiting for a fresh scan.");
+        if(g.Learned){
+            var old=g.Exe;g.Info=fresh;g.Inspect(true);
+            if(!g.Learned||!g.ExternalTarget||!String.Equals(g.Exe,old,StringComparison.OrdinalIgnoreCase)||g.UnresolvedLoader||g.HasEncore||Package.Managed(g))
+                throw new IOException("Renderer evidence changed. Waiting for another session.");
+            return;
+        }
         string target=g.LaunchTarget();
         g.Info=fresh;g.Inspect(true);
         if(g.UnresolvedLoader||target==null||!String.Equals(target,g.LaunchTarget(),StringComparison.OrdinalIgnoreCase)||g.HasEncore||g.EncoreReady||
@@ -226,9 +232,9 @@ sealed class InstallWatch {
                     message="Software or tool. No automatic graphics changes.";
                 else{
                     var route=Router.Choose(home,g,File.Exists(Lossless.FileName)?new Lossless(Lossless.FileName):null);
-                    if(route==Route.Adaptive&&g.Launcher==null&&(!g.Info.Single&&!g.Info.Multiplayer||g.LaunchTarget()==null||
+                    if(route==Route.Adaptive&&!g.Learned&&g.Launcher==null&&(!g.Info.Single&&!g.Info.Multiplayer||g.LaunchTarget()==null||
                        !String.Equals(g.LaunchTarget(),Router.RenderExe(g),StringComparison.OrdinalIgnoreCase))){
-                        message="No unique game target for external scaling. Review the executable.";
+                        message="Waiting for gameplay to identify the rendering executable.";
                     }else if(route==Route.Upgrade)message="Runtime upgrade available. Review on a manual scan.";
                     else if(route==Route.Encore||route==Route.Adaptive){
                         Recheck(home,g);

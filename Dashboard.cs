@@ -265,8 +265,13 @@ partial class Deck {
         if(!g.Deferred&&activity.Text!=""&&g.External==""){
             Gap(panel,8);Put(panel,Txt(Clean(activity.Text),13,Purple));
         }
+        if(g.Learned){
+            Gap(panel,12);Put(panel,CopyBlock("Rendering process",g.RendererProof+"   ·   "+System.IO.Path.GetFileName(g.Exe)));
+        }else if(g.CanObserve&&g.External==""&&steamWatch!=null&&(g.Launcher==null||steamWatch.Other)){
+            Gap(panel,12);Put(panel,CopyBlock("Waiting for gameplay","Play with the game in focus. FrameDeck checks sustained 3D activity and can set up LSFG after you exit."));
+        }
         if(!g.Deferred&&g.External!=""&&!g.HasEncore){
-            string why=g.Info.Protected||g.Blocked?"Protected game. In-game mods are blocked.":g.Platform=="Xbox"?"Xbox identifies the game executable. FrameDeck uses an external profile and leaves the package untouched.":g.Info.Multiplayer?"Steam lists multiplayer features. Encore stays off even if you play solo.":g.Info.NeedsNetwork?"Steam lists an internet requirement. Encore stays off.":!g.FoundFG?g.FoundSR?"DLSS upscaling is present without native frame generation.":"No native DLSS Frame Generation plugin found.":g.EncoreReady?"Compatible plugins found. Your external profile is active.":g.Reason;
+            string why=g.Learned?"The renderer was identified separately from the launcher. External scaling leaves the game files unchanged.":g.Info.Protected||g.Blocked?"Protected game. In-game mods are blocked.":g.Platform=="Xbox"?"Xbox identifies the game executable. FrameDeck uses an external profile and leaves the package untouched.":g.Info.Multiplayer?"Steam lists multiplayer features. Encore stays off even if you play solo.":g.Info.NeedsNetwork?"Steam lists an internet requirement. Encore stays off.":!g.FoundFG?g.FoundSR?"DLSS upscaling is present without native frame generation.":"No native DLSS Frame Generation plugin found.":g.EncoreReady?"Compatible plugins found. Your external profile is active.":g.Reason;
             if(why!=""){Gap(panel,12);Put(panel,CopyBlock("Why this setup",why));}
         }
         if(!g.Deferred&&factor.Visible&&factor.Enabled){
@@ -554,7 +559,7 @@ partial class Deck {
         Put(row,Btn("NVIDIA App","\uE8A7",()=>OpenNvidia(null,null)));
         Put(row,Btn("Encore guide","\uE8A7",()=>System.Diagnostics.Process.Start("https://github.com/SilyNoMeta/rtx-encore/blob/v2.7.0/docs/SETTINGS.md")));
         foreach(Button b in row.Children)b.Margin=new Thickness(0,0,9,4);
-        Gap(globalBody);Put(globalBody,Txt("FrameDeck 15    ·    Ctrl + 1–4 for game tabs    ·    Ctrl + F to search    ·    F5 to rescan    ·    Esc to go back",12,Muted));
+        Gap(globalBody);Put(globalBody,Txt("FrameDeck 16    ·    Ctrl + 1–4 for game tabs    ·    Ctrl + F to search    ·    F5 to rescan    ·    Esc to go back",12,Muted));
     }
     readonly TextBlock[] launcherConfig=new TextBlock[2],launcherReading=new TextBlock[2];
     void LauncherPage(){

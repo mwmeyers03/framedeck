@@ -85,7 +85,8 @@ partial class Game {
         }
         if(Launcher!=null)ResolveLauncher();
         try{DiscoverEncore();}finally{RecoverMarker();}
-        if(Watched&&Launcher==null&&!Incomplete){
+        BindRenderer();
+        if(Watched&&Launcher==null&&!Incomplete&&!Learned){
             string target=LaunchTarget();
             if(target!=null&&HasLoader(Path.GetDirectoryName(target)))UnresolvedLoader=true;
         }
@@ -117,6 +118,9 @@ partial class Game {
                 Reason=AppId=="3768760"?"Offline campaign only after initial online setup. Avoid online modes.":"Files verified. Close the game before changing settings.";
                 try{Activity=Package.LogStatus(this);}catch(Exception ex){if(DiskFault(ex))throw;Activity="Log unavailable.";}
                 return;
+            }
+            if(Learned){
+                Reason=RendererProof+" for "+Path.GetFileName(Exe)+". External LSFG only.";return;
             }
             if(Discovered){
                 if(OtherGenerator)throw new IOException("Another generator is present. Existing setup preserved.");

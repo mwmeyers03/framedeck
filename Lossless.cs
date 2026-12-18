@@ -65,13 +65,13 @@ class Lossless {
         return names.Length==1?names[0].Substring(prefix.Length):g.Name;
     }
     internal bool CanStart(Game g){
-        if(g.Launcher==null||g.Exe==null||!g.ExternalTarget||g.HasEncore||g.Blocked||g.Incomplete||
+        if(g.Launcher==null&&!g.Learned||g.Exe==null||!g.ExternalTarget||g.HasEncore||g.Blocked||g.Incomplete||
             g.Info.Protected||g.Deferred||g.OtherGenerator||g.UnresolvedLoader||Auto(defaults))return false;
         var matches=profiles.Elements("Profile").Skip(1).Where(p=>Match(p,g)).ToArray();
         if(matches.Length!=1)return false;
         var rule=matches[0];
         return Auto(rule)&&Equal(Value(rule,"Path"),g.Exe)&&Value(rule,"FrameGeneration")=="LSFG3"&&
-            Value(rule,"LSFG3Mode1")=="ADAPTIVE"&&Value(rule,"Title").StartsWith("FrameDeck "+g.Platform+" - ",StringComparison.Ordinal);
+            Value(rule,"LSFG3Mode1")=="ADAPTIVE"&&Value(rule,"Title").StartsWith("FrameDeck "+(g.Launcher==null?g.AppId:g.Platform)+" - ",StringComparison.Ordinal);
     }
     public string OwnedPath(Game g){var p=Own(g);return p==null?null:Value(p,"Path");}
     internal int? OwnedTarget(Game g){

@@ -120,11 +120,12 @@ partial class Game {
     internal bool ListedTitle {get{string id;return !Inferred&&Exe!=null&&Reviewed.TryGetValue(Path.GetFileName(Exe),out id)&&id==AppId;}}
     internal bool Identified {get{return ListedTitle||Discovered;}}
     void StartProbe(){
+        if(Learned){Exe=Dir=Plugin=null;RendererProof="";}
         binaries.Clear();ExternalTarget=false;fgFiles.Clear();slFiles.Clear();srFiles.Clear();markers.Clear();
         SrFile=null;DiscoveryNote="";UnresolvedLoader=Discovered=EncoreReady=false;
     }
     void Collect(string name,string path){
-        if(Launcher!=null&&name.EndsWith(".exe")&&SteamInstall.Regular(path))binaries.Add(path);
+        if(Install!=null&&name.EndsWith(".exe")&&SteamInstall.Regular(path))binaries.Add(path);
         if(name=="nvngx_dlssg.dll")fgFiles.Add(path);
         if(name=="sl.dlss_g.dll")slFiles.Add(path);
         if(name=="nvngx_dlss.dll")srFiles.Add(path);
@@ -205,6 +206,7 @@ partial class Game {
         return true;
     }
     internal void GuardEncore(bool prior=false,bool coexist=false){
+        if(Learned)throw new IOException("Observed renderers only support external profiles.");
         if(ListedTitle){
             Guard(false,prior,coexist);
             if(Watched&&!VerifiedPlugins())throw new IOException("Both NVIDIA signatures are required for automatic installation.");

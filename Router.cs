@@ -54,7 +54,7 @@ static class Router {
         if(g.External!="")return Decide(g,Route.Keep,"LSFG Adaptive already configured.");
         if(g.OtherGenerator||g.UnresolvedLoader||Encore.KnownLayout(g))return Decide(g,Route.Skip,"Existing mods need review. Automatic changes skipped.");
         if(ls==null)return Decide(g,Route.Skip,"Lossless Scaling is unavailable.");
-        if(RenderExe(g)==null)return Decide(g,Route.Skip,"Rendering executable ambiguous. Choose it in LSFG Adaptive.");
+        if(RenderExe(g)==null)return Decide(g,Route.Skip,"Waiting for gameplay to identify the rendering executable.");
         return Decide(g,Route.Adaptive,"Set up external LSFG Adaptive.");
     }
 

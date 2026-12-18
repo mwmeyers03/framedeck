@@ -8,6 +8,14 @@ Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
 
+## Version 16 · Renderer detection and window recovery
+
+Open FrameDeck normally to show the library, including when a copy is already running. **Minimize** keeps the window on the taskbar. **To tray** hides it. Click the tray icon or launch FrameDeck again to restore it. Reserve `--primary-tray` for quiet sign-in. Restore checks the monitor work area and recenters an unreachable window.
+
+* With game watching enabled, FrameDeck can learn a rendering executable for an unresolved game from its focused window, full executable path, process start time and sustained Windows 3D activity. It requires at least six qualifying samples spanning ten seconds, a client area of at least 640 × 360, 5% activity throughout and a peak of at least 12%. Focus changes, unavailable counters, protected titles and ambiguous matches can prevent detection. This is a heuristic. It cannot certify which frames reached a monitor.
+* The local record under `%LOCALAPPDATA%\FrameDeck\Renderers` uses the installation's build key, the relative path and the file's size and modification time. A changed file must qualify again. FrameDeck can queue external LSFG setup after the game closes. Existing profiles, manual holds and conflicts still take priority. A GPU reading cannot authorize an Encore DLL installation.
+* For a recognized Lantern installation, two matching local session reports can identify the Vulkan presenter before the next launch. FrameDeck checks the exact engine path, presenter initialization, FPS records and process exit. Keep the engine's own frame generation off when using LSFG. A saved external profile does not establish in-game activation.
+
 ## Version 15 · Automatic non-Steam discovery
 
 **Settings → Watch non-Steam games** adds installed titles to the same drive selection and background queue as Steam. Enable **Auto setup** and the Steam watch first. The non-Steam switch includes existing games and new installations. Use **Filters → Non-Steam games** or search for a launcher name to see what was detected. Disable the switch to stop further automation. Profiles stay in Lossless Scaling.
@@ -75,7 +83,7 @@ Open **Auto tune** for a managed game. Enable Auto DLSS and **Live DLSS trials**
 
 ## Auto DLSS at 240 FPS
 
-Enable **Auto DLSS** in **Settings** and open **Auto tune** for a managed RTX Encore game. Keep Auto NR on and play offline with DLSS and Dynamic Frame Generation active. FrameDeck holds the saved Neural Rendering choice steady while testing different combinations. The tray menu has **Auto tune results**. A primary-library tray session only loads the primary Steam library until you rescan.
+Enable **Auto DLSS** in **Settings** and open **Auto tune** for a managed RTX Encore game. Keep Auto NR on and play offline with DLSS and Dynamic Frame Generation active. FrameDeck holds the saved Neural Rendering choice steady while testing different combinations. The tray menu has **Auto tune results**. Tray startup uses the monitored drives when game watching is enabled.
 
 * FrameDeck measures your starting setup first. It checks the reported model and both dimensions of the input and output, with at least 720p output. It uses three separate 30-second foreground timing windows after warm-up. Interrupted samples and unconfirmed overrides do not score. Short sessions can require another launch. Different scenes, menus and caps can influence the result.
 * Every window needs at least 90% of measured seconds at both 60 rendered FPS and 240 estimated FPS. The full window also needs at least 240 estimated FPS including generated frames, 60 real FPS, 35 FPS for the 1% low, P99 frame time at most 30 ms and at most 1% stalls. Each column shows its weakest value. Encore timing estimates throughput from real frames and reported multipliers. Only independent display measurements can confirm delivered FPS.

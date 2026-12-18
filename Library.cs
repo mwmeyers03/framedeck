@@ -41,13 +41,14 @@ partial class Deck : Form {
     static System.Threading.EventWaitHandle wake;
     static bool playNow;
     void RestoreDeck(){
-        if(IsDisposed)return;
-        if(view==null){
-            WindowState=FormWindowState.Normal;InitializeStudio();ShowInTaskbar=true;
+        if(IsDisposed||Disposing)return;
+        bool first=view==null;
+        if(first){
+            InitializeStudio();
             BusyState();
             if(busy)DrawProfile(true);
         }
-        Show();WindowState=FormWindowState.Normal;Activate();
+        PresentWindow(first);
         if(!busy&&indexed!=games)Filter();else FollowGame();
     }
     void MinimizeDeck(){
@@ -77,7 +78,6 @@ partial class Deck : Form {
         Notify("Disk error. Monitoring stopped. Exclude the affected drive before scanning again.");
     }
     void WatchGame(object sender,EventArgs e){
-        if(wake!=null&&wake.WaitOne(0))RestoreDeck();
         if(busy||diskStopped)return;
         if(view!=null&&Visible&&finder==null)UpdateDashboard();
         if(diskStopped)return;
@@ -105,7 +105,7 @@ partial class Deck : Form {
         lastGame=active;
         try{PollSteam();}catch(Exception ex){WatchError(ex);}
         if(active==null){
-            if(steamWatch!=null&&steamWatch.Other)try{EnsureLossless();}catch(Exception ex){if(Game.DiskFault(ex))HaltMonitoring();else Notify(ex.Message);}
+            if(steamWatch!=null)try{TrackRenderer();EnsureLossless();}catch(Exception ex){if(Game.DiskFault(ex))HaltMonitoring();else Notify(ex.Message);}
             return;
         }
         try{
@@ -197,7 +197,7 @@ partial class Deck : Form {
     public Deck(){
         if(playNow){
             // Keep the sign-in path free of WPF layout, decoding and chart work.
-            Text="FrameDeck";ShowInTaskbar=false;WindowState=FormWindowState.Minimized;announced=true;
+            Text="FrameDeck";announced=true;
         }else InitializeStudio();
         Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath)??SystemIcons.Application;
         tray.Icon=Icon;
@@ -222,12 +222,14 @@ partial class Deck : Form {
         tray.ContextMenuStrip=menu;
         tray.MouseClick+=delegate(object sender,MouseEventArgs e){if(e.Button==MouseButtons.Left)RestoreDeck();};
         tray.BalloonTipClicked+=delegate{RestoreDeck();};
-        Resize+=delegate{if(WindowState==FormWindowState.Minimized)MinimizeDeck();else if(Visible)tray.Visible=false;};
+        Resize+=delegate{if(Visible&&WindowState!=FormWindowState.Minimized)tray.Visible=false;};
         watch.Tick+=WatchGame;
-        FormClosed+=delegate{MarkWatchReady(false);CancelReads();if(typing!=null)typing.Stop();watch.Dispose();tray.Visible=false;tray.Dispose();menu.Dispose();};
+        FormClosed+=delegate{rendererWatch.Dispose();StopWake();MarkWatchReady(false);CancelReads();if(typing!=null)typing.Stop();watch.Dispose();tray.Visible=false;tray.Dispose();menu.Dispose();};
         if(!playNow)RefreshDetails();
-        Shown+=delegate{
+        Action startup=delegate{
+            StartWake();
             watch.Start();
+            if(!playNow)PlaceWindow(false);
             if(playNow||steamWatch!=null){
                 // A normal launch with watch enabled must never run the bulk installer.
                 if(playNow)MinimizeDeck();
@@ -246,6 +248,11 @@ partial class Deck : Form {
             try{drives=drives.Except(File.ReadAllLines(prefs),StringComparer.OrdinalIgnoreCase).ToList();Scan();}
             catch{drives.Clear();ChooseDrives();}
         };
+        if(playNow){
+            // Start the pump and tray without first showing a minimized window.
+            if(!IsHandleCreated)CreateHandle();
+            BeginInvoke(startup);
+        }else Shown+=delegate{startup();};
     }
     void ChooseDrives(){
         if(busy)return;
@@ -512,8 +519,12 @@ partial class Deck : Form {
         // Keep the v7 event name so older shortcuts wake the current monitor.
         bool first;
         using(var signal=new System.Threading.EventWaitHandle(false,System.Threading.EventResetMode.AutoReset,@"Local\FrameDeck7.Open",out first)){
-            if(!first){signal.Set();return;}
-            wake=signal;playNow=Environment.GetCommandLineArgs().Skip(1).Contains("--primary-tray");
+            playNow=Environment.GetCommandLineArgs().Skip(1).Contains("--primary-tray");
+            if(!first){
+                if(!playNow){TransferActivation();signal.Set();}
+                return;
+            }
+            wake=signal;
             EnableDpi();Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);Application.Run(new Deck());
         }
     }
