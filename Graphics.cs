@@ -135,6 +135,12 @@ static class GameGraphics {
 [DataContract] sealed class GraphicsTrial {
     [DataMember] internal List<GraphicsStep> Steps=new List<GraphicsStep>();
     [DataMember] internal string Phase,Note;
+    [DataMember] internal bool Severe;
+    internal bool MatchesEdit(string signature,string request,string actual){
+        return Phase=="Queued"&&Steps.Count>0&&!Step.Started&&Step.After==signature&&
+            Step.Baseline.Request==request&&Step.Baseline.Actual==actual;
+    }
+    internal bool Slow(double fps){return Phase=="Testing"&&fps>0&&fps<Math.Min(25,Step.Baseline.Real*.5);}
     internal GraphicsStep Step {get{return Steps.Last();}}
     internal bool Active {get{return Phase=="Queued"||Phase=="Testing"||Phase=="Revert"||Phase=="Restore";}}
     internal static bool Improve(QualityRow before,QualityRow after){
@@ -181,6 +187,21 @@ sealed partial class Quality {
             if(!GraphicsEnabled)return "Graphics tests are off. Existing settings stay in place.";
             return "Waiting for a measured CPU or GPU limit below target.";
         }
+    }
+    internal bool CanTestMenu {get{return !Held&&Enabled&&GraphicsEnabled&&BusyGraphics&&Trial.Phase=="Queued"&&!plan.Pending;}}
+    internal void TestMenu(GraphicsStep selected){
+        if(!CanTestMenu||Trial.Step!=selected||!Neural.Enrolled||!AutoNR.Enabled||!Neural.Managed(g)||
+            !Neural.Eligible(g)||AutoNR.Pending(g)!=null||!g.Comparison.Selected.HasValue||g.Comparison.InProgress)
+            throw new IOException("This graphics trial is unavailable.");
+        var s=Live.Read(g);
+        var config=Neural.Settings(g);
+        if(s==null||!s.Running(g)||Compare.Mode(s)!=g.Comparison.Selected||Compare.Mode(s)!=AutoNR.Saved(config)||
+            Context(s)!=plan.Context||plan.Current!=QualityPlan.Pair(config)||Lossless.Active(g)||
+            !Trial.MatchesEdit(GameGraphics.Signature(GameGraphics.Read(g.AppId)),plan.Current,QualityPlan.Detect(s.superResolution)))
+            throw new IOException("Could not verify the exact menu edit and live profile. No change made.");
+        selected.Started=selected.Applied=true;
+        Trial.Phase="Testing";Trial.Note="Menu edit matched. Return to gameplay for timing.";
+        Clear();Save();
     }
     internal bool PlanGraphics(){
         if(!GraphicsEnabled||plan==null||plan.Pending||plan.Paused||Trial!=null||!GameGraphics.Supported(g.AppId))return false;
@@ -244,6 +265,10 @@ sealed partial class Quality {
             if(sig==step.After)GameGraphics.Apply(g,step,true);
             step.Applied=step.Started=false;
             t.Phase="Restored";t.Note=step.Label+"   /   Original value restored.";
+            if(t.Severe){
+                plan.Queued=plan.AfterReturn=null;
+                StopGraphics("Major slowdown. Original value restored. Retest to resume.");return true;
+            }
             if(GraphicsEnabled)t.Queue(g.AppId,step.Baseline,GameGraphics.Read(g.AppId));
             Save();return true;
         }

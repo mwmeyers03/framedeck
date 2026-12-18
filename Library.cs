@@ -63,10 +63,22 @@ class Deck : Form {
             announced=true;
         }
     }
+    readonly RendererMonitor launchers=new RendererMonitor();
+    void ShowLaunchers(object sender,EventArgs e){
+        RestoreDeck();
+        using(var d=new RendererView())d.ShowDialog(this);
+    }
     void WatchGame(object sender,EventArgs e){
         if(wake!=null&&wake.WaitOne(0))RestoreDeck();
         if(!busy&&DateTime.UtcNow>=recoveryDue){
             recoveryDue=DateTime.UtcNow.AddSeconds(8);
+            foreach(bool gta in new[]{true,false}){
+                var report=launchers.Poll(gta);
+                if(report==null)continue;
+                tray.Visible=true;
+                tray.ShowBalloonTip(6000,gta?"FrameDeck   /   VODKA":"FrameDeck   /   Lichii",report,ToolTipIcon.Info);
+                notice.Text=report;
+            }
             foreach(var g in games.Where(x=>x.HasEncore&&!x.Deferred&&!x.Blocked&&x.Info.Eligible)){
                 try{
                     if(AutoNR.Pending(g)!=null&&AutoNR.Recover(g)){
@@ -82,6 +94,7 @@ class Deck : Form {
         lastGame=active;
         if(active==null)return;
         try{
+            if(active.Tuning.Held)return;
             var tuning=Quality.Enabled?active.Tuning:null;
             string msg=tuning!=null&&tuning.OwnsNR()?null:active.Comparison.Tick();
             if(tuning!=null&&msg==null&&active.Comparison.Selected.HasValue&&!active.Comparison.InProgress)
@@ -171,7 +184,7 @@ class Deck : Form {
 
 
     public Deck(){
-        Text="FrameDeck   /   Library   •   v10";
+        Text="FrameDeck   /   Library   •   v11";
         Font=new Font("Segoe UI",10); BackColor=Ink;ForeColor=Color.White;
         FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;AutoScroll=true;
         StartPosition=FormStartPosition.CenterScreen;ClientSize=new Size(1010,680);
@@ -212,7 +225,8 @@ class Deck : Form {
         remove=ActionButton("Remove mod",817,486,165,Remove);
         location=Line("",490,535,492,44,9,Dim);
         ActionButton("NVIDIA App",490,600,141,OpenNvidia);
-        Line("Auto tune checks game graphics, DLSS and CPU/GPU load. Select an Encore game to see its results.",643,587,342,89,9.5f,Dim);
+        ActionButton("GTA + Lichii FG",643,600,175,ShowLaunchers);
+        Line("Settings and live generation checks",830,592,154,70,9f,Dim);
         list.SelectedIndexChanged+=delegate{RefreshDetails();};
         filter.SelectedIndexChanged+=delegate{Filter();};search.TextChanged+=delegate{Filter();};
         factor.SelectedIndexChanged+=delegate{if(!rendering)RefreshDetails(false);};
@@ -226,6 +240,7 @@ class Deck : Form {
         };
         var menu=new ContextMenuStrip();
         menu.Items.Add("Open FrameDeck",null,delegate{RestoreDeck();});
+        menu.Items.Add("GTA + Lichii FG",null,ShowLaunchers);
         menu.Items.Add("Auto tune results",null,delegate{
             RestoreDeck();
             var candidate=lastGame??(Selected!=null&&Selected.HasEncore?Selected:games.FirstOrDefault(x=>x.HasEncore&&!x.Deferred));

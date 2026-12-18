@@ -23,7 +23,8 @@ sealed class Compare {
             }
         }catch{return null;}
     }
-    public static TrialResult Sample(TextReader reader,int target,string size,List<double> history=null){
+    public static TrialResult Sample(TextReader reader,int target,string size,List<double> history=null,bool guard=false){
+        int durationMs=guard?8000:30000;
         var frames=new Queue<Tuple<double,int>>();
         double duration=0,previousTime=0;int previous=-1;
         string line;
@@ -31,7 +32,7 @@ sealed class Compare {
             if(reader.Peek()<0&&line.Split(',').Length<11)break;
             var f=line.Split(',');
             int index,m;double dt,time;
-            if(f.Length<11||!int.TryParse(f[0],out index)||!int.TryParse(f[3],out m)||m<2||m>6||
+            if(f.Length<11||!int.TryParse(f[0],out index)||!int.TryParse(f[3],out m)||m<(guard?1:2)||m>6||
                 !double.TryParse(f[1],NumberStyles.Float,CultureInfo.InvariantCulture,out time)||!(time>=0&&time<1e12)||
                 !double.TryParse(f[2],NumberStyles.Float,CultureInfo.InvariantCulture,out dt)||!(dt>0&&dt<=2000)||
                 f[5]!="dlssg-getstate"){
@@ -46,8 +47,9 @@ sealed class Compare {
                 if(frames.Count>=300)history.Add(1000*frames.Count/duration);
                 frames.Clear();duration=0;continue;
             }
-            while(frames.Count>1&&duration-frames.Peek().Item1>=30000)duration-=frames.Dequeue().Item1;
+            while(frames.Count>1&&duration-frames.Peek().Item1>=durationMs)duration-=frames.Dequeue().Item1;
         }
+        if(guard)return frames.Count>=32&&duration>=durationMs-50?new TrialResult{Render=1000*frames.Count/duration}:null;
         if(frames.Count<300||duration<29950)return null;
         var result=TrialResult.Measure(frames.Select(x=>x.Item1).ToList(),1,target,"Encore",size);
         result.Output=1000*frames.Sum(x=>x.Item2)/duration;
@@ -83,15 +85,15 @@ sealed class Compare {
         var f=new DirectoryInfo(folder).GetFiles("*perf*.csv").OrderByDescending(x=>x.LastWriteTimeUtc).FirstOrDefault();
         return f==null?0:f.Length;
     }
-    internal static TrialResult Read(Game g,int target,string size,long offset){
+    internal static TrialResult Read(Game g,int target,string size,long offset,bool guard=false){
         string folder=g.At("rtx-encore-logs");
         Game.CheckPath(folder);
         var f=new DirectoryInfo(folder).GetFiles("*perf*.csv").OrderByDescending(x=>x.LastWriteTimeUtc).FirstOrDefault();
         if(f==null||(f.Attributes&FileAttributes.ReparsePoint)!=0||DateTime.UtcNow-f.LastWriteTimeUtc>TimeSpan.FromSeconds(6))return null;
         using(var stream=new FileStream(f.FullName,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)){
             if(offset>=stream.Length)return null;
-            stream.Seek(Math.Max(offset,stream.Length-4*1024*1024),SeekOrigin.Begin);
-            using(var reader=new StreamReader(stream)){if(stream.Position!=0)reader.ReadLine();return Sample(reader,target,size);}
+            stream.Seek(Math.Max(offset,stream.Length-(guard?192*1024:4*1024*1024)),SeekOrigin.Begin);
+            using(var reader=new StreamReader(stream)){if(stream.Position!=0)reader.ReadLine();return Sample(reader,target,size,null,guard);}
         }
     }
     public static bool Worth(TrialResult off,TrialResult on){

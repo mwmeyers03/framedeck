@@ -170,6 +170,16 @@ class BenchTests {
         var basis=new QualityRow{Actual="k/balanced",Request="k/game",Real=55,Output=220,Low=39,Tail=23,Measured=true,Limit="GPU likely"};
         var trial=new GraphicsTrial();
         Check(trial.Queue("3768760",basis,v)&&trial.Step.Name=="ShadowQuality"&&v["ShadowQuality"]==4,"one GPU step");
+        Check(trial.MatchesEdit(trial.Step.After,basis.Request,basis.Actual)&&
+            !trial.MatchesEdit(trial.Step.After,"j/game",basis.Actual)&&
+            !trial.MatchesEdit(trial.Step.Before,basis.Request,basis.Actual),"exact live menu trial");
+        var rows=Enumerable.Range(0,110).Select(i=>i+","+(i*80)+",80,"+(i<40?1:4)+",Ada,dlssg-getstate,NA,NA,NA,NA,NA").ToArray();
+        var drop=Compare.Sample(new StringReader(String.Join("\n",rows)),240,"",null,true);
+        trial.Phase="Testing";
+        Check(drop!=null&&trial.Slow(drop.Render)&&!trial.Slow(33)&&
+            Compare.Sample(new StringReader(String.Join("\n",rows.Take(70))),240,"",null,true)==null&&
+            Compare.Sample(new StringReader(String.Join("\n",rows)),240,"")==null,"slowdown guard isolated from scoring");
+        trial.Phase="Queued";
         Check(trial.Queue("3768760",basis,v)&&trial.Step.Name=="VolumetricFogQuality"&&!trial.Queue("3768760",basis,v),"bounded fallback");
         var result=new QualityRow{Actual=basis.Actual,Request=basis.Request,Real=61,Output=244,Low=42,Tail=22};
         Check(GraphicsTrial.Improve(basis,result),"keep a clear gain");
@@ -178,7 +188,24 @@ class BenchTests {
         Check(!GraphicsTrial.Improve(basis,basis),"reject noise");
         Console.WriteLine("PASS • graphics selection, texture protection, quality floors, UTF-8 rollback, mixed loads and matched trials");
     }
+    static void RendererTests(){
+        string gta="[picture]\r\nupscaler = default\r\nframe_generator = dlss\r\nframe_rate = default\r\nframe_generation = 2x\r\n[other]\r\nframe_rate = 30";
+        string fg=RendererFG.Tune(true,gta);
+        Check(fg.Contains("frame_generation = 4x")&&fg.Contains("frame_rate = 60")&&fg.EndsWith("frame_rate = 30")&&RendererFG.Undo(true,gta,fg)==gta,"VODKA round trip");
+        string li="[Renderer]\nframe_gen=true\nframe_gen_type=2\nframe_gen_target_rate=60\nframe_gen\\default=false\nframe_gen_type\\default=true\nframe_gen_target_rate\\default=true\n";
+        string ls=RendererFG.Tune(false,li);
+        Check(ls.Contains("frame_gen_type=0")&&ls.Contains("frame_gen_target_rate=240")&&RendererFG.Undo(false,li,ls+"keep=1")==li+"keep=1","Lichii restore after unrelated edits");
+        foreach(var bad in new[]{li+"frame_gen=true",li.Replace("type=2","type=99"),li+"FRAME_GEN=false"}){
+            bool refused=false;try{RendererFG.Tune(false,bad);}catch(IOException){refused=true;}Check(refused,"reject ambiguous FG config");
+        }
+        bool conflict=false;try{RendererFG.Undo(false,li,ls.Replace("type=0","type=1"));}catch(IOException){conflict=true;}Check(conflict,"preserve manual FG edit");
+        string report="Frame generation (LSFG up to 4x towards 240 FPS) generating: 60 game FPS + 178 generated";
+        Check(RendererFG.Generating(RendererFG.Activity(report))&&!RendererFG.Generating(RendererFG.Activity(report.Replace("178","0")))&&
+            !RendererFG.Generating(RendererFG.Activity(report+"\nFrame generation (LSFG) idle"))&&!RendererFG.Generating(RendererFG.Activity(ls)),"generation evidence");
+        Console.WriteLine("PASS • launcher profiles, scoped rollback, confirmed generation, menu matches and 8-second slowdown guard");
+    }
     public static void Main(string[] args){
+        RendererTests();
         GraphicsTests();
         LiveTests();
         QualityTests();

@@ -255,6 +255,7 @@ sealed partial class Quality {
         Progress=QualityPlan.Name(actual)+"   •   "+row.Output.ToString("F1")+" estimated FPS   •   "+(row.Pass?"meets target":"below target or pacing limit");
         return Progress+(plan.Queued==null?"":". Next trial · "+QualityPlan.Name(plan.Queued));
     }
+    DateTime nextGuard;
     public string Tick(){
         if(!Enabled||Held||!Neural.Managed(g)||!Neural.Eligible(g)||AutoNR.Pending(g)!=null)return null;
         var s=Live.Read(g);
@@ -297,6 +298,15 @@ sealed partial class Quality {
         last=now;
         if(start==DateTime.MinValue){start=now;offset=Compare.Cursor(g);}
         int elapsed=(int)(now-start).TotalSeconds;
+        if(BusyGraphics&&elapsed>=9&&now>=nextGuard&&actual==plan.Expected&&Context(s)==plan.Context){
+            nextGuard=now.AddSeconds(3);
+            var recent=Compare.Read(g,240,s.Resolution(),offset,true);
+            if(recent!=null&&Trial.Slow(recent.Render)){
+                Trial.Severe=true;Trial.Phase="Revert";
+                Trial.Note="Major slowdown. Trials stopped. Restore on normal exit, then pause.";
+                plan.Queued=plan.AfterReturn=null;Clear();Save();return Progress=Trial.Note;
+            }
+        }
         if(elapsed<38){
             Progress="Checking "+QualityPlan.Name(plan.Expected)+"   /   Sample "+(samples.Count+1)+" of 3   /   "+(38-elapsed)+" s";return null;
         }
@@ -406,7 +416,7 @@ sealed partial class Quality {
 sealed class QualityView : Form {
     readonly Quality q;
     readonly Label status,detail,load,graphics;
-    readonly Button hot,native,restoreNative;
+    readonly Button hot,native,restoreNative,menuTrial;
     readonly Button toggle;
     readonly ListView table;
     readonly Timer timer=new Timer{Interval=1500};
@@ -449,7 +459,12 @@ sealed class QualityView : Form {
         toggle.ForeColor=mint;
         Action("Retest game",246,142,delegate{q.Reset(false);});
         Action("Restore && pause",398,171,delegate{q.Reset(true);});
-        Action("Encore guide",579,161,delegate{System.Diagnostics.Process.Start("https://github.com/SilyNoMeta/rtx-encore/blob/v2.7.0/docs/SETTINGS.md");});
+        menuTrial=Action("",579,161,delegate{
+            if(!q.CanTestMenu){System.Diagnostics.Process.Start("https://github.com/SilyNoMeta/rtx-encore/blob/v2.7.0/docs/SETTINGS.md");return;}
+            var step=q.Trial.Step;
+            if(MessageBox.Show(this,"Already applied "+step.Label+" in the game menu? Test the exact saved edit now and allow rollback on exit if it underperforms. Some games only save on exit. A live change may cause a stall.","Test menu edit",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)==DialogResult.Yes)
+                q.TestMenu(step);
+        });
         native=Action("",26,210,delegate{
             if(!Quality.GraphicsEnabled&&MessageBox.Show(this,"Automatically test one graphics setting at a time in supported offline games? FrameDeck edits existing per-user game settings after exit, saves backups and rolls back weak results. The DLSS and NR monitors must be on.","Game graphics",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
             Quality.EnableGraphics(!Quality.GraphicsEnabled);
@@ -463,11 +478,12 @@ sealed class QualityView : Form {
     }
     protected override void Dispose(bool disposing){if(disposing)timer.Dispose();base.Dispose(disposing);}
     void Draw(){
-        status.Text=q.Summary();detail.Text=q.BusyGraphics&&q.Trial.Phase=="Queued"?"Applies after you exit normally. Play at the same DLSS settings for a fair comparison.":q.Progress;
+        menuTrial.Text=q.CanTestMenu?"Test menu edit":"Encore guide";
+        status.Text=q.Summary();detail.Text=q.BusyGraphics&&q.Trial.Phase=="Queued"?"Applies on normal exit. To test sooner, change only this option in the game, then select Test menu edit.":q.Progress;
         graphics.Text=q.BusyGraphics?q.Trial.Step.Baseline.Limit+"   /   "+QualityPlan.Name(q.Trial.Step.Baseline.Actual)+"\nTextures and output preserved":q.GraphicsSummary;native.Text=Quality.GraphicsEnabled?"Auto graphics · On":"Auto graphics · Off";
         native.ForeColor=Quality.GraphicsEnabled?mint:Color.White;
         restoreNative.Enabled=q.Trial!=null&&q.Trial.Steps.Count>0&&!q.plan.Pending;
-        if(q.Trial!=null&&q.Trial.Steps.Count>0&&q.Trial.Step.Result!=null){
+        if(!q.Held&&!q.BusyGraphics&&q.Trial!=null&&q.Trial.Steps.Count>0&&q.Trial.Step.Result!=null){
             var st=q.Trial.Step;
             detail.Text=st.Label+"    /    "+st.Baseline.Output.ToString("F1")+" → "+st.Result.Output.ToString("F1")+" est. FPS    /    1% low "+st.Baseline.Low.ToString("F1")+" → "+st.Result.Low.ToString("F1");
         }

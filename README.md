@@ -6,9 +6,19 @@ An English Windows helper for RTX 30 series gamers. Runs locally without a servi
 
 Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit Windows with .NET Framework 4.x. Open **FrameDeck.exe** as a standard user. The build uses Windows' Framework C# compiler. No third-party binary or mod is included.
 
-## Version 10 · Auto tune for game graphics
+## Version 11 · Launcher checks and live graphics trials
 
-Open a managed Encore game in **Auto tune · 240**, or use **Auto tune results** from the tray. Enable **Auto graphics** separately, with Auto NR and auto tuning on. The monitor can stay minimized. Native graphics trials apply after a normal exit and are measured over three gameplay windows on a subsequent launch. FrameDeck never closes your game.
+Open **GTA + Lichii FG** in the library or tray. Each card shows the requested configuration and the renderer’s latest available evidence separately. Close the corresponding apps before configuring or restoring. Use only where permitted. FrameDeck does not install these renderers, launch games, or add another generator.
+
+* **Americas Launcher** uses the VODKA runner’s picture settings. A working DLSS Follow session with at least 4× capability is required. FrameDeck requests DLSS, a 60 FPS base cap and 4× generation. This is a fixed request. The runtime status reports the applied multiplier and frames presented. Other runners and GTA V have separate configurations.
+* **Lichii** uses its [integrated LSFG setting](https://git.nite07.com/nite/Lichii/src/commit/7088f677d2f65c338a5e72854a693af6ff624608/src/common/settings_enums.h) with Vulkan and a 240 FPS target. An existing Lossless runtime is required. Per-title overrides may take priority. If Lichii links to Eden, changes affect both and require confirmation. The [generation log](https://git.nite07.com/nite/Lichii/commit/faa4bd13a8374ee79fdc4d58658e1608224b434f) can report real and generated FPS separately. Builds without those counters may stay unconfirmed.
+* For profiles backed up by FrameDeck, the tray checks for generation while the renderer runs. A positive current session report can trigger one notification per launch. Older logs, targets, idle states and missing evidence never trigger success. Backups stay in `%LOCALAPPDATA%\FrameDeck` as `before-vodka.ini` and `before-lichii.ini`. Restore merges only the changed fields and stops on conflicting edits.
+* **Test menu edit** appears for a queued graphics change. To try a same-session comparison, apply just that change in the game menu, then select the button. FrameDeck checks the tracked settings and active profile, asks for permission to manage that edit and times fresh gameplay. Games that only persist changes on exit may require a new session. The monitor never clicks through menus. A saved value alone cannot prove the engine is using it.
+* During a native graphics trial, eight seconds of valid foreground timing below 25 rendered FPS and below half the measured baseline stops the trial. FrameDeck schedules rollback on normal exit and pauses tuning for that game. A live switch can still stall the engine. If that happens, save progress and restart the game normally.
+
+## Auto tune for game graphics
+
+Open a managed Encore game in **Auto tune · 240**, or use **Auto tune results** from the tray. Enable **Auto graphics** separately, with Auto NR and auto tuning on. The monitor can stay minimized. By default, native graphics trials apply after a normal exit and are measured over three gameplay windows on a subsequent launch. FrameDeck never closes your game.
 
 * If a measured profile falls short, FrameDeck can test one existing high setting at a time before dropping render resolution. It holds the current DLSS scale, model, output and NR choice steady. No graphics changes are selected for mixed readings, suspected caps or missing load data.
 * In 007 First Light it checks existing per-user DWORDs in `HKCU\Software\IO Interactive\007 First Light`. GPU candidates are shadow quality and volumetric fog. CPU tuning only considers a high level of detail. [Performance testing](https://wccftech.com/how-to/007-first-light-pc-performance-analysis-tuning-guide-how-to-get-best-experience-on-pc/) informed the shortlist. FrameDeck uses numeric steps, since preset labels can vary.
