@@ -65,6 +65,7 @@ partial class Game {
         FoundFG=FoundSR=Incomplete=Blocked=false;
         if(Deferred||String.IsNullOrEmpty(Root)||!Directory.Exists(Root)){Incomplete=true;return;}
         CheckPath(Root);
+        if(Recomp){ProbeRecomp();return;}
         var todo=new Queue<string>();todo.Enqueue(Root);int visited=0;
         while(todo.Count!=0){
             if(++visited>8000){Incomplete=true;break;}
@@ -101,6 +102,7 @@ partial class Game {
         try{
             Probe();Features=(FoundSR?"DLSS SR  ":"")+(FoundFG?"DLSS FG":"");
             if(Features=="")Features=Incomplete?"Unverified":"No DLSS files seen";
+            if(Recomp){Reason=RecompReason();return;}
             HasEncore=Encore.Managed(this);
             if(HasEncore){
                 var backup=Encore.Verify(this);

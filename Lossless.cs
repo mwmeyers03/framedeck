@@ -75,7 +75,7 @@ partial class Lossless {
     // No executable checks or directory reads are made from a profile-only path.
     public void AddListings(System.Collections.Generic.List<Game> entries){
         foreach(var p in profiles.Elements("Profile").Skip(1)){
-            var name=System.Text.RegularExpressions.Regex.Match(Value(p,"Title"),@"^FrameDeck (Epic|GOG|Ubisoft|Twitch|Desktop|Xbox|Local|Shortcut) - (.+)$");
+            var name=System.Text.RegularExpressions.Regex.Match(Value(p,"Title"),@"^FrameDeck (Epic|GOG|Ubisoft|Twitch|Desktop|Xbox|Local|Shortcut|RecompLauncher) - (.+)$");
             string file=Value(p,"Path");
             if(!name.Success||!Auto(p)||!System.Text.RegularExpressions.Regex.IsMatch(file,@"^[A-Za-z]:\\[^:*?""<>|;]+\.exe$",System.Text.RegularExpressions.RegexOptions.IgnoreCase)||
                 file.Contains("..")||file.Length>256||entries.Any(g=>!string.IsNullOrEmpty(g.Root)&&file.StartsWith(g.Root.TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase)))continue;
@@ -146,7 +146,7 @@ partial class Lossless {
         }
         if(target<30||target>600)throw new IOException("Check your target refresh rate.");
         if(external){
-            if(g.Blocked||g.Info.Protected||g.Incomplete||g.Deferred||g.OtherGenerator||g.AppId!=g.Info.Id||
+            if(g.Blocked||g.Info.Protected||g.Incomplete||g.Deferred||g.OtherGenerator||!g.GenerationClear()||g.AppId!=g.Info.Id||
                !String.Equals(exe,Router.RenderExe(g),StringComparison.OrdinalIgnoreCase))throw new IOException("Game identity or eligibility changed.");
         }else if(g.Desktop){
             if(g.Blocked||g.Incomplete||g.Deferred||g.OtherGenerator||g.UnresolvedLoader||g.HasLoader(g.Dir))

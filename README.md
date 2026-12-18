@@ -8,6 +8,12 @@ Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
 
+## Version 18 · RecompLauncher
+
+* Turn on **Watch non-Steam games** and choose **Filters → RecompLauncher**. FrameDeck reads local format 4 installation records and the game's start program. It checks the selected drives and waits for a generated game EXE to appear. It skips setup programs and bundled compilers. Shared or unmanaged locations are listed for review without a directory scan.
+* External LSFG requires an eligible executable. Known native generation settings, loader conflicts and protection markers block startup. A launcher entry alone never authorizes a mod. Keep other generators and Lossless Scaling Auto Scale off when using built-in frame generation.
+* Astral Chain 1.25.1 can use NVIDIA's signed upscaler with built-in FSR 3 generation. The optional DLSS button uses a pinned NVIDIA SDK archive, checks the runtime signature and hash and saves a local rollback copy. **Restore previous upscaler** restores the two original settings and moves the managed DLL into a backup. This Vulkan profile excludes Encore and the DLSS-G runtime because of an observed startup crash. No game data or runtime is redistributed.
+
 ## Version 17 · LSFG startup and diagnostics
 
 * **Settings → Start Lossless Scaling with games** works with Auto setup and Game watch on the selected drives. A foreground Steam or supported non-Steam game with a verified FrameDeck Adaptive profile can now start Lossless Scaling through Steam. Turn the setting off to open it yourself. This switch leaves existing Auto Scale rules in place.

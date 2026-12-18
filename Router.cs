@@ -33,6 +33,7 @@ static class Router {
     public static Route Choose(string home,Game g,Lossless ls){
         if(g.Deferred)return Decide(g,Route.Skip,"Cached only. No game changes.");
         if(g.Ambiguous||g.Incomplete||g.Blocked||g.Info.Protected||g.Root==null)return Decide(g,Route.Skip,"Protected or incomplete. Left untouched.");
+        if(g.Recomp&&(!g.ExternalTarget||!g.GenerationClear()))return Decide(g,Route.Keep,g.RecompReason());
         if(g.Launcher!=null&&!g.Watched&&!g.HasEncore)return Decide(g,Route.Keep,g.Reason);
         if(g.HasEncore)return Decide(g,Route.Keep,"Encore installed. Check the live session for activation.");
         if(Package.Managed(g))return Decide(g,Route.Keep,"Existing SM86 configuration retained.");

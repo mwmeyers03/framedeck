@@ -14,7 +14,7 @@ partial class Game {
             Directory.GetParent(path)==null||exe.Length>256||exe.Contains("..")||exe.Contains(";")||
             Catalog.Under(exe,Environment.GetFolderPath(Environment.SpecialFolder.Windows))||
             path.Split('\\').Contains("steamapps",StringComparer.OrdinalIgnoreCase)||
-            new[]{"FrameDeck","LosslessScaling","Lichii","Eden","GTA5","VODKA","setup","unins","anticheat","EasyAntiCheat","BEService","start_protected_game"}.Any(n=>name.StartsWith(n,StringComparison.OrdinalIgnoreCase)))
+            new[]{"FrameDeck","RecompLauncher","LosslessScaling","Lichii","Eden","GTA5","VODKA","setup","unins","anticheat","EasyAntiCheat","BEService","start_protected_game"}.Any(n=>name.StartsWith(n,StringComparison.OrdinalIgnoreCase)))
             throw new IOException("Choose a local non-Steam app on a selected drive. Use the library or Launchers for managed games.");
         CheckPath(path);
         var g=new Game{Desktop=true,Root=path,Dir=path,Library=path,Exe=exe,Name=name};
@@ -34,6 +34,8 @@ partial class Deck {
             if(dialog.ShowDialog(this)!=DialogResult.OK)return;
             exe=dialog.FileName;
         }
+        var managed=games.FirstOrDefault(x=>x.Recomp&&Catalog.Under(exe,x.Root));
+        if(managed!=null){ShowGame(managed,0);Notify("Use this game's RecompLauncher profile to avoid overlapping frame generators.");return;}
         if(!File.Exists(Lossless.FileName)){Notify("Open Lossless Scaling once to create settings.");return;}
         if(Lossless.Running("LosslessScaling")){Notify("Exit Lossless Scaling from its tray icon before changing an app profile.");return;}
         var roots=drives.ToArray();

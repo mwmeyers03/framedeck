@@ -17,12 +17,12 @@ using Media=System.Windows.Media;
 
 partial class Game {
     internal bool ListedManaged;
-    internal string ModeLabel {get{return Launcher==null?Info.Mode:Blocked?"Protected":Incomplete?"Incomplete scan":Info.Eligible?"Offline likely":External!=""||ExternalTarget?"External only":"Renderer unverified";}}
+    internal string ModeLabel {get{return RecompListing?"Location unverified":Recomp&&RecompMode=="native"?"Built-in generation":Launcher==null?Info.Mode:Blocked?"Protected":Incomplete?"Incomplete scan":Info.Eligible?"Offline likely":External!=""||ExternalTarget?"External only":"Renderer unverified";}}
     public string CardName {get{return Name;}}
     public string Initial {get{return String.IsNullOrWhiteSpace(Name)?"?":Name.Substring(0,1).ToUpperInvariant();}}
-    public string CardStatus {get{return (Deferred?"Cached  ·  ":"")+(ReviewScaling?"Check LSFG":External!=""?External.Replace(" Adaptive",""):Deferred?"Library":Deck.Badge(this))+"  ·  "+Path.GetPathRoot(Library??Root??"").TrimEnd('\\').ToUpperInvariant();}}
-    public string Dot {get{return Deferred?"#777F94":ReviewScaling||HasEncore&&(Blocked||Incomplete)?"#FFBD82":HasEncore||External!=""||CanChange?"#63E6BB":Ready||EncoreReady?"#BAACFF":Blocked?"#FFBD82":"#828A9D";}}
-    public ImageSource Artwork {get{return Launcher!=null?null:Cover.Read(AppId,false);}}
+    public string CardStatus {get{return RecompListing?"RecompLauncher  ·  Check location":(Deferred?"Cached  ·  ":"")+(ReviewScaling?"Check LSFG":External!=""?External.Replace(" Adaptive",""):Deferred?"Library":Deck.Badge(this))+"  ·  "+Path.GetPathRoot(Library??Root??"").TrimEnd('\\').ToUpperInvariant();}}
+    public string Dot {get{return Deferred?"#777F94":ReviewScaling||HasEncore&&(Blocked||Incomplete)?"#FFBD82":HasEncore||Recomp&&RecompMode=="native"||External!=""||CanChange?"#63E6BB":Ready||EncoreReady?"#BAACFF":Blocked?"#FFBD82":"#828A9D";}}
+    public ImageSource Artwork {get{return RecompListing||Launcher!=null?null:Cover.Read(AppId,false);}}
 }
 
 // Artwork never leaves the machine. Use only Steam's own local cache, never a game directory.
@@ -397,7 +397,7 @@ partial class Deck {
         var current=RunningGame();
         if(current!=null&&current!=Selected)ShowGame(current,0);else UpdateDashboard();
     }
-    readonly string[] filterNames={"All games","Mod installed","Ready to install","DLSS detected","Blocked","Cached only","LSFG profiles","Encore installed","Configured","Encore ready","Non-Steam games","Check LSFG"};
+    readonly string[] filterNames={"All games","Mod installed","Ready to install","DLSS detected","Blocked","Cached only","LSFG profiles","Encore installed","Configured","Encore ready","Non-Steam games","Check LSFG","RecompLauncher"};
     System.Windows.Controls.Primitives.Popup openMenu;
     void ActionsMenu(Button anchor,IEnumerable<Tuple<string,Action>> choices){
         var panel=Stack();panel.Resources=view.Resources;panel.SetValue(TextBlock.FontFamilyProperty,new Media.FontFamily("Segoe UI"));
@@ -450,7 +450,7 @@ partial class Deck {
             foreach(var item in listings){
                 var g=item.Game;
                 bool installed=g.ListedManaged||g.HasEncore;
-                if(f==1&&!installed||f==2&&(!g.Ready&&!g.EncoreReady||g.External!="")||f==3&&!g.FoundSR&&!g.FoundFG||f==4&&(!g.FoundFG||g.Ready||g.EncoreReady||installed)||f==5&&!g.Deferred||f==6&&g.External==""||f==7&&!g.HasEncore||f==8&&!installed&&g.External==""||f==9&&!g.EncoreReady||f==10&&g.Launcher==null||f==11&&!g.ReviewScaling)continue;
+                if(f==1&&!installed||f==2&&(!g.Ready&&!g.EncoreReady||g.External!="")||f==3&&!g.FoundSR&&!g.FoundFG||f==4&&(!g.FoundFG||g.Ready||g.EncoreReady||installed)||f==5&&!g.Deferred||f==6&&g.External==""||f==7&&!g.HasEncore||f==8&&!installed&&g.External==""&&!(g.Recomp&&g.RecompMode=="native")||f==9&&!g.EncoreReady||f==10&&g.Launcher==null&&!g.RecompListing||f==11&&!g.ReviewScaling||f==12&&!g.Recomp&&!g.RecompListing)continue;
                 if(item.Library.Matches(terms))results.Add(g);
             }
             var match=results.FirstOrDefault(x=>x==prev||SameGame(x,preferred));

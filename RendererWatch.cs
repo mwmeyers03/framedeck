@@ -64,6 +64,7 @@ partial class Game {
     internal bool IsLantern {get{return Launcher!=null&&Launcher.Store=="Shortcut"&&
         SamePath(Path.GetFileName(Launcher.Exe),"Bloodborne.exe")&&File.Exists(Path.Combine(Root,"lantern.ini"));}}
     internal bool GenerationClear(){
+        if(Recomp)return Exe!=null&&RecompSupport.Engine(Launcher.Id,Exe)=="off";
         if(!IsLantern)return true;
         var ini=Path.Combine(Root,"lantern.ini");
         if(!SteamInstall.Regular(ini)||new FileInfo(ini).Length>262144)return false;
@@ -71,7 +72,7 @@ partial class Game {
         return lines.Count==1&&Regex.IsMatch(lines[0],@"^\s*frame_gen\s*=\s*off\s*$",RegexOptions.IgnoreCase);
     }
     internal bool CanObserve {
-        get{return Install!=null&&Info.Id==AppId&&!Deferred&&!Blocked&&!Ambiguous&&!Incomplete&&!OtherGenerator&&
+        get{return !Recomp&&Install!=null&&Info.Id==AppId&&!Deferred&&!Blocked&&!Ambiguous&&!Incomplete&&!OtherGenerator&&
             !UnresolvedLoader&&!Info.Protected&&!HasEncore&&!ListedManaged&&!Ready&&!EncoreReady&&!ListedTitle&&
             (Info.Type.Equals("Game",StringComparison.OrdinalIgnoreCase)||Info.Type.Equals("Demo",StringComparison.OrdinalIgnoreCase))&&
             (Launcher==null?Info.Single||Info.Multiplayer:Launcher.Store!="Xbox"&&(Launcher.Store!="Shortcut"||FoundSR||FoundFG||Shipping.Count>0||ExternalTarget));}

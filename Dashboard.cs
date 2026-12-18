@@ -224,6 +224,13 @@ partial class Deck {
                 b.ToolTip=labels[i]+"   ·   Ctrl+"+(i==3?3:i==2?4:i+1);
                 if(section!=i)b.Background=InkBrush("#E1242734");
             }
+        }else if(g.RecompListing){
+            // A shared folder is never a game target.
+        }else if(g.Recomp&&!busy&&g.External==""){
+            if(g.ManagedSR||g.AstralGame&&g.RecompMode=="native"&&!g.FoundSR&&!g.FoundFG&&g.Launcher.Release=="1.25.1"&&!g.Blocked&&!g.Incomplete){
+                actions.Margin=new Thickness(0,17,0,0);
+                Put(actions,Btn(g.ManagedSR?"Restore previous upscaler":"Enable DLSS Quality","\uE713",()=>SwitchSR(g),!g.ManagedSR));
+            }
         }else if(g.Deferred){
             actions.Margin=new Thickness(0,17,0,0);if(g.Desktop)Put(actions,Btn("Manage app profile","\uE713",PickDesktop,true));else Put(actions,Btn("Review drives","\uEDA2",ChooseDrives,true));
         }else if(!busy){
@@ -298,12 +305,29 @@ partial class Deck {
         };
         updatePage();
     }
+    void SwitchSR(Game g){
+        if(Selected!=g||busy||diskStopped||!g.AstralGame)return;
+        bool restore=g.ManagedSR;
+        if(!Confirm(g,restore?"Close the game first. Restore the two original upscaling settings and move FrameDeck's verified NVIDIA runtime to a backup?":"Install NVIDIA's signed DLSS upscaler and request Quality? The game must be closed. FrameDeck backs up its INI and leaves built-in FSR 3 frame generation selected. The verified SDK may be downloaded."))return;
+        Execute(g,delegate{
+            if(restore)return "Upscaling restored. Files saved in "+Astral.Restore(g);
+            Astral.Install(g,RuntimeSet.Acquire());
+            return "DLSS Quality requested. Launch from RecompLauncher.";
+        });
+    }
     void Basic(Game g){
         var panel=Stack();Put(below,Box(panel,23));
-        Put(panel,Heading(g.Desktop?"Desktop profile":g.Deferred?"Cached game":g.External!=""?"Lossless Scaling":g.Ready||g.EncoreReady||Package.Managed(g)?"Frame generation":"Compatibility","\uE946"));
+        Put(panel,Heading(g.RecompListing?"RecompLauncher":g.Recomp&&g.External==""?(g.Exe==null?"Waiting for setup":"Game graphics"):g.Desktop?"Desktop profile":g.Deferred?"Cached game":g.External!=""?"Lossless Scaling":g.Ready||g.EncoreReady||Package.Managed(g)?"Frame generation":"Compatibility","\uE946"));
         Gap(panel,14);
         if(g.Scaling!=null&&!busy)ScalingPanel(g,panel);
-        Put(panel,Txt(g.Desktop?"External LSFG profile. Select the same executable again to remove it.":g.Deferred?"This library is listed in Steam. Game files have not been checked on "+Drive(g)+" and installation is disabled.":Clean(reason.Text),14,Muted));
+        Put(panel,Txt(g.RecompListing?g.Reason:g.Desktop?"External LSFG profile. Select the same executable again to remove it.":g.Deferred?"This library is listed in Steam. Game files have not been checked on "+Drive(g)+" and installation is disabled.":Clean(reason.Text),14,Muted));
+        if(g.Recomp&&g.Exe!=null&&g.External==""){
+            Gap(panel,13);
+            Put(panel,CopyBlock("Game process",System.IO.Path.GetFileName(g.Exe)+"   ·   "+(g.Launcher.Release??"Local installation")));
+            if(g.AstralGame){
+                Gap(panel,12);Put(panel,CopyBlock("Vulkan compatibility","Use the game's own upscaler and frame generation. Encore is excluded after a startup crash on version 1.25.1."));
+            }
+        }
         if(!g.Deferred&&activity.Text!=""&&g.External==""){
             Gap(panel,8);Put(panel,Txt(Clean(activity.Text),13,Purple));
         }
@@ -579,7 +603,7 @@ partial class Deck {
         bool auto=AutoInstall.Read(Home)!=null;
         SettingRow(controls,"Auto setup",auto&&!AutoInstall.Full(Home)?"Legacy mode is enabled. Select On to upgrade or turn it off.":"Select a compatible frame generator when scanning your libraries.",auto,()=>ToggleAuto(null,null),true);
         SettingRow(controls,"Watch Steam installs",WatchDescription(),steamWatch!=null,ToggleWatch);
-        SettingRow(controls,"Watch non-Steam games","Check GOG, Epic, Ubisoft, Xbox and supported game folders. Set up eligible games automatically.",steamWatch!=null&&steamWatch.Other,ToggleStores);
+        SettingRow(controls,"Watch non-Steam games","Watch RecompLauncher, GOG, Epic, Ubisoft, Xbox and supported game folders.",steamWatch!=null&&steamWatch.Other,ToggleStores);
         SettingRow(controls,"Start Lossless Scaling with games","Ask Steam to open it once per game session for verified LSFG profiles. Requires Auto setup and Game watch.",ScalingEnabled,ToggleScaling);
         int review=games.Count(x=>x.ReviewScaling);
         if(review>0){
@@ -607,7 +631,7 @@ partial class Deck {
         Put(row,Btn("NVIDIA App","\uE8A7",()=>OpenNvidia(null,null)));
         Put(row,Btn("Encore guide","\uE8A7",()=>System.Diagnostics.Process.Start("https://github.com/SilyNoMeta/rtx-encore/blob/v2.7.0/docs/SETTINGS.md")));
         foreach(Button b in row.Children)b.Margin=new Thickness(0,0,9,4);
-        Gap(globalBody);Put(globalBody,Txt("FrameDeck 17    ·    Ctrl + 1–4 for game tabs    ·    Ctrl + F to search    ·    F5 to rescan    ·    Esc to go back",12,Muted));
+        Gap(globalBody);Put(globalBody,Txt("FrameDeck 18    ·    Ctrl + 1–4 for game tabs    ·    Ctrl + F to search    ·    F5 to rescan    ·    Esc to go back",12,Muted));
     }
     readonly TextBlock[] launcherConfig=new TextBlock[2],launcherReading=new TextBlock[2];
     void LauncherPage(){

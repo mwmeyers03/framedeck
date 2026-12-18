@@ -297,7 +297,7 @@ class BenchTests {
         Console.WriteLine("PASS • dashboard timing, incomplete data, mixed frame generation, aliases and search");
     }
     public static void Main(string[] args){
-        ScalingTests.Run();global::RendererTests.Run();LauncherIndexTests.Run();DiscoveryTests.Run();InsightTests();SessionHistoryTests.Run();DashboardTests();
+        RecompTests.Run();ScalingTests.Run();global::RendererTests.Run();LauncherIndexTests.Run();DiscoveryTests.Run();InsightTests();SessionHistoryTests.Run();DashboardTests();
         RendererTests();
         GraphicsTests();
         LiveTests();

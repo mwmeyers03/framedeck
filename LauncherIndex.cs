@@ -13,10 +13,10 @@ using Microsoft.Win32;
 
 // Launcher evidence is inventory only. It confers no permission to modify a title.
 sealed class LauncherEntry {
-    internal string Store,Id,Name,Root,Exe,Build;
+    internal string Store,Id,Name,Root,Exe,Build,Expected,Repo,Release;
 }
 
-internal static class LauncherIndex {
+internal static partial class LauncherIndex {
     [DataContract]
     sealed class EpicItem {
         [DataMember] public string AppName {get;set;}
@@ -69,7 +69,7 @@ internal static class LauncherIndex {
         }
         return true;
     }
-    internal sealed class Index {
+    internal sealed partial class Index {
         readonly string[] scope;
         readonly Dictionary<string,LauncherEntry> entries=new Dictionary<string,LauncherEntry>(Paths);
         internal Index(string[] roots){scope=roots;}
@@ -222,7 +222,7 @@ internal static class LauncherIndex {
                 Library(Path.Combine(drive,tail),false,true);
         }
     }
-    internal static List<LauncherEntry> Read(string steamCommon,string[] drives){
+    internal static List<LauncherEntry> Read(string steamCommon,string[] drives,List<Game> notices=null){
         var roots=(drives??new string[0]).Where(d=>d!=null&&Regex.IsMatch(d,@"^[A-Za-z]:\\$"))
             .Distinct(Paths).Where(d=>new DriveInfo(d).DriveType==DriveType.Fixed).ToArray();
         var index=new Index(roots);
@@ -235,6 +235,8 @@ internal static class LauncherIndex {
         }
         string data=Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData,Environment.SpecialFolderOption.DoNotVerify);
         if(!String.IsNullOrEmpty(data))index.Manifests(Path.Combine(data,@"Epic\EpicGamesLauncher\Data\Manifests"));
+        string roaming=Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData,Environment.SpecialFolderOption.DoNotVerify);
+        if(!String.IsNullOrEmpty(roaming))Attempt(delegate{index.Recomp(Path.Combine(roaming,@"com.recomplauncher.app\library.json"),notices);});
         foreach(var drive in roots)index.Folders(drive);
         return index.Results();
     }

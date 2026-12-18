@@ -71,8 +71,8 @@ static class OtherStores {
             return new SteamInstall{Launcher=a,Id=id.ToString(),Root=a.Root,Name=a.Name,Build=BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(version)))};
         }
     }
-    internal static List<SteamInstall> Read(string common,string[] drives){
-        var raw=LauncherIndex.Read(common,drives);
+    internal static List<SteamInstall> Read(string common,string[] drives,List<Game> notices=null){
+        var raw=LauncherIndex.Read(common,drives,notices);
         var chosen=new Dictionary<string,LauncherEntry>(StringComparer.OrdinalIgnoreCase);
         foreach(var item in raw.Concat(Shortcuts(common,drives)).OrderBy(a=>a.Store=="Shortcut"?2:a.Store=="Local"?1:0)){
             if(!Scoped(item.Root,drives)||String.IsNullOrWhiteSpace(item.Name)||!Directory.Exists(item.Root))continue;
@@ -133,7 +133,7 @@ static class OtherStores {
 
 partial class Game {
     internal LauncherEntry Launcher {get{return Install==null?null:Install.Launcher;}}
-    internal string Platform {get{return Launcher!=null?Launcher.Store:AppId==null?"Local":"Steam";}}
+    internal string Platform {get{return RecompListing?"RecompLauncher":Launcher!=null?Launcher.Store:AppId==null?"Local":"Steam";}}
     readonly List<string> binaries=new List<string>();
     internal bool ExternalTarget;
     internal void ResolveLauncher(){

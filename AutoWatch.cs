@@ -16,7 +16,7 @@ partial class Deck {
             return;
         }
         if(watchReady==null)watchReady=new System.Threading.EventWaitHandle(true,System.Threading.EventResetMode.ManualReset,
-            @"Local\FrameDeck.GameWatch17."+System.Diagnostics.Process.GetCurrentProcess().Id);
+            @"Local\FrameDeck.GameWatch18."+System.Diagnostics.Process.GetCurrentProcess().Id);
     }
     string watchStatus="",lastReport="";
     void LoadWatch(){
@@ -92,7 +92,7 @@ partial class Deck {
             if(!AutoInstall.Full(home)||saved==null||current.Other!=saved.Other||!current.Drives.SequenceEqual(saved.Drives))
                 throw new IOException("Review Auto setup and selected drives.");
             if(lastGame!=null&&current.Other&&watchReady!=null){e.Result=null;return;}
-            e.Result=current.Changes(current.Snapshot(common));
+            e.Result=current.Changes(current.Snapshot(common),inventory);
         };
         check.RunWorkerCompleted+=delegate(object sender,RunWorkerCompletedEventArgs e){
             check.Dispose();polling=false;

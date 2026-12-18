@@ -312,7 +312,7 @@ partial class Deck : Form {
             var found=trayStartup?Catalog.Scan(steam,roots,new List<string>(),warnings,false):Catalog.Scan(steam,roots,folders,warnings);
             if(steamWatch!=null&&steamWatch.Other){
                 var scoped=roots.Intersect(steamWatch.Drives,StringComparer.OrdinalIgnoreCase).ToArray();
-                OtherStores.Merge(steam,found,OtherStores.Read(steam,scoped));
+                OtherStores.Merge(steam,found,OtherStores.Read(steam,scoped,found));
             }
             if(!trayStartup)AutoInstall.Run(Home,found,warnings);
             foreach(var g in found)SnapshotMod(g);
@@ -360,6 +360,12 @@ partial class Deck : Form {
     }
     static string Drive(Game g){return Path.GetPathRoot(g.Library??g.Root??"").TrimEnd('\\');}
     internal static string Badge(Game g){
+        if(g.RecompListing)return "Check location";
+        if(g.Recomp&&!g.ReviewScaling){
+            if(g.Incomplete||g.Blocked)return "Check files";
+            if(g.Exe==null)return "Awaiting setup";
+            if(g.RecompMode=="native")return g.ManagedSR&&g.FoundSR?"DLSS + in-game FG":"In-game FG";
+        }
         if(g.ReviewScaling)return g.HasEncore?"Check Encore + LSFG":"Check LSFG";
         if(g.External!="")return g.External+(g.Deferred?" (cached)":"");
         if(g.Deferred)return "Cached";
@@ -384,7 +390,7 @@ partial class Deck : Form {
             if(dynamicEligible)factor.Items.Add("Dynamic");
             factor.SelectedIndex=canEdit?g.Current-1:installed?1:dynamicEligible?3:0;
         }
-        lsfg.Enabled=!busy&&g!=null&&!g.Deferred&&g.Root!=null&&g.Current>=0&&g.AppId!="993090";
+        lsfg.Enabled=!busy&&g!=null&&!g.Deferred&&g.Root!=null&&g.Current>=0&&g.AppId!="993090"&&(!g.Recomp||g.External!=""||g.ExternalTarget);
 
         benchmark.Enabled=!busy&&installed&&(canEdit||g.Current<0);
         benchmark.Text=installed&&g.Current<0?"Restore trial":"Benchmark";
@@ -418,7 +424,8 @@ partial class Deck : Form {
             if(!installed){
                 primary.Text="LSFG settings";primary.Enabled=lsfg.Enabled;
                 factor.Enabled=factor.Visible=choose.Visible=false;
-                if(!g.Deferred)reason.Text="Use windowed or borderless mode and turn off other frame generation. Check the Lossless Scaling overlay to confirm generated frames.";
+                if(g.Recomp&&g.RecompMode!="off")reason.Text="Check Auto Scale in Lossless Scaling. A saved rule can still run while that app is open.";
+                else if(!g.Deferred)reason.Text="Use windowed or borderless mode and turn off other frame generation. Check the Lossless Scaling overlay to confirm generated frames.";
                 else activity.Text="Cached profile. The executable was not rechecked.";
             }
         }
@@ -440,6 +447,7 @@ partial class Deck : Form {
             else activity.Text="NVIDIA set upgraded   /   "+g.Activity;
         }
         if(g!=null&&g.Decision!=""&&!g.HasEncore&&!g.Deferred&&g.External=="")reason.Text=g.Decision;
+        if(g!=null&&g.Recomp)activity.Text="";
         if(CanResume(g)){undo.Text="Resume auto";undo.Enabled=!busy;}
         DrawProfile(reset);
     }

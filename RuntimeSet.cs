@@ -23,6 +23,7 @@ static class RuntimeSet {
         new[]{"sl.pcl.dll","FDF56E4463051A8F4396FCDEBF9EF3BDFC90962E7ABF2573261B3A9A5D6E8B43","5698C38E722318681F215C9FE68E45B9BEDD51378ACC699D8EEE26E961E57770"},
         new[]{"sl.reflex.dll","BB11D3B0CA9AD48C2E75BD2C220608ED8B7BE50F088DCEA50944918F6D84D6C8","443577E869352436FF7EC8F4D9C90418D3E95368436CE219261E0F4F07A38122"},
     };
+    internal static string ProductionHash(string name){return Rules.Single(x=>x[0]==name)[2];}
     public static string Home=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"FrameDeck");
     static string Sum(Stream stream){using(var alg=SHA256.Create())return BitConverter.ToString(alg.ComputeHash(stream)).Replace("-","");}
     public static string Hash(string file){

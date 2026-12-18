@@ -123,12 +123,16 @@ sealed class InstallWatch {
         if(Other)result.AddRange(OtherStores.Read(common,Drives));
         return result;
     }
-    internal List<SteamInstall> Changes(List<SteamInstall> entries){
+    internal List<SteamInstall> Changes(List<SteamInstall> entries,List<Game> inventory=null){
         var duplicates=new HashSet<string>(entries.GroupBy(x=>x.Id).Where(set=>set.Count()>1).Select(set=>set.Key));
         var ambiguous=new HashSet<string>(entries.GroupBy(x=>x.Root,StringComparer.OrdinalIgnoreCase).Where(set=>set.Count()>1).Select(set=>set.Key),StringComparer.OrdinalIgnoreCase);
         var valid=entries.Where(x=>!duplicates.Contains(x.Id)&&!ambiguous.Contains(x.Root)).ToArray();
         foreach(var key in backoff.Keys.Where(k=>backoff[k]<=DateTime.UtcNow||!valid.Any(e=>e.Key==k)).ToList())backoff.Remove(key);
-        var due=valid.Where(x=>!Done.Contains(x.Key)&&prior.Contains(x.Key)&&!backoff.ContainsKey(x.Key)).ToList();
+        // A renderer can be generated after setup or return to a previous FG mode.
+        // Reconcile that listing even if this exact build was seen on a prior launch.
+        var due=valid.Where(x=>prior.Contains(x.Key)&&!backoff.ContainsKey(x.Key)&&(!Done.Contains(x.Key)||
+            inventory!=null&&x.Launcher!=null&&x.Launcher.Store=="RecompLauncher"&&
+            !inventory.Any(g=>g.Recomp&&g.Install.Key==x.Key))).ToList();
         prior.Clear();foreach(var entry in valid)prior.Add(entry.Key);
         return due;
     }
