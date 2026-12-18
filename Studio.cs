@@ -20,7 +20,7 @@ partial class Game {
     public string CardName {get{return Name;}}
     public string Initial {get{return String.IsNullOrWhiteSpace(Name)?"?":Name.Substring(0,1).ToUpperInvariant();}}
     public string CardStatus {get{return (Deferred?"Cached  ·  ":"")+(External!=""?External.Replace(" Adaptive",""):Deferred?"Library":Deck.Badge(this))+"  ·  "+Path.GetPathRoot(Library??Root??"").TrimEnd('\\').ToUpperInvariant();}}
-    public string Dot {get{return Deferred?"#777F94":HasEncore&&(Blocked||Incomplete)?"#FFBD82":HasEncore||External!=""||CanChange?"#63E6BB":Ready?"#BAACFF":Blocked?"#FFBD82":"#828A9D";}}
+    public string Dot {get{return Deferred?"#777F94":HasEncore&&(Blocked||Incomplete)?"#FFBD82":HasEncore||External!=""||CanChange?"#63E6BB":Ready||EncoreReady?"#BAACFF":Blocked?"#FFBD82":"#828A9D";}}
     public ImageSource Artwork {get{return Cover.Read(AppId,false);}}
 }
 
@@ -274,7 +274,7 @@ partial class Deck {
     int shownFilter=-1;
     System.Windows.Threading.DispatcherTimer typing;
     void Reindex(){
-        listings=games.OrderBy(x=>x.HasEncore?0:x.CanChange?1:x.External!=""?2:x.Ready?3:4)
+        listings=games.OrderBy(x=>x.HasEncore?0:x.CanChange?1:x.External!=""?2:x.Ready||x.EncoreReady?3:4)
             .ThenBy(x=>x.Name,StringComparer.CurrentCultureIgnoreCase).Select(g=>new Listing(g)).ToList();
         indexed=games;
     }
@@ -331,7 +331,8 @@ partial class Deck {
             if(current.Info.Eligible)items.Add(Tuple.Create(new SearchKey("Auto tune   ·   "+current.Name),(Action)(()=>ShowGame(current,2))));
         }
         items.Add(Tuple.Create(new SearchKey("Launchers   ·   GTA, Lichii & Eden"),(Action)(()=>Navigate(1))));
-        items.Add(Tuple.Create(new SearchKey("Settings   ·   Automation & DLSS"),(Action)(()=>Navigate(2))));
+        items.Add(Tuple.Create(new SearchKey("Settings   ·   Steam watch, automation & DLSS"),(Action)(()=>Navigate(2))));
+        items.Add(Tuple.Create(new SearchKey("LSFG   ·   Add or remove desktop app EXE"),(Action)PickDesktop));
         items.Add(Tuple.Create(new SearchKey("Library   ·   All games"),(Action)(()=>{Navigate(0);ClearSearch();})));
         if(indexed!=games)Reindex();
         foreach(var item in listings)items.Add(Tuple.Create(item.Quick,(Action)(()=>ShowGame(item.Game,0))));
@@ -388,7 +389,7 @@ partial class Deck {
         var current=RunningGame();
         if(current!=null&&current!=Selected)ShowGame(current,0);else UpdateDashboard();
     }
-    readonly string[] filterNames={"All games","Mod installed","Ready to install","DLSS detected","Blocked","Cached only","LSFG profiles","Encore installed","Configured"};
+    readonly string[] filterNames={"All games","Mod installed","Ready to install","DLSS detected","Blocked","Cached only","LSFG profiles","Encore installed","Configured","Encore ready"};
     System.Windows.Controls.Primitives.Popup openMenu;
     void ActionsMenu(Button anchor,IEnumerable<Tuple<string,Action>> choices){
         var panel=Stack();panel.Resources=view.Resources;panel.SetValue(TextBlock.FontFamilyProperty,new Media.FontFamily("Segoe UI"));
@@ -441,7 +442,7 @@ partial class Deck {
             foreach(var item in listings){
                 var g=item.Game;
                 bool installed=g.ListedManaged||g.HasEncore;
-                if(f==1&&!installed||f==2&&(!g.Ready||g.External!="")||f==3&&!g.FoundSR&&!g.FoundFG||f==4&&(!g.FoundFG||g.Ready||installed)||f==5&&!g.Deferred||f==6&&g.External==""||f==7&&!g.HasEncore||f==8&&!installed&&g.External=="")continue;
+                if(f==1&&!installed||f==2&&(!g.Ready&&!g.EncoreReady||g.External!="")||f==3&&!g.FoundSR&&!g.FoundFG||f==4&&(!g.FoundFG||g.Ready||g.EncoreReady||installed)||f==5&&!g.Deferred||f==6&&g.External==""||f==7&&!g.HasEncore||f==8&&!installed&&g.External==""||f==9&&!g.EncoreReady)continue;
                 if(item.Library.Matches(terms))results.Add(g);
             }
             var match=results.FirstOrDefault(x=>x==prev||SameGame(x,preferred));

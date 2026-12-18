@@ -55,7 +55,7 @@ class Lossless {
         if(doc.Root.Name!="Settings"||defaults==null||Value(defaults,"Path")!="")throw new IOException("Unsupported Lossless Scaling profiles.");
     }
     public string Shortcut {get{return (Value(doc.Root,"HotkeyModifierKeys").Replace(" "," + ")+" + "+Value(doc.Root,"Hotkey")).Trim(' ','+');}}
-    static string Title(Game g){return "FrameDeck "+g.AppId+" - "+g.Name;}
+    static string Title(Game g){return "FrameDeck "+(g.Desktop?"Desktop":g.AppId)+" - "+g.Name;}
     XElement Own(Game g){return profiles.Elements("Profile").Skip(1).FirstOrDefault(x=>Value(x,"Title")==Title(g)&&Match(x,g));}
     public string OwnedPath(Game g){var p=Own(g);return p==null?null:Value(p,"Path");}
     internal int? OwnedTarget(Game g){
@@ -68,14 +68,14 @@ class Lossless {
     // No executable checks or directory reads are made from a profile-only path.
     public void AddListings(System.Collections.Generic.List<Game> entries){
         foreach(var p in profiles.Elements("Profile").Skip(1)){
-            var name=System.Text.RegularExpressions.Regex.Match(Value(p,"Title"),@"^FrameDeck (Epic|GOG|Ubisoft|Twitch) - (.+)$");
+            var name=System.Text.RegularExpressions.Regex.Match(Value(p,"Title"),@"^FrameDeck (Epic|GOG|Ubisoft|Twitch|Desktop) - (.+)$");
             string file=Value(p,"Path");
             if(!name.Success||!Auto(p)||!System.Text.RegularExpressions.Regex.IsMatch(file,@"^[A-Za-z]:\\[^:*?""<>|;]+\.exe$",System.Text.RegularExpressions.RegexOptions.IgnoreCase)||
                 file.Contains("..")||file.Length>256||entries.Any(g=>!string.IsNullOrEmpty(g.Root)&&file.StartsWith(g.Root.TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase)))continue;
             int fps;
             if(!int.TryParse(Value(p,"LSFG3Target"),out fps)||Value(p,"LSFG3Mode1")!="ADAPTIVE"||Value(p,"FrameGeneration")!="LSFG3")continue;
             string root=Path.GetDirectoryName(file);
-            entries.Add(new Game{Name=name.Groups[2].Value,Root=root,Library=root,Deferred=true,External="LSFG Adaptive "+fps,
+            entries.Add(new Game{Desktop=name.Groups[1].Value=="Desktop",Name=name.Groups[2].Value,Root=root,Library=root,Deferred=true,External="LSFG Adaptive "+fps,
                 Features=name.Groups[1].Value+" profile",Reason="Listed from Lossless Scaling. Manage this external launcher profile in Lossless Scaling."});
         }
     }
@@ -106,6 +106,17 @@ class Lossless {
         bool adaptive=Value(p,"FrameGeneration")=="LSFG3"&&Value(p,"LSFG3Mode1")=="ADAPTIVE";
         return (p==defaults?"Default profile":"Game profile")+"   ·   "+(adaptive?"LSFG 3 Adaptive   ·   "+Value(p,"LSFG3Target")+" FPS":"Check mode in Lossless Scaling")+"   ·   Auto Scale "+(Auto(p)?"on":"off");
     }
+    internal static bool ActiveProfileRunning(){
+        if(!File.Exists(FileName)||!Running("LosslessScaling"))return false;
+        var ls=new Lossless(FileName);
+        if(Auto(ls.defaults))return true;
+        var names=ls.profiles.Elements("Profile").Skip(1).Where(Auto)
+            .SelectMany(p=>Value(p,"Path").Split(';')).Select(s=>s.Trim(' ','*','"')).Where(s=>s.Length>0)
+            .Select(s=>Path.GetFileNameWithoutExtension(s)).ToArray();
+        var all=Process.GetProcesses();
+        try{return all.Any(p=>names.Contains(p.ProcessName,StringComparer.OrdinalIgnoreCase));}
+        finally{foreach(var p in all)p.Dispose();}
+    }
     public static bool Running(string process){
         var list=Process.GetProcessesByName(process);
         foreach(var p in list)p.Dispose();return list.Length>0;
@@ -118,6 +129,8 @@ class Lossless {
     }
     public void Edit(Game g,string exe,int target,bool remove,bool external=false){
         var old=Own(g);
+        if(g.Desktop&&(g.AppId!=null||external||Custom(g)||!Equal(g.Exe,exe)||old!=null&&!Equal(Value(old,"Path"),exe)))
+            throw new IOException("This external profile needs review.");
         if(remove){
             if(old==null)throw new IOException("No FrameDeck profile found.");
             old.Remove();return;
@@ -126,6 +139,9 @@ class Lossless {
         if(external){
             if(g.Blocked||g.Info.Protected||g.Incomplete||g.Deferred||g.OtherGenerator||g.AppId!=g.Info.Id||
                !String.Equals(exe,Router.RenderExe(g),StringComparison.OrdinalIgnoreCase))throw new IOException("Game identity or eligibility changed.");
+        }else if(g.Desktop){
+            if(g.Blocked||g.Incomplete||g.Deferred||g.OtherGenerator||g.UnresolvedLoader||g.HasLoader(g.Dir))
+                throw new IOException("Profile unavailable for this app.");
         }else g.RequireOffline();
         CheckExe(g,exe);
         if(Encore.Managed(g))throw new IOException("Remove Encore before using LSFG.");

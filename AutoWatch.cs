@@ -1,0 +1,105 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Windows.Forms;
+
+partial class Deck {
+    InstallWatch steamWatch;
+    DateTime watchDue;
+    bool polling;
+    System.Threading.EventWaitHandle watchReady;
+    void MarkWatchReady(bool ready){
+        if(!ready){
+            if(watchReady!=null){watchReady.Dispose();watchReady=null;}
+            return;
+        }
+        if(watchReady==null)watchReady=new System.Threading.EventWaitHandle(true,System.Threading.EventResetMode.ManualReset,
+            @"Local\FrameDeck.SteamWatch14."+System.Diagnostics.Process.GetCurrentProcess().Id);
+    }
+    string watchStatus="",lastReport="";
+    void LoadWatch(){
+        try{steamWatch=AutoInstall.Full(Home)?InstallWatch.Load(Home):null;}
+        catch(Exception ex){watchStatus=ex.Message;if(Game.DiskFault(ex))HaltMonitoring();}
+    }
+    void StopWatch(){
+        InstallWatch.Disable(Home);MarkWatchReady(false);steamWatch=null;watchStatus=lastReport="";
+        tray.Text="FrameDeck  •  Click to open";
+    }
+    void ToggleWatch(){
+        if(busy)return;
+        if(steamWatch!=null){StopWatch();return;}
+        if(!AutoInstall.Full(Home)){Notify("Turn on Auto setup first, then enable Steam watch.");return;}
+        if(!Ask("Watch new and updated Steam games on "+String.Join(", ",drives)+" while FrameDeck is running?\n\nEligible offline single-player games can receive the verified third-party Encore DLL. Other eligible games can get an external LSFG profile. Lossless Scaling may restart. Steam metadata cannot guarantee mod permission. Use only where permitted.\n\nCurrent completed builds are recorded without changes.","Watch Steam installs"))return;
+        steamWatch=InstallWatch.Enable(Home,DefaultRoot(),drives);
+        watchStatus=lastReport="";watchDue=DateTime.MinValue;
+    }
+    string WatchDescription(){
+        if(steamWatch==null)return watchStatus!=""?watchStatus:"Check new installs and updates in the background. Existing builds stay as they are.";
+        return String.Join("  ",steamWatch.Drives)+"   ·   "+(watchStatus!=""?watchStatus:steamWatch.Status);
+    }
+    void ReportWatch(string value,bool alert){
+        if(value==lastReport)return;
+        lastReport=value;
+        if(alert){
+            Notify(value);
+            if(!Visible)tray.ShowBalloonTip(6000,"FrameDeck   /   Steam watch",value,ToolTipIcon.Info);
+        }
+        if(view!=null&&page==2&&Visible)SettingsPage();
+    }
+    void WatchError(Exception error){
+        MarkWatchReady(false);watchStatus="Steam watch paused. "+error.Message;
+        if(Game.DiskFault(error))HaltMonitoring();
+        watchDue=DateTime.UtcNow.AddMinutes(2);
+        ReportWatch(watchStatus,true);
+    }
+    void PollSteam(){
+        if(steamWatch==null||polling||busy||diskStopped||finder!=null||!Enabled||DateTime.UtcNow<watchDue)return;
+        var current=steamWatch;var inventory=games;string common=DefaultRoot(),home=Home;
+        watchDue=DateTime.UtcNow.AddSeconds(30);polling=true;
+        var check=new BackgroundWorker();
+        check.DoWork+=delegate(object sender,DoWorkEventArgs e){
+            if(!AutoInstall.Full(home)||!current.Drives.SequenceEqual(InstallWatch.Scope(home)))
+                throw new IOException("Review Auto setup and selected drives.");
+            e.Result=current.Changes(current.Snapshot(common));
+        };
+        check.RunWorkerCompleted+=delegate(object sender,RunWorkerCompletedEventArgs e){
+            check.Dispose();polling=false;
+            if(IsDisposed||steamWatch!=current||diskStopped||busy||games!=inventory)return;
+            if(e.Error!=null){WatchError(e.Error);return;}
+            MarkWatchReady(true);
+            var queue=(List<SteamInstall>)e.Result;
+            tray.Text="FrameDeck  •  Steam watch  •  "+DateTime.Now.ToString("HH:mm:ss");
+            if(queue.Count==0){
+                watchStatus=current.HasDeferred?"Waiting to retry a Steam game. Other games are still checked.":"";ReportWatch(watchStatus==""?current.Status:watchStatus,false);return;
+            }
+            if(lastGame!=null){
+                watchStatus="New Steam build detected. Waiting for games to close.";
+                ReportWatch(watchStatus,false);return;
+            }
+            if(finder!=null||!Enabled||OwnedForms.Length!=0||openMenu!=null&&openMenu.IsOpen)return;
+            busy=true;BusyState();
+            var work=new BackgroundWorker();Game changed=null;
+            work.DoWork+=delegate(object unused,DoWorkEventArgs result){
+                result.Result=current.Scan(common,home,inventory,out changed,queue);
+                if(changed!=null)SnapshotMod(changed);
+            };
+            work.RunWorkerCompleted+=delegate(object unused,RunWorkerCompletedEventArgs result){
+                work.Dispose();if(IsDisposed)return;
+                busy=false;
+                if(result.Error==null&&changed!=null){
+                    games=inventory.Where(x=>x.AppId!=changed.AppId).Concat(new[]{changed}).ToList();
+                    indexed=null;
+                    if(view!=null&&Visible)Filter();
+                }
+                BusyState();
+                if(result.Error!=null){WatchError(result.Error);return;}
+                watchStatus=(string)result.Result??"";
+                if(watchStatus!="")ReportWatch(watchStatus,watchStatus==current.Status);
+            };
+            work.RunWorkerAsync();
+        };
+        check.RunWorkerAsync();
+    }
+}

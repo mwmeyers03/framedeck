@@ -29,7 +29,7 @@ static class Encore {
             if(g.AppId=="2909400")return plugins.Length==0&&!Game.Exists(g.At("dsound.dll"));
             Require(g.At("dsound.dll"));Require(g.At("ClairObscurFix.asi"));
             return plugins.Length==1&&FileVersionInfo.GetVersionInfo(g.At("dsound.dll")).FileDescription=="Ultimate ASI Loader";
-        }catch{return false;}
+        }catch(Exception ex){if(Game.DiskFault(ex))throw;return false;}
     }
     const string Settings=@"{
   ""frameGeneration"": {
@@ -76,7 +76,7 @@ static class Encore {
             var sl=FileVersionInfo.GetVersionInfo(Path.Combine(g.Plugin,"sl.dlss_g.dll"));
             var fg=FileVersionInfo.GetVersionInfo(Path.Combine(g.Plugin,"nvngx_dlssg.dll"));
             return Supported(g.AppId,Version3(sl),Version3(fg));
-        }catch{return false;}
+        }catch(Exception ex){if(Game.DiskFault(ex))throw;return false;}
     }
     public static string DynamicReason(Game g){
         if(g==null)return "";
@@ -84,7 +84,8 @@ static class Encore {
         if(g.Blocked||g.Info.Protected)return "Protected title. No in-game mod.";
         if(g.HasEncore)return "Encore installed.";
         if(!g.FoundFG)return "No native DLSS-G pair. Use LSFG Adaptive.";
-        if(g.Plugin==null)return "No reviewed offline render path. Use external scaling only where permitted.";
+        if(g.DiscoveryNote!="")return g.DiscoveryNote;
+        if(g.Plugin==null)return "No confirmed offline render path. Use external scaling only where permitted.";
         try{
             var sl=FileVersionInfo.GetVersionInfo(Path.Combine(g.Plugin,"sl.dlss_g.dll"));
             var fg=FileVersionInfo.GetVersionInfo(Path.Combine(g.Plugin,"nvngx_dlssg.dll"));
@@ -138,7 +139,7 @@ static class Encore {
         string hash=asi?AsiHash:Payload;
         bool prior=Package.Managed(g);
         if(prior&&coexist)throw new IOException("Cannot combine managed loaders.");
-        g.Guard(false,prior,coexist);
+        g.GuardEncore(prior,coexist);
         Lossless.CheckConflict(g);
         if(!Candidate(g))throw new IOException("Needs a newer native Streamline and DLSS-G pair. Use LSFG Adaptive.");
         foreach(string n in new[]{Marker,Config,Logs,"rtx-encore.dll","RTX-Unlocker.json","RTX-Unlocker.jsonc","DLSSG-Transfusion.json"})
@@ -163,7 +164,8 @@ static class Encore {
                 backup=Package.Remove(g);
             }
             File.WriteAllLines(Path.Combine(stage,Marker),new[]{hash,backup==null?"none":Path.GetFileName(backup)});
-            g.Guard(false,false,coexist);
+            if(g.Inferred||g.Watched)InstallWatch.RequireEvidence(g);
+            g.GuardEncore(false,coexist);
             Lossless.CheckConflict(g);
             Transfer(stage,g.Dir,false,asi);
             try{

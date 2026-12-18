@@ -59,6 +59,7 @@ static class Neural {
         }
     }
     static string Source(Game g){
+        if(g.Discovered)return g.SrFile;
         string rel=null;
         switch(g.AppId){
             case "2272250":rel=@"FMF2\Plugins\DLSS\Binaries\ThirdParty\Win64";break;
@@ -75,10 +76,9 @@ static class Neural {
     // Identity and scan results are available in memory. Check them before
     // opening any plugin, profile or settings file.
     static bool ReviewedProfile(Game g){
-        string id;
         return g!=null&&g.HasEncore&&!g.Deferred&&!g.Blocked&&!g.Incomplete&&g.Info.Eligible&&g.AppId==g.Info.Id&&
             g.Exe!=null&&g.Dir!=null&&g.Plugin!=null&&g.FoundSR&&
-            Game.Reviewed.TryGetValue(Path.GetFileName(g.Exe),out id)&&id==g.AppId;
+            g.Identified;
     }
     public static bool Eligible(Game g){
         return ReviewedProfile(g)&&Encore.Candidate(g)&&Source(g)!=null;

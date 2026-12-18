@@ -73,7 +73,7 @@ partial class Deck : Form {
     }
     bool diskStopped;
     void HaltMonitoring(){
-        diskStopped=true;CancelReads();updatePage=null;
+        diskStopped=true;MarkWatchReady(false);CancelReads();updatePage=null;
         Notify("Disk error. Monitoring stopped. Exclude the affected drive before scanning again.");
     }
     void WatchGame(object sender,EventArgs e){
@@ -103,6 +103,7 @@ partial class Deck : Form {
         var active=busy||!Neural.Enrolled||!AutoNR.Enabled?null:Compare.Focus(games);
         if(lastGame!=null&&lastGame!=active){lastGame.Comparison.Pause();lastGame.PauseTuning();}
         lastGame=active;
+        try{PollSteam();}catch(Exception ex){WatchError(ex);}
         if(active==null)return;
         try{
             if(active.Tuning.Held)return;
@@ -141,7 +142,7 @@ partial class Deck : Form {
     void SwitchEncore(){
         var g=Selected;
         bool coexist=Encore.KnownLayout(g);
-        if(busy||g==null||!(g.Ready||g.CanChange||coexist)||!Encore.Candidate(g))return;
+        if(busy||g==null||!(g.EncoreReady||g.Ready||g.CanChange||coexist)||!Encore.Candidate(g))return;
         try{if(!SelectEncore())return;}catch(Exception ex){MessageBox.Show(this,ex.Message);return;}
         if(coexist&&!Confirm(g,"This game already uses UE4SS or an ASI loader. Add Encore alongside it without replacing the existing mods? They can conflict. Remove Encore if the game stops working."))return;
         if(!Confirm(g,"Use RTX Encore 2.7.0 Dynamic following the game monitor? Any managed SM86 installation will be backed up for rollback. This third-party DLL runs inside the game and can crash or add lag. Only use where permitted in offline games without anti-cheat. Timing logs stay local.\n\n"+encoreZip))return;
@@ -169,7 +170,7 @@ partial class Deck : Form {
         if(page==2)SettingsPage();
     }
     bool SetAuto(bool enable){
-        if(!enable){AutoInstall.Save(Home,null);UpdateAuto();return true;}
+        if(!enable){StopWatch();AutoInstall.Save(Home,null);UpdateAuto();return true;}
         if(!SelectEncore())return false;
         string note="Automatically choose the frame generator on each scan?\n\n• Use Encore Dynamic in reviewed offline games.\n• For supported old runtime sets, download a verified NVIDIA SDK and back up originals before upgrading.\n• Add LSFG Adaptive profiles for eligible fallback games. Lossless Scaling may restart to load changes.\n\nOnly proceed if you trust this release and the games permit mods. Protected titles, custom profiles and excluded drives are skipped.\n\n"+encoreZip;
         if(MessageBox.Show(this,note,"Enable automatic installation",MessageBoxButtons.OKCancel,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.OK)return false;
@@ -198,9 +199,11 @@ partial class Deck : Form {
         Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath)??SystemIcons.Application;
         tray.Icon=Icon;
         if(AutoInstall.Dynamic(Home))encoreZip=AutoInstall.Read(Home)??encoreZip;else zip=AutoInstall.Read(Home)??zip;UpdateAuto();
+        LoadWatch();
         FormClosing+=delegate(object sender,FormClosingEventArgs e){if(busy&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;Notify("Wait for the scan to finish before closing.");}};
         var menu=new ContextMenuStrip{BackColor=PanelColor,ForeColor=Color.White,ShowImageMargin=false,Font=new Font("Segoe UI",10),Renderer=new TrayTheme()};
         menu.Items.Add("Open FrameDeck",null,delegate{RestoreDeck();});
+        menu.Items.Add("Steam watch & settings",null,delegate{RestoreDeck();Navigate(2);});
         menu.Items.Add("GTA + Lichii FG",null,ShowLaunchers);
         menu.Items.Add("Session report",null,delegate{OpenTrayTab(3);});
         menu.Items.Add("Auto tune results",null,delegate{OpenTrayTab(2);});
@@ -218,19 +221,19 @@ partial class Deck : Form {
         tray.BalloonTipClicked+=delegate{RestoreDeck();};
         Resize+=delegate{if(WindowState==FormWindowState.Minimized)MinimizeDeck();else if(Visible)tray.Visible=false;};
         watch.Tick+=WatchGame;
-        FormClosed+=delegate{CancelReads();if(typing!=null)typing.Stop();watch.Dispose();tray.Visible=false;tray.Dispose();menu.Dispose();};
+        FormClosed+=delegate{MarkWatchReady(false);CancelReads();if(typing!=null)typing.Stop();watch.Dispose();tray.Visible=false;tray.Dispose();menu.Dispose();};
         if(!playNow)RefreshDetails();
         Shown+=delegate{
             watch.Start();
-            if(playNow){
-                // Start quietly with the primary Steam library only. No setup or preference writes.
-                MinimizeDeck();
+            if(playNow||steamWatch!=null){
+                // A normal launch with watch enabled must never run the bulk installer.
+                if(playNow)MinimizeDeck();
                 try{
                     string steam=DefaultRoot(),drive=Path.GetPathRoot(steam);
                     if(!File.Exists(prefs)||File.ReadAllLines(prefs).Contains(drive,StringComparer.OrdinalIgnoreCase)){
                         Notify("Choose Drives to load your library.");return;
                     }
-                    drives=new List<string>{drive};primaryOnly=true;
+                    drives=steamWatch==null?new List<string>{drive}:steamWatch.Drives.ToList();primaryOnly=true;
                     LoadLibrary(true);
                 }catch(Exception ex){Notify(ex.Message);}
                 return;
@@ -263,6 +266,9 @@ partial class Deck : Form {
                 catch(Exception ex){MessageBox.Show(this,ex.Message,"Auto setting unchanged");if(wasAuto)return;}
             }
             primaryOnly=false;drives=boxes.CheckedItems.Cast<string>().ToList();
+            if(steamWatch!=null&&steamWatch.Drives.Any(root=>!drives.Contains(root,StringComparer.OrdinalIgnoreCase))){
+                StopWatch();Notify("Steam watch stopped. Enable it in Settings to use the revised drives.");
+            }
             try{
                 if(keep.Checked){Directory.CreateDirectory(Path.GetDirectoryName(prefs));File.WriteAllLines(prefs,volumesFound.Except(drives));}
                 else if(File.Exists(prefs))File.Delete(prefs);
@@ -291,7 +297,7 @@ partial class Deck : Form {
             string steam=DefaultRoot();
             if(trayStartup&&!roots.Contains(Path.GetPathRoot(steam),StringComparer.OrdinalIgnoreCase))
                 throw new IOException("Steam moved. Review selected libraries.");
-            var found=trayStartup?Catalog.Read(steam,null):Catalog.Scan(steam,roots,folders,warnings);
+            var found=trayStartup?Catalog.Scan(steam,roots,new List<string>(),warnings,false):Catalog.Scan(steam,roots,folders,warnings);
             if(!trayStartup)AutoInstall.Run(Home,found,warnings);
             foreach(var g in found)SnapshotMod(g);
             e.Result=found;
@@ -300,7 +306,9 @@ partial class Deck : Form {
             worker.Dispose();
             if(IsDisposed)return;
             games=e.Error==null?(List<Game>)e.Result:new List<Game>();
-            if(e.Error==null)diskStopped=false;else if(Game.DiskFault(e.Error))HaltMonitoring();
+            if(e.Error==null)diskStopped=false;
+            else if(Game.DiskFault(e.Error))HaltMonitoring();
+            else if(steamWatch!=null){steamWatch=null;watchStatus="Review your library before enabling Steam watch again.";MarkWatchReady(false);}
             busy=false;BusyState();
             Notify(e.Error!=null?(Game.DiskFault(e.Error)?"Disk error. Scan stopped. Exclude the affected drive before retrying. ":"")+e.Error.Message:warnings.Count>0?String.Join(" · ",warnings.Take(2)):"");
             if(view!=null&&Visible)Filter();
@@ -337,6 +345,7 @@ partial class Deck : Form {
         if(g.Deferred)return "Cached";
         if(g.HasEncore)return VerifiedEncore(g)?"RTX Encore":"Check Encore";
         if(g.ListedManaged||g.Current!=0||g.CanChange)return g.Current==0?"Check files":g.Current<0?"Trial active":"Installed "+TrialResult.Name(g.Current);
+        if(g.EncoreReady)return "Encore ready";
         if(g.Ready)return "Can install";
         if(g.FoundFG)return "FG blocked";
         return g.FoundSR?"SR only":"No FG";
@@ -393,11 +402,15 @@ partial class Deck : Form {
                 else activity.Text="Cached profile. The executable was not rechecked.";
             }
         }
+        if(g!=null&&g.EncoreReady&&g.External==""){
+            factor.Visible=choose.Visible=factor.Enabled=false;
+            primary.Text="Install Encore Dynamic";primary.Enabled=true;
+        }
         if(g!=null&&g.HasEncore){
             activity.Text=g.Activity;
             primary.Text="Live results   /   Auto NR";primary.Enabled=VerifiedEncore(g);
             undo.Text="Restore SM86";undo.Enabled=!busy&&g.CanRestore;
-            remove.Enabled=!busy;
+            remove.Enabled=!busy&&g.Exe!=null;
             choose.Visible=true;choose.Text="Use LSFG";choose.Enabled=VerifiedEncore(g);
             benchmark.Text="Auto tune · 240";benchmark.Enabled=VerifiedEncore(g);
         }
@@ -471,7 +484,7 @@ partial class Deck : Form {
         if(g.HasEncore){Section(1);return;}
         if(Package.Managed(g)){Change(false);return;}
         if(g.External!=""){OpenLossless(sender,e);return;}
-        if(factor.SelectedIndex==3){SwitchEncore();return;}
+        if(g.EncoreReady||factor.SelectedIndex==3){SwitchEncore();return;}
         int next=factor.SelectedIndex+2;
         if(!g.Ready||!Confirm(g,"Install "+next+"x for offline single-player use?\n\n"+zip+"\n\nThe mod runs third-party code. It can cause crashes or input lag. Use only where allowed, with no anti-cheat. A hash match checks identity only. Adds version.dll, dlssg_sm86.ini and dlssg_sm86."))return;
         Execute(g,delegate{Package.Install(g,zip,next);AutoInstall.Hold(Home,g,false);return "Installed. Start normally in DX12, enable Frame Generation in game, then rescan after playing.";});

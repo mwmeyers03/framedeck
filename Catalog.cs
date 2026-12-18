@@ -198,7 +198,11 @@ static class Catalog {
                            dir==""||dir=="."||dir==".."||dir.IndexOfAny(Path.GetInvalidFileNameChars())>=0||dir.Trim()!=dir)continue;
                         string root=Path.Combine(common,dir);
                         var g=new Game{Name=fields["name"],AppId=id,Root=root,Library=common};
+                        Game previous;
+                        if(byId.TryGetValue(id,out previous)&&!previous.Deferred){previous.Ambiguous=g.Ambiguous=true;}
+                        if(byRoot.TryGetValue(root,out previous)){previous.Ambiguous=g.Ambiguous=true;}
                         byId[id]=g;byRoot[root]=g;
+                        g.SteamBase=allowCache?steam:null;g.Install=SteamInstall.Read(manifest);
                     }catch(Exception ex){if(Game.DiskFault(ex))throw;}
                 }
             }

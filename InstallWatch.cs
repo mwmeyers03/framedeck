@@ -1,0 +1,242 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Collections.Generic;
+using System.Diagnostics;
+
+// The first snapshot is inventory, never an install request. Only a completed,
+// stable, previously unseen build can enter the background queue.
+sealed class InstallWatch {
+    const string Consent="FrameDeck 14 / new Steam builds / offline Encore or external LSFG";
+    const string Book="steam-watch-v14.txt";
+    internal string[] Drives;
+    internal HashSet<string> Done=new HashSet<string>();
+    internal string Status="Waiting for new Steam games.";
+    readonly HashSet<string> prior=new HashSet<string>();
+    readonly Dictionary<string,int> attempts=new Dictionary<string,int>();
+    readonly Dictionary<string,DateTime> backoff=new Dictionary<string,DateTime>();
+    internal bool HasDeferred {get{return backoff.Count!=0;}}
+    internal SteamInstall Next(IEnumerable<SteamInstall> queue){
+        return queue.OrderBy(x=>attempts.ContainsKey(x.Key)?attempts[x.Key]:0).First();
+    }
+    internal void Retry(string key){
+        int count;attempts.TryGetValue(key,out count);
+        attempts[key]=Math.Min(5,count+1);
+        if(count>=4)backoff[key]=DateTime.UtcNow.AddMinutes(15);
+    }
+    internal static string[] Scope(string home){
+        string path=Path.Combine(home,Book);
+        if(!SteamInstall.Regular(path))return new string[0];
+        Game.CheckPath(home);
+        var lines=File.ReadLines(path).Take(2).ToArray();
+        if(lines.Length!=2||lines[0]!=Consent)return new string[0];
+        var roots=lines[1].Split('|');
+        if(roots.Any(d=>!Regex.IsMatch(d,@"^[A-Z]:\\$")))return new string[0];
+        string exclusions=Path.Combine(home,"exclude.txt");
+        if(File.Exists(exclusions))roots=roots.Except(File.ReadAllLines(exclusions),StringComparer.OrdinalIgnoreCase).ToArray();
+        return roots;
+    }
+    internal static bool Allowed(string home,Game g){
+        var watch=Load(home);
+        return watch!=null&&g.Install!=null&&g.Root!=null&&watch.Drives.Any(d=>Catalog.Under(g.Root,d));
+    }
+    internal static InstallWatch Load(string home){
+        var scope=Scope(home);if(scope.Length==0)return null;
+        var file=Path.Combine(home,Book);
+        if(new FileInfo(file).Length>2097152)throw new IOException("Watch history needs review.");
+        var lines=File.ReadAllLines(file);
+        if(lines.Length<4||lines.Last()!="end"||lines[0]!=Consent||lines.Skip(3).Take(lines.Length-4).Any(x=>!Regex.IsMatch(x,"^[0-9A-F]{64}$")))
+            throw new IOException("Incomplete watch history. Enable Steam watch again.");
+        return new InstallWatch{Drives=scope,Status=lines[2],Done=new HashSet<string>(lines.Skip(3).Take(lines.Length-4))};
+    }
+    internal void Save(string home){
+        Game.CheckPath(home);
+        string file=Path.Combine(home,Book),tmp=file+"."+Guid.NewGuid().ToString("N");
+        if(Game.Exists(file)&&!SteamInstall.Regular(file))throw new IOException("Watch history is linked.");
+        try{
+            using(var f=new FileStream(tmp,FileMode.CreateNew))using(var w=new StreamWriter(f,new UTF8Encoding(false))){
+                w.WriteLine(Consent);w.WriteLine(String.Join("|",Drives));w.WriteLine(Regex.Replace(Status??"",@"[\r\n]+"," "));
+                foreach(string key in Done.OrderBy(x=>x))w.WriteLine(key);
+                w.WriteLine("end");
+            }
+            if(File.Exists(file))File.Replace(tmp,file,null);else File.Move(tmp,file);
+        }finally{if(File.Exists(tmp))File.Delete(tmp);}
+    }
+    internal static void Disable(string home){
+        string path=Path.Combine(home,Book);
+        if(SteamInstall.Regular(path))File.Delete(path);
+    }
+    internal static InstallWatch Enable(string home,string steamCommon,IEnumerable<string> selected){
+        if(!AutoInstall.Full(home))throw new IOException("Enable Auto setup first.");
+        string zip=AutoInstall.Read(home);
+        if(zip==null)throw new IOException("Select the verified Encore package first.");
+        Encore.CheckZip(zip);
+        var roots=selected.Select(x=>x.ToUpperInvariant()).Distinct().ToArray();
+        if(!roots.Any(d=>Catalog.Under(steamCommon,d))||roots.Any(d=>!Regex.IsMatch(d,@"^[A-Z]:\\$")||new DriveInfo(d).DriveType!=DriveType.Fixed))
+            throw new IOException("Select the primary Steam drive and local fixed drives only.");
+        var w=new InstallWatch{Drives=roots};
+        string exclusions=Path.Combine(home,"exclude.txt");
+        if(File.Exists(exclusions)&&roots.Intersect(File.ReadAllLines(exclusions),StringComparer.OrdinalIgnoreCase).Any())
+            throw new IOException("A selected drive is excluded. Review libraries.");
+        var snapshot=w.Snapshot(steamCommon);
+        foreach(var entry in snapshot)w.Done.Add(entry.Key);
+        w.Status="Watching for new builds. "+w.Done.Count+" complete installs recorded without changes.";
+        w.Save(home);return w;
+    }
+    static string SteamRoot(string common){return Path.GetFullPath(Path.Combine(common,@"..\.."));}
+    internal List<SteamInstall> Snapshot(string common){
+        if(!Drives.Any(d=>Catalog.Under(common,d)))throw new IOException("Primary Steam library excluded.");
+        var apps=Directory.GetParent(common).FullName;
+        Game.CheckPath(apps);
+        var folders=new HashSet<string>(StringComparer.OrdinalIgnoreCase){apps};
+        var index=Path.Combine(apps,"libraryfolders.vdf");
+        if(!SteamInstall.Regular(index))throw new IOException("Waiting for the Steam library index.");
+        {
+            int depth=0;bool primary=false;
+            foreach(var line in File.ReadLines(index)){
+                if(line.Trim()=="{")depth++;
+                if(line.Trim()=="}"&&--depth<0)throw new IOException("Incomplete Steam library index.");
+                var m=Regex.Match(line,"^\\s*\"path\"\\s+\"([^\"]+)\"\\s*$");
+                if(!m.Success)continue;
+                var root=m.Groups[1].Value.Replace(@"\\",@"\");
+                if(!Regex.IsMatch(root,@"^[A-Za-z]:\\")||!Drives.Any(d=>Catalog.Under(root,d)))continue;
+                var appDir=Path.GetFullPath(Path.Combine(root,"steamapps"));
+                if(String.Equals(appDir,apps,StringComparison.OrdinalIgnoreCase))primary=true;
+                folders.Add(appDir);
+            }
+            if(depth!=0||!primary)throw new IOException("Incomplete Steam library index.");
+        }
+        var result=new List<SteamInstall>();
+        foreach(var dir in folders){
+            if(!Drives.Any(d=>Catalog.Under(dir,d))||new DriveInfo(Path.GetPathRoot(dir)).DriveType!=DriveType.Fixed)
+                throw new IOException("Unsupported Steam library drive.");
+            Game.CheckPath(dir);
+            foreach(var file in Directory.EnumerateFiles(dir,"appmanifest_*.acf")){
+                var entry=SteamInstall.Read(file);
+                if(entry!=null)result.Add(entry);
+            }
+        }
+        return result;
+    }
+    internal List<SteamInstall> Changes(List<SteamInstall> entries){
+        var duplicates=new HashSet<string>(entries.GroupBy(x=>x.Id).Where(set=>set.Count()>1).Select(set=>set.Key));
+        var ambiguous=new HashSet<string>(entries.GroupBy(x=>x.Root,StringComparer.OrdinalIgnoreCase).Where(set=>set.Count()>1).Select(set=>set.Key),StringComparer.OrdinalIgnoreCase);
+        var valid=entries.Where(x=>!duplicates.Contains(x.Id)&&!ambiguous.Contains(x.Root)).ToArray();
+        foreach(var key in backoff.Keys.Where(k=>backoff[k]<=DateTime.UtcNow||!valid.Any(e=>e.Key==k)).ToList())backoff.Remove(key);
+        var due=valid.Where(x=>!Done.Contains(x.Key)&&prior.Contains(x.Key)&&!backoff.ContainsKey(x.Key)).ToList();
+        prior.Clear();foreach(var entry in valid)prior.Add(entry.Key);
+        return due;
+    }
+    internal static void RequireEvidence(Game g){
+        if(g.Install==null||g.SteamBase==null)throw new IOException("Missing Steam identity.");
+        g.Install.RequireCurrent(g);
+        SteamInfo fresh;
+        if(!SteamInfo.Load(g.SteamBase,new HashSet<string>{g.AppId}).TryGetValue(g.AppId,out fresh)||
+            !fresh.Eligible||fresh.Id!=g.AppId||!fresh.LaunchFiles.SequenceEqual(g.Info.LaunchFiles,StringComparer.OrdinalIgnoreCase))
+            throw new IOException("Steam eligibility or launch details changed. Setup cancelled.");
+        g.Info=fresh;
+    }
+    internal static void Recheck(string home,Game g){
+        if(!AutoInstall.Full(home)||!Allowed(home,g)||g.TuningPaused||AutoInstall.Held(home,g))
+            throw new IOException("Automatic setup paused or excluded.");
+        g.Install.RequireCurrent(g);
+        if(g.Ready||g.EncoreReady){
+            RequireEvidence(g);
+            if(!g.VerifiedPlugins())throw new IOException("The NVIDIA plugin pair changed or is unsigned.");
+        }
+    }
+    internal static void CheckExternal(Game g){
+        g.Install.RequireCurrent(g);
+        SteamInfo fresh;
+        if(!SteamInfo.Load(g.SteamBase,new HashSet<string>{g.AppId}).TryGetValue(g.AppId,out fresh)||fresh.Protected||
+            (!fresh.Single&&!fresh.Multiplayer)||!fresh.Type.Equals("game",StringComparison.OrdinalIgnoreCase)&&!fresh.Type.Equals("demo",StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Steam details changed. Waiting for a fresh scan.");
+        string target=g.LaunchTarget();
+        g.Info=fresh;g.Inspect(true);
+        if(g.UnresolvedLoader||target==null||!String.Equals(target,g.LaunchTarget(),StringComparison.OrdinalIgnoreCase)||g.HasEncore||g.EncoreReady||
+            g.Ready&&Encore.Candidate(g)||g.Blocked||g.Incomplete||g.OtherGenerator||Package.Managed(g))
+            throw new IOException("Game files or launch target changed. Waiting for a fresh scan.");
+    }
+    internal Game Inspect(string common,SteamInstall entry,SteamInfo info){
+        var g=new Game{Install=entry,AppId=entry.Id,Name=entry.Name,Info=info,Library=entry.Library,Root=entry.Root,SteamBase=SteamRoot(common),Watched=true};
+        g.BindLayout();g.Inspect(true);
+        g.ReadProfile(File.Exists(Lossless.FileName)?new Lossless(Lossless.FileName):null);
+        return g;
+    }
+    internal static bool ActiveGame(IEnumerable<Game> games){
+        var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach(var g in games){
+            if(g.AppId=="993090")continue;
+            if(g.Exe!=null)names.Add(Path.GetFileNameWithoutExtension(g.Exe));
+            foreach(var f in g.Shipping)names.Add(Path.GetFileNameWithoutExtension(f));
+            if(!g.Info.Type.Equals("Game",StringComparison.OrdinalIgnoreCase)&&!g.Info.Type.Equals("Demo",StringComparison.OrdinalIgnoreCase))continue;
+            foreach(var f in g.Info.LaunchFiles)if(f.IndexOfAny(Path.GetInvalidPathChars())<0)names.Add(Path.GetFileNameWithoutExtension(f));
+        }
+        var all=Process.GetProcesses();
+        try{
+            foreach(var p in all)try{if(names.Contains(p.ProcessName))return true;}catch(InvalidOperationException){}
+            return false;
+        }finally{foreach(var p in all)p.Dispose();}
+    }
+    internal string Scan(string common,string home,List<Game> inventory,out Game update,List<SteamInstall> pending=null){
+        update=null;
+        if(!AutoInstall.Full(home)||!Drives.SequenceEqual(Scope(home)))return null;
+        var queue=pending??Changes(Snapshot(common));
+        if(queue.Count==0)return null;
+        if(ActiveGame(inventory)||Lossless.ActiveProfileRunning())return "New Steam build detected. Waiting for games to close.";
+        var entry=Next(queue);
+        string key=entry.Key;int tries;attempts.TryGetValue(key,out tries);
+        var notes=new List<string>();
+        bool retry=false;
+        string message;
+        try{
+            SteamInfo info;
+            if(!SteamInfo.Load(SteamRoot(common),new HashSet<string>{entry.Id}).TryGetValue(entry.Id,out info)){
+                message="Waiting for Steam metadata.";retry=true;
+            }else{
+                var g=Inspect(common,entry,info);
+                if(ActiveGame(new[]{g}))return "Waiting for "+g.Name+" to close.";
+                update=g;
+                if(g.Incomplete||g.Blocked||g.Info.Protected)message=g.Reason;
+                else if(g.Info.Id!=entry.Id||entry.Id=="993090")message="Not an eligible Steam game.";
+                else if(g.TuningPaused||AutoInstall.Held(home,g))message="Paused. Existing settings preserved.";
+                else if(g.HasEncore){
+                    message="Encore installation checked.";
+                }else if(!g.Info.Type.Equals("Game",StringComparison.OrdinalIgnoreCase)&&!g.Info.Type.Equals("Demo",StringComparison.OrdinalIgnoreCase))
+                    message="Software or tool. No automatic graphics changes.";
+                else{
+                    var route=Router.Choose(home,g,File.Exists(Lossless.FileName)?new Lossless(Lossless.FileName):null);
+                    if(route==Route.Adaptive&&(!g.Info.Single&&!g.Info.Multiplayer||g.LaunchTarget()==null||
+                       !String.Equals(g.LaunchTarget(),Router.RenderExe(g),StringComparison.OrdinalIgnoreCase))){
+                        message="No unique game target for external scaling. Review the executable.";
+                    }else if(route==Route.Upgrade)message="Runtime upgrade available. Review on a manual scan.";
+                    else if(route==Route.Encore||route==Route.Adaptive){
+                        Recheck(home,g);
+                        if(ActiveGame(inventory.Concat(new[]{g}))||Lossless.ActiveProfileRunning())return "Waiting for games to close.";
+                        int changed=Router.Run(home,AutoInstall.Read(home),new List<Game>{g},notes,true);
+                        if(changed==1&&g.HasEncore){
+                            Neural.Run(home,new[]{g},notes);
+                            message="Encore Dynamic installed. Verify generation in game.";
+                            if(notes.Count>1)message+=" Check Neural Rendering in Performance.";
+                        }else if(changed==1)message="LSFG Adaptive configured.";
+                        else{retry=true;message=notes.FirstOrDefault()??g.Decision;}
+                    }else message=g.Decision;
+                }
+            }
+        }catch(Exception ex){
+            if(Game.DiskFault(ex))throw;
+            retry=true;message=ex.Message;update=null;
+        }
+        if(update!=null)update.Watched=false;
+        if(retry){
+            Retry(key);
+            return entry.Name+" · "+message+(tries<4?" Retrying.":" Retrying in 15 minutes.");
+        }
+        attempts.Remove(key);
+        Status=DateTime.Now.ToString("g")+" · "+entry.Name+" · "+message;
+        Done.Add(key);try{Save(home);}catch{Done.Remove(key);throw;}
+        return Status;
+    }
+}

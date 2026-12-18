@@ -1,0 +1,216 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Runtime.InteropServices;
+
+// An app ID alone is insufficient. Bind to the manifest, directory and completed build.
+sealed class SteamInstall {
+    public string Id,Name,Root,FileName,Build;
+    public string Library {get{return Path.GetDirectoryName(Root);}}
+    public string Key {get{
+        using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(
+            Id+"\n"+Root.ToUpperInvariant()+"\n"+Build))).Replace("-","");
+    }}
+    internal static bool Regular(string path){
+        var f=new FileInfo(path);
+        return f.Exists&&(f.Attributes&(FileAttributes.ReparsePoint|FileAttributes.Offline|FileAttributes.System))==0;
+    }
+    static readonly Regex Field=new Regex("^\"([a-zA-Z0-9_]+)\"\\s+\"([^\"]*)\"$");
+    internal static SteamInstall Read(string path){
+        var dir=Directory.GetParent(path);
+        if(dir==null||!dir.Name.Equals("steamapps",StringComparison.OrdinalIgnoreCase)||!Regular(path))return null;
+        Game.CheckPath(dir.FullName);
+        var fields=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete))
+        using(var reader=new StreamReader(stream)){
+            if(stream.Length>1024*1024)return null;
+            int depth=0;string line;bool header=false,done=false;
+            while((line=reader.ReadLine())!=null){
+                var t=line.Trim();if(t=="")continue;
+                if(done)return null;
+                if(!header){if(t!="\"AppState\"")return null;header=true;continue;}
+                if(t=="{"){depth++;continue;}
+                if(t=="}"){if(--depth<0)return null;if(depth==0)done=true;continue;}
+                if(depth!=1)continue;
+                var m=Field.Match(t);if(!m.Success)continue;
+                if(fields.ContainsKey(m.Groups[1].Value))return null;
+                fields.Add(m.Groups[1].Value,m.Groups[2].Value);
+            }
+            if(!done)return null;
+        }
+        string id,title,folder,build,flags,change;
+        if(!fields.TryGetValue("appid",out id)||!Regex.IsMatch(id,@"^[1-9][0-9]{0,9}$")||id=="228980"||
+            Path.GetFileName(path)!="appmanifest_"+id+".acf"||!fields.TryGetValue("name",out title)||String.IsNullOrWhiteSpace(title)||
+            !fields.TryGetValue("installdir",out folder)||folder.Length==0||folder.Trim()!=folder||folder.EndsWith(".")||
+            folder.IndexOfAny(Path.GetInvalidFileNameChars())>=0||!fields.TryGetValue("buildid",out build)||
+            !Regex.IsMatch(build,@"^[1-9][0-9]*$")||!fields.TryGetValue("StateFlags",out flags)||flags!="4"||
+            fields.TryGetValue("UpdateResult",out change)&&change!="0"||
+            fields.TryGetValue("TargetBuildID",out change)&&change!="0"&&change!=build)return null;
+        var root=Path.Combine(dir.FullName,"common",folder);
+        if(!Directory.Exists(root))return null;
+        Game.CheckPath(root);
+        return new SteamInstall{FileName=path,Id=id,Name=title,Root=root,Build=build};
+    }
+    public void RequireCurrent(Game g){
+        var now=Read(FileName);
+        if(now==null||now.Key!=Key||Id!=g.AppId||!String.Equals(Root,g.Root,StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Steam install changed. Waiting for a complete scan.");
+    }
+}
+
+// Check the embedded signature locally, with no network retrieval. A signed file
+// still needs the correct filename, architecture, version and game layout.
+static class NvidiaFile {
+    [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]
+    struct FileData { public uint size;[MarshalAs(UnmanagedType.LPWStr)] public string path; public IntPtr handle,known; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct TrustData {
+        public uint size;public IntPtr policy,sip;public uint ui,revocation,choice;public IntPtr file;
+        public uint action;public IntPtr state,url;public uint flags,context;public IntPtr settings;
+    }
+    [DllImport("wintrust.dll",ExactSpelling=true)]
+    static extern int WinVerifyTrust(IntPtr h,ref Guid action,ref TrustData data);
+    public static bool Trusted(string path){
+        if(!SteamInstall.Regular(path))return false;
+        using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read)){
+            if(stream.Length<1024)return false;
+            var file=new FileData{size=(uint)Marshal.SizeOf(typeof(FileData)),path=path,handle=stream.SafeFileHandle.DangerousGetHandle()};
+            var data=new TrustData{size=(uint)Marshal.SizeOf(typeof(TrustData)),ui=2,choice=1,flags=0x1000};
+            var guid=new Guid("00AAC56B-CD44-11D0-8CC2-00C04FC295EE");
+            data.file=Marshal.AllocHGlobal((int)file.size);
+            try{
+                Marshal.StructureToPtr(file,data.file,false);
+                if(WinVerifyTrust(new IntPtr(-1),ref guid,ref data)!=0)return false;
+                using(var cert=X509Certificate.CreateFromSignedFile(path))
+                using(var signer=new X509Certificate2(cert))
+                    return signer.GetNameInfo(X509NameType.SimpleName,false).Equals("NVIDIA Corporation",StringComparison.OrdinalIgnoreCase);
+            }finally{Marshal.DestroyStructure(data.file,typeof(FileData));Marshal.FreeHGlobal(data.file);GC.KeepAlive(stream);}
+        }
+    }
+}
+partial class Game {
+    internal SteamInstall Install;
+    internal bool Watched,UnresolvedLoader;
+    internal void RecoverMarker(){
+        if(markers.Count==0)return;
+        if(markers.Count!=1){Incomplete=UnresolvedLoader=true;DiscoveryNote="Multiple Encore markers. Check game files before launch.";return;}
+        string path=Path.GetDirectoryName(markers[0]);
+        if(Dir!=null&&SamePath(path,Dir))return;
+        // Keep a changed layout visible, never infer a new installation target from a marker.
+        Incomplete=UnresolvedLoader=true;
+        Dir=path;Exe=null;Discovered=EncoreReady=false;
+        DiscoveryNote="Encore marker found but the launch path changed. Verify game files before playing.";
+    }
+    internal bool HasLoader(string dir){
+        if(dir==null)return false;
+        return new[]{"version.dll","winmm.dll","dbghelp.dll","dinput8.dll","dxgi.dll","d3d12.dll","dsound.dll","dwmapi.dll","winhttp.dll","ue4ss","rtx-encore.dll","RTX-Unlocker.json","RTX-Unlocker.jsonc","DLSSG-Transfusion.json"}
+            .Any(f=>Exists(Path.Combine(dir,f)))||Directory.EnumerateFiles(dir,"*.asi").Any();
+    }
+    internal string SteamBase;
+    internal bool Discovered,EncoreReady,Ambiguous,Inferred;
+    internal string DiscoveryNote="",SrFile;
+    readonly List<string> fgFiles=new List<string>(),slFiles=new List<string>(),srFiles=new List<string>(),markers=new List<string>();
+    internal bool ListedTitle {get{string id;return !Inferred&&Exe!=null&&Reviewed.TryGetValue(Path.GetFileName(Exe),out id)&&id==AppId;}}
+    internal bool Identified {get{return ListedTitle||Discovered;}}
+    void StartProbe(){
+        fgFiles.Clear();slFiles.Clear();srFiles.Clear();markers.Clear();
+        SrFile=null;DiscoveryNote="";UnresolvedLoader=Discovered=EncoreReady=false;
+    }
+    void Collect(string name,string path){
+        if(name=="nvngx_dlssg.dll")fgFiles.Add(path);
+        if(name=="sl.dlss_g.dll")slFiles.Add(path);
+        if(name=="nvngx_dlss.dll")srFiles.Add(path);
+        if(name=="framedeck-encore.txt")markers.Add(path);
+    }
+    internal static bool X64(string path,bool dll){
+        if(!SteamInstall.Regular(path))return false;
+        CheckPath(Path.GetDirectoryName(path));
+        using(var r=new BinaryReader(File.OpenRead(path))){
+            var s=r.BaseStream;if(s.Length<128||r.ReadUInt16()!=0x5a4d)return false;
+            s.Position=60;int offset=r.ReadInt32();if(offset<64||offset>s.Length-26)return false;
+            s.Position=offset;if(r.ReadUInt32()!=0x4550||r.ReadUInt16()!=0x8664)return false;
+            s.Position=offset+22;int flags=r.ReadUInt16();
+            return (flags&2)!=0&&((flags&8192)!=0)==dll&&r.ReadUInt16()==0x20b;
+        }
+    }
+    static bool SamePath(string a,string b){return String.Equals(a,b,StringComparison.OrdinalIgnoreCase);}
+    internal string LaunchTarget(){
+        var files=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach(var raw in Info.LaunchFiles){
+            var rel=raw.Replace('/','\\');
+            if(rel.StartsWith(@".\"))rel=rel.Substring(2);
+            if(Path.IsPathRooted(rel)||rel.Split('\\').Any(x=>x.Length==0||x.EndsWith(".")||x!=x.Trim()||x.IndexOfAny(Path.GetInvalidFileNameChars())>=0))return null;
+            string name=Path.GetFileName(rel).ToLowerInvariant();
+            if(!name.EndsWith(".exe")||new[]{"server","launch","editor","setup","uninstall","config","tool","crash","update","redist","benchmark","helper","anticheat","shipping_cmd","protected","bootstrap","diagnostic","cmd.exe","powershell"}.Any(name.Contains))return null;
+            var path=Path.Combine(Root,rel);
+            if(!Catalog.Under(path,Root))return null;
+            files.Add(path);
+        }
+        if(files.Count!=1||Shipping.Count>1)return null;
+        string direct=files.Single();
+        if(!X64(direct,false))return null;
+        if(Shipping.Count==0||SamePath(Shipping[0],direct))return direct;
+        // Unreal's launcher stub and a single matching project binary.
+        var exe=Shipping[0];string project=Path.GetFileNameWithoutExtension(direct);
+        var expected=Path.Combine(Root,project,@"Binaries\Win64",project+"-Win64-Shipping.exe");
+        return SamePath(Path.GetDirectoryName(direct),Root)&&SamePath(exe,expected)&&X64(exe,false)?exe:null;
+    }
+    internal string MatchLayout(){
+        if(Install==null||Ambiguous||Deferred||Incomplete||AppId!=Info.Id)return "A unique, fully installed Steam build is required.";
+        Install.RequireCurrent(this);
+        string target=LaunchTarget();
+        if(target==null)return "Steam did not identify one unambiguous x64 game executable.";
+        string dir=Path.GetDirectoryName(target);
+        if(markers.Count>1||markers.Count==1&&!SamePath(markers[0],Path.Combine(dir,"FrameDeck-Encore.txt")))return "An existing Encore marker needs review.";
+        if(Exe!=null&&!SamePath(target,Exe))return "The game executable changed. Rescan before setup.";
+        Inferred=true;Exe=target;Dir=dir;
+        if(!Info.Eligible||Blocked)return "Requires offline-only single-player evidence without anti-cheat.";
+        if(fgFiles.Count!=1||slFiles.Count!=1||!SamePath(Path.GetDirectoryName(fgFiles[0]),Path.GetDirectoryName(slFiles[0])))
+            return "Needs one matching Streamline and DLSS-G folder.";
+        string plugin=Path.GetDirectoryName(fgFiles[0]);
+        string rel=plugin.Substring(Root.Length).Trim('\\');
+        if(!SamePath(plugin,dir)&&!Regex.IsMatch(rel,@"^(?:[^\\]+\\)?Plugins\\(?:NVIDIA\\)?Streamline(?:Core|Subset)?\\Binaries\\ThirdParty\\Win64$",RegexOptions.IgnoreCase))
+            return "Plugin path needs review.";
+        Plugin=plugin;
+        if(!X64(slFiles[0],true)||!X64(fgFiles[0],true))return "Unverified x64 graphics runtime.";
+        if(srFiles.Count==1&&X64(srFiles[0],true)&&NvidiaFile.Trusted(srFiles[0]))SrFile=srFiles[0];
+        return "";
+    }
+    void DiscoverEncore(){
+        if(!ListedTitle&&Install!=null&&markers.Count!=0)Inferred=true;
+        if(ListedTitle||(!FoundFG&&markers.Count==0)||Install==null)return;
+        DiscoveryNote=MatchLayout();
+        if(DiscoveryNote!="")return;
+        if(!Encore.Candidate(this)){DiscoveryNote="The installed plugin versions are outside Encore’s supported range.";return;}
+        if(!NvidiaFile.Trusted(slFiles[0])||!NvidiaFile.Trusted(fgFiles[0])){
+            DiscoveryNote="Could not verify the NVIDIA signatures on both plugins.";return;
+        }
+        Discovered=true;
+    }
+    internal bool VerifiedPlugins(){
+        if(!Encore.Candidate(this))return false;
+        foreach(var file in new[]{"nvngx_dlssg.dll","sl.dlss_g.dll"}){
+            string path=Path.Combine(Plugin,file);
+            if(!X64(path,true)||!NvidiaFile.Trusted(path))return false;
+        }
+        return true;
+    }
+    internal void GuardEncore(bool prior=false,bool coexist=false){
+        if(ListedTitle){
+            Guard(false,prior,coexist);
+            if(Watched&&!VerifiedPlugins())throw new IOException("Both NVIDIA signatures are required for automatic installation.");
+            return;
+        }
+        if(prior||coexist||Install==null)throw new IOException("Existing loaders require review.");
+        string original=Exe;
+        Probe();
+        if(!Discovered||!SamePath(Exe,original)||!Info.Eligible||Blocked||Incomplete||OtherGenerator||markers.Count!=0)
+            throw new IOException(DiscoveryNote!=""?DiscoveryNote:"Game identity, eligibility or loader state changed.");
+        Basic(false,false,false);
+    }
+}

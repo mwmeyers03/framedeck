@@ -1,0 +1,115 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Linq;
+using System.Collections.Generic;
+using System.Reflection;
+
+static class DiscoveryTests {
+    static void Check(bool ok,string name){if(!ok)throw new Exception("Steam watch failed: "+name);}
+    static void Reject(Action a,string name){try{a();}catch(IOException){return;}throw new Exception("Accepted "+name);}
+    internal static void Manifest(string file,string build,string state="4"){
+        File.WriteAllText(file,"\"AppState\"\n{\n\"appid\" \"987654321\"\n\"name\" \"Future game\"\n\"installdir\" \"Future\"\n"+
+            "\"StateFlags\" \""+state+"\"\n\"buildid\" \""+build+"\"\n\"UpdateResult\" \"0\"\n}\n");
+    }
+    internal static void Cache(string steam,string exe){
+        // Minimal local appinfo v29 with a category, offline flag and launch record.
+        var keys=new List<string>();
+        Directory.CreateDirectory(Path.Combine(steam,"appcache"));
+        using(var ms=new MemoryStream())
+        using(var w=new BinaryWriter(ms)){
+            Action<string,string> put=(k,v)=>{
+                keys.Add(k);w.Write((byte)(v==null?0:1));w.Write(keys.Count-1);
+                if(v!=null){w.Write(Encoding.UTF8.GetBytes(v));w.Write((byte)0);}
+            };
+            Action end=()=>w.Write((byte)8);
+            put("appinfo",null);put("appid","987654321");put("common",null);put("type","Game");
+            put("requires_internet_for_singleplayer","0");put("category",null);put("category_2","1");end();end();
+            put("config",null);put("launch",null);put("0",null);put("executable",exe);end();end();end();end();end();
+            using(var f=new BinaryWriter(File.Create(Path.Combine(steam,@"appcache\appinfo.vdf")))){
+                f.Write(0x07564429);f.Write(1);f.Write(84L+ms.Length);f.Write(987654321);f.Write(60+(int)ms.Length);
+                f.Write(new byte[60]);f.Write(ms.ToArray());f.Write(keys.Count);
+                foreach(var key in keys){f.Write(Encoding.UTF8.GetBytes(key));f.Write((byte)0);}
+            }
+        }
+    }
+    internal static void Run(){
+        string old=RuntimeSet.Home;
+        string home=Path.Combine(Path.GetTempPath(),"FrameDeck-"+Guid.NewGuid().ToString("N"));
+        string apps=Path.Combine(home,"steamapps"),common=Path.Combine(apps,"common"),root=Path.Combine(common,"Future");
+        string manifest=Path.Combine(apps,"appmanifest_987654321.acf");
+        Directory.CreateDirectory(root);
+        try{
+            RuntimeSet.Home=home;
+            string drive=Path.GetPathRoot(home);
+            var watch=new InstallWatch{Drives=new[]{drive}};
+            var index=Path.Combine(apps,"libraryfolders.vdf");
+            Reject(()=>watch.Snapshot(common),"missing Steam index");
+            File.WriteAllText(index,"\"libraryfolders\"\n{\n\"path\" \""+home.Replace(@"\",@"\\")+"\"\n}\n");
+            Manifest(manifest,"17","6");Check(watch.Snapshot(common).Count==0,"updating");
+            Manifest(manifest,"17");var game=watch.Snapshot(common).Single();
+            watch.Done.Add(game.Key);watch.Save(home);
+            watch=InstallWatch.Load(home);
+            Check(watch.Changes(watch.Snapshot(common)).Count==0&&watch.Changes(watch.Snapshot(common)).Count==0,"baseline persisted");
+            Manifest(manifest,"18");var next=watch.Snapshot(common);
+            Check(watch.Changes(next).Count==0&&watch.Changes(next.Concat(next).ToList()).Count==0,"first observation and duplicates");
+            Check(watch.Changes(next).Count==0&&watch.Changes(next).Single().Key!=game.Key,"two stable observations");
+            var entry=next.Single();
+            var g=new Game{AppId=entry.Id,Name=entry.Name,Root=root,Install=entry,SteamBase=home,Library=common};
+            Reject(()=>game.RequireCurrent(g),"stale manifest");
+            string exe=Path.Combine(root,"Future.exe");File.Copy(Assembly.GetExecutingAssembly().Location,exe);
+            Cache(home,"Future.exe");
+            g.Info=SteamInfo.Load(home,new HashSet<string>{entry.Id})[entry.Id];
+            Check(g.Info.Eligible&&g.LaunchTarget()==exe,"new x64 title");InstallWatch.RequireEvidence(g);
+            g.Info.LaunchFiles.Add("Other.exe");Check(g.LaunchTarget()==null,"ambiguous");
+            Reject(()=>InstallWatch.RequireEvidence(g),"changed Steam metadata");
+            g.Info.LaunchFiles.Clear();g.Info.LaunchFiles.Add(@"..\Future.exe");Check(g.LaunchTarget()==null,"escape");
+            g.Info.LaunchFiles[0]="Future.exe";
+            g.Info.Tags.Add(1);Check(!g.Info.Eligible,"mixed");g.Info.Tags.Remove(1);
+            g.Info.OfflineEvidence=false;Check(!g.Info.Eligible,"offline evidence");g.Info.OfflineEvidence=true;
+            var rotation=new InstallWatch();
+            rotation.Retry(game.Key);
+            Check(rotation.Next(new[]{game,entry})==entry,"retry must not starve other installs");
+            for(int i=0;i<4;i++)rotation.Retry(game.Key);
+            Check(rotation.HasDeferred,"retry backoff");
+            var folder=Directory.CreateDirectory(Path.Combine(home,"DesktopFixture")).FullName;
+            string app=Path.Combine(folder,"Future.exe");
+            File.Copy(exe,app);
+            var desktop=Game.DesktopApp(app,new[]{drive});
+            Reject(()=>Game.DesktopApp(app,new string[0]),"desktop drive exclusion");
+            Reject(()=>Game.DesktopApp(exe,new[]{drive}),"Steam game as desktop app");
+            var xml=Path.Combine(home,"settings.xml");
+            File.WriteAllText(xml,"<Settings><GameProfiles><Profile><Title>Default</Title><FrameGeneration>Off</FrameGeneration><LSFG3Mode1>FIXED</LSFG3Mode1><LSFG3Target>60</LSFG3Target><AutoScale>false</AutoScale><ScalingType>Off</ScalingType></Profile></GameProfiles></Settings>");
+            var ls=new Lossless(xml);
+            ls.Edit(desktop,app,240,false);
+            var profiles=new List<Game>();ls.AddListings(profiles);
+            Check(profiles.Single().Desktop&&ls.OwnedTarget(desktop)==240,"desktop LSFG profile");
+            ls.Edit(desktop,app,0,true);
+            Check(ls.OwnedTarget(desktop)==null,"remove desktop LSFG");
+            string fg=Path.Combine(root,"nvngx_dlssg.dll");
+            File.Copy(exe,fg);File.Copy(exe,Path.Combine(root,"sl.dlss_g.dll"));
+            g.Inspect(true);Check(!g.Ready&&!g.EncoreReady&&!NvidiaFile.Trusted(fg)&&g.Exe==exe,"reject unsigned or wrong architecture");
+            Reject(()=>g.Guard(false),"generic SM86");
+            File.WriteAllText(Path.Combine(root,"EasyAntiCheat.exe"),"");g.Inspect(true);
+            Check(g.Blocked&&Router.Choose(home,g,null)==Route.Skip,"protection");
+            File.Delete(Path.Combine(root,"EasyAntiCheat.exe"));g.Inspect(true);
+            g.EncoreReady=true;
+            Check(Router.Choose(home,g,null)==Route.Skip,"bulk rescan cannot promote baseline");
+            g.Watched=true;Check(Router.Choose(home,g,null)==Route.Encore,"verified queue route");
+            AutoInstall.Hold(home,g,true);Check(Router.Choose(home,g,null)==Route.Keep,"manual hold");AutoInstall.Hold(home,g,false);
+            g.Tuning.plan=new QualityPlan{MonitorOnly=true};Check(Router.Choose(home,g,null)==Route.Keep,"monitor only");
+            g.Tuning.plan=null;
+            File.WriteAllText(Path.Combine(home,"exclude.txt"),drive);
+            Check(InstallWatch.Load(home)==null&&!InstallWatch.Allowed(home,g),"scope revoked");
+            File.WriteAllText(Path.Combine(root,"FrameDeck-Encore.txt"),"unverified");
+            g=new Game{Name="Renamed",Root=root,AppId=entry.Id};
+            g.Inspect(true);Check(g.HasEncore&&g.Incomplete&&!g.Ready&&!g.EncoreReady,"orphan marker");
+            Manifest(manifest,"18","1028");Reject(()=>entry.RequireCurrent(g),"install resumed");
+            InstallWatch.Disable(home);
+            Console.WriteLine("PASS Steam watch, offline identity, stable builds, signatures, orphan recovery, pauses and drive exclusions");
+        }finally{
+            RuntimeSet.Home=old;
+            if(Path.GetDirectoryName(home).TrimEnd('\\')==Path.GetTempPath().TrimEnd('\\')&&Path.GetFileName(home).StartsWith("FrameDeck-"))Directory.Delete(home,true);
+        }
+    }
+}

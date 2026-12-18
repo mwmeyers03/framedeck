@@ -26,10 +26,9 @@ partial class Game {
         if(reason!=null)tuning.Progress=reason;
     }
     public Quality Tuning {get{return tuning??(tuning=new Quality(this));}}
-    // Only reviewed Encore titles can have a tuning plan. A library scan
-    // must not open a history file for each unrelated or cached game.
+    // A paused plan survives a change in plugin layout or a Steam update.
     internal bool TuningPaused {
-        get{return !Deferred&&(tuning!=null||Reviewed.ContainsValue(AppId))&&Tuning.Held;}
+        get{return !Deferred&&AppId!=null&&(tuning!=null||Discovered||HasEncore||Reviewed.ContainsValue(AppId)||Install!=null)&&Tuning.Held;}
     }
     public Compare Comparison {get{return comparison??(comparison=new Compare(this));}}
     public List<string> Shipping=new List<string>();
@@ -57,7 +56,7 @@ partial class Game {
         return false;
     }
     void Probe(){
-        Shipping.Clear();OtherGenerator=false;
+        StartProbe();Shipping.Clear();OtherGenerator=false;
         FoundFG=FoundSR=Incomplete=Blocked=false;
         if(Deferred||String.IsNullOrEmpty(Root)||!Directory.Exists(Root)){Incomplete=true;return;}
         CheckPath(Root);
@@ -70,6 +69,8 @@ partial class Game {
                     string file=item.FullName;
                     string n=Path.GetFileName(file).ToLowerInvariant();
                     if(n.Contains("easyanticheat")||n.Contains("easy_anti_cheat")||n.Contains("battleye")||n.Contains("anticheat")||n.Contains("anti-cheat")||n=="start_protected_game.exe"||n.StartsWith("beservice")||n.Contains("gameguard")||n=="vgk.sys"||n=="faceitclient.exe"||n=="equ8"||n=="xigncode"||n=="mhyprot2.sys")Blocked=true;
+                    if(n.Contains("easy-anti-cheat")||n.Contains("anti_cheat")||n.StartsWith("xigncode")||n.StartsWith("nprotect")||n.StartsWith("vgk.")||n.StartsWith("denuvoanticheat"))Blocked=true;
+                    Collect(n,file);
                     if(n=="optiscaler.ini"||n=="dlssg_sm86.ini"||n=="rtx-encore.jsonc"||n=="dlssg_to_fsr3.ini")OtherGenerator=true;
                     if(n.EndsWith("-win64-shipping.exe")&&!n.Contains("server")&&(item.Attributes&(FileAttributes.Directory|FileAttributes.ReparsePoint))==0)Shipping.Add(file);
                     if(n=="nvngx_dlssg.dll")FoundFG=true;
@@ -81,6 +82,11 @@ partial class Game {
                     todo.Enqueue(file);
                 }
             }catch(Exception ex){if(DiskFault(ex))throw;Incomplete=true;}
+        }
+        try{DiscoverEncore();}finally{RecoverMarker();}
+        if(Watched&&!Incomplete){
+            string target=LaunchTarget();
+            if(target!=null&&HasLoader(Path.GetDirectoryName(target)))UnresolvedLoader=true;
         }
     }
     public void Inspect(bool stopOnDiskFault=false){
@@ -94,11 +100,9 @@ partial class Game {
                 var backup=Encore.Verify(this);
                 CanRestore=backup!=null&&Directory.Exists(backup);
                 Activity=Encore.Mode(this)+"    •    Insert opens Encore in game.";
-                string expected;
-                if(!Info.Eligible||Blocked||Incomplete||AppId!=Info.Id||Exe==null||
-                   !Reviewed.TryGetValue(Path.GetFileName(Exe),out expected)||AppId!=expected){
+                if(!Info.Eligible||Blocked||Incomplete||Ambiguous||AppId!=Info.Id||!Identified||!Encore.Candidate(this)){
                     Incomplete=true;
-                    Reason="Eligibility changed. Avoid launch and remove the mod before playing.";return;
+                    Reason=Exe==null?"An Encore marker remains but the launch target changed. Review the game folder before playing.":"Eligibility changed. Avoid launch and remove the mod before playing.";return;
                 }
                 Reason="Encore verified. Use DX12 offline and enable DLSS Frame Generation in game. Check the overlay to confirm activation.";
                 return;
@@ -113,6 +117,12 @@ partial class Game {
                 try{Activity=Package.LogStatus(this);}catch(Exception ex){if(DiskFault(ex))throw;Activity="Log unavailable.";}
                 return;
             }
+            if(Discovered){
+                if(OtherGenerator)throw new IOException("Another generator is present. Existing setup preserved.");
+                Basic(false,false,false);EncoreReady=true;
+                Reason="Steam launch target and signed NVIDIA plugins match. Encore Dynamic can be installed for permitted offline play.";return;
+            }
+            if(DiscoveryNote!=""&&(UnresolvedLoader||Info.Eligible&&!Blocked&&!Incomplete))throw new IOException(DiscoveryNote);
             Validate(false);Ready=true;
             Reason=AppId=="3768760"?"Offline campaign only after initial online setup. Avoid online features. Start with 2x.":"Single-player with offline metadata and native FG files. Check the Dynamic compatibility result below.";
         }catch(Exception ex){
@@ -134,6 +144,7 @@ partial class Game {
     }
     void Validate(bool remove,bool tuning=false,bool coexist=false){
         if(!remove){
+            if(Ambiguous)throw new IOException("Multiple Steam records match this game.");
             if(Deferred)throw new IOException("Load this library before installation.");
             if(Blocked||Info.Protected)throw new IOException("Anti-cheat detected. Mod installation blocked.");
             if(Info.NeedsNetwork||Info.Multiplayer)throw new IOException("Online or multiplayer features listed. No mod installation, even if a solo mode exists.");
@@ -141,7 +152,7 @@ partial class Game {
             if(!FoundFG)throw new IOException(FoundSR?"Super Resolution only. Use the NVIDIA App guide.":"No native DLSS Frame Generation library found. Use LSFG Adaptive.");
             if(!Info.Eligible)throw new IOException("No clear single-player and offline evidence in Steam. Use official options.");
             string id;
-            if(Exe==null||!Reviewed.TryGetValue(Path.GetFileName(Exe),out id)||id!=AppId||Info.Id!=id)throw new IOException("Frame Generation detected, but the game ID and render path need review. Mod installation blocked.");
+            if(Inferred||Exe==null||!Reviewed.TryGetValue(Path.GetFileName(Exe),out id)||id!=AppId||Info.Id!=id)throw new IOException("Frame Generation detected, but the game ID and render path need review. Mod installation blocked.");
         }
 
         Basic(remove,tuning,coexist);
@@ -160,6 +171,14 @@ partial class Game {
         @"Forgive Me Father 2|FMF2\Binaries\Win64\FMF2-Win64-Shipping.exe|FMF2\Plugins\Streamline\Binaries\ThirdParty\Win64",
         @"007 First Light|Retail\007FirstLight.exe|Retail"
     };
+    internal void BindLayout(){
+        foreach(string entry in layouts){
+            var p=entry.Split('|');
+            if(!String.Equals(Path.Combine(Library,p[0]),Root,StringComparison.OrdinalIgnoreCase))continue;
+            var file=Path.Combine(Root,p[1]); if(!File.Exists(file))break;
+            Exe=file;Dir=Path.GetDirectoryName(file);Plugin=Path.GetFullPath(Path.Combine(Root,p[2]));break;
+        }
+    }
     public static IEnumerable<Game> Find(string library){
         foreach(string entry in layouts){
             string[] p=entry.Split('|');

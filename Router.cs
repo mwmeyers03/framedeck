@@ -31,7 +31,7 @@ static class Router {
     static Route Decide(Game g,Route kind,string why){g.Decision=why;return kind;}
     public static Route Choose(string home,Game g,Lossless ls){
         if(g.Deferred)return Decide(g,Route.Skip,"Cached only. No game changes.");
-        if(g.Incomplete||g.Blocked||g.Info.Protected||g.Root==null)return Decide(g,Route.Skip,"Protected or incomplete. Left untouched.");
+        if(g.Ambiguous||g.Incomplete||g.Blocked||g.Info.Protected||g.Root==null)return Decide(g,Route.Skip,"Protected or incomplete. Left untouched.");
         if(g.HasEncore)return Decide(g,Route.Keep,"Encore installed. Check the live session for activation.");
         if(Package.Managed(g))return Decide(g,Route.Keep,"Existing SM86 configuration retained.");
         if(RuntimeSet.Active(g))return Decide(g,Route.Recover,"Interrupted update. Restore the saved runtime files.");
@@ -39,12 +39,18 @@ static class Router {
         if(AutoInstall.Held(home,g))return Decide(g,Route.Keep,"Manual choice preserved.");
         if(g.TuningPaused)return Decide(g,Route.Keep,"Tuning paused. No automatic setup changes.");
         if(ls!=null&&ls.Custom(g))return Decide(g,Route.Keep,"Custom Lossless Scaling profile preserved.");
+        if(g.OtherGenerator)return Decide(g,Route.Skip,"Another frame generator is already present.");
+        if(g.EncoreReady){
+            if(g.Watched&&g.Info.Eligible&&InstallWatch.Allowed(home,g))
+                return Decide(g,Route.Encore,"Steam launch record and signed NVIDIA plugins match.");
+            return Decide(g,Route.Skip,"Encore ready. Use Install Encore Dynamic to change this existing setup.");
+        }
         if(g.Ready&&g.Info.Eligible){
             if(Encore.Candidate(g))return Decide(g,Route.Encore,"Use the installed DLSS-G and Streamline pair.");
             if(RuntimeSet.Eligible(g))return Decide(g,Route.Upgrade,"Verified runtime upgrade available. Originals will be backed up.");
         }
         if(g.External!="")return Decide(g,Route.Keep,"LSFG Adaptive already configured.");
-        if(g.OtherGenerator||Encore.KnownLayout(g))return Decide(g,Route.Skip,"Existing mods need review. Automatic changes skipped.");
+        if(g.OtherGenerator||g.UnresolvedLoader||Encore.KnownLayout(g))return Decide(g,Route.Skip,"Existing mods need review. Automatic changes skipped.");
         if(ls==null)return Decide(g,Route.Skip,"Lossless Scaling is unavailable.");
         if(RenderExe(g)==null)return Decide(g,Route.Skip,"Rendering executable ambiguous. Choose it in LSFG Adaptive.");
         return Decide(g,Route.Adaptive,"Set up external LSFG Adaptive.");
@@ -77,7 +83,7 @@ static class Router {
         ls.Edit(g,exe,target,false,true);ls.Save();g.ReadProfile(Read());
     }
     static void ToEncore(Game g,string zip,bool upgrade){
-        g.Guard(false);
+        g.GuardEncore();
         string sdk=upgrade?RuntimeSet.Acquire():null;
         Encore.CheckZip(zip);
         var ls=Read();string old=null;
@@ -117,12 +123,13 @@ static class Router {
             g.Decision="Manual choice preserved.";
         }
     }
-    public static int Run(string home,string zip,List<Game> games,List<string> warnings){
+    public static int Run(string home,string zip,List<Game> games,List<string> warnings,bool background=false){
         var ls=Read();
         var plans=new List<Tuple<Game,Route>>();
         foreach(var g in games){
             try{
                 var choice=Choose(home,g,ls);
+                if(background&&choice==Route.Upgrade){g.Decision="Runtime upgrade available on a manual scan.";continue;}
                 if(choice==Route.Encore||choice==Route.Adaptive||choice==Route.Upgrade)plans.Add(Tuple.Create(g,choice));
             }catch(Exception ex){if(Game.DiskFault(ex))throw;g.Decision=ex.Message;warnings.Add(g.Name+" • "+ex.Message);}
         }
@@ -131,6 +138,7 @@ static class Router {
         using(var session=new Session()){
             bool edits=plans.Any(t=>t.Item2==Route.Adaptive||ls!=null&&ls.Enabled(t.Item1));
             if(edits){
+                if(background&&Lossless.ActiveProfileRunning()){warnings.Add("An LSFG game is running.");return 0;}
                 if(games.Any(g=>!g.Deferred&&g.External!=""&&ls!=null&&ls.OwnedPath(g)!=null&&Lossless.Running(Path.GetFileNameWithoutExtension(ls.OwnedPath(g))))){
                     warnings.Add("An LSFG game is running. Rescan after exit.");return 0;
                 }
@@ -141,9 +149,11 @@ static class Router {
             foreach(var p in plans){
                 var g=p.Item1;
                 try{
+                    if(background)InstallWatch.Recheck(home,g);
                     var current=Read();
                     if(Choose(home,g,current)!=p.Item2)continue;
                     if(p.Item2==Route.Adaptive){
+                        if(background)InstallWatch.CheckExternal(g);
                         SaveExternal(g,RenderExe(g),rate);
                         g.Decision="Auto Scale enabled.";
                     }else ToEncore(g,zip,p.Item2==Route.Upgrade);

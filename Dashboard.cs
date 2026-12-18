@@ -221,7 +221,7 @@ partial class Deck {
                 if(section!=i)b.Background=InkBrush("#E1242734");
             }
         }else if(g.Deferred){
-            actions.Margin=new Thickness(0,17,0,0);Put(actions,Btn("Review drives","\uEDA2",ChooseDrives,true));
+            actions.Margin=new Thickness(0,17,0,0);if(g.Desktop)Put(actions,Btn("Manage app profile","\uE713",PickDesktop,true));else Put(actions,Btn("Review drives","\uEDA2",ChooseDrives,true));
         }else if(!busy){
             bool mods=Package.Managed(g);
             if(benchmark.Enabled&&mods)Put(actions,Btn(benchmark.Text,"\uE9D9",()=>RunBenchmark(null,null),true));
@@ -259,10 +259,16 @@ partial class Deck {
     }
     void Basic(Game g){
         var panel=Stack();Put(below,Box(panel,23));
-        Put(panel,Heading(g.Deferred?"Cached game":g.External!=""?"Lossless Scaling":g.Ready||Package.Managed(g)?"Frame generation":"Compatibility","\uE946"));
+        Put(panel,Heading(g.Desktop?"Desktop profile":g.Deferred?"Cached game":g.External!=""?"Lossless Scaling":g.Ready||g.EncoreReady||Package.Managed(g)?"Frame generation":"Compatibility","\uE946"));
         Gap(panel,14);
-        Put(panel,Txt(g.Deferred?"This library is listed in Steam. Game files have not been checked on "+Drive(g)+" and installation is disabled.":Clean(reason.Text),14,Muted));
-        if(!g.Deferred&&activity.Text!=""){Gap(panel,8);Put(panel,Txt(Clean(activity.Text),13,Purple));}
+        Put(panel,Txt(g.Desktop?"External LSFG profile. Select the same executable again to remove it.":g.Deferred?"This library is listed in Steam. Game files have not been checked on "+Drive(g)+" and installation is disabled.":Clean(reason.Text),14,Muted));
+        if(!g.Deferred&&activity.Text!=""&&g.External==""){
+            Gap(panel,8);Put(panel,Txt(Clean(activity.Text),13,Purple));
+        }
+        if(!g.Deferred&&g.External!=""&&!g.HasEncore){
+            string why=g.Info.Protected||g.Blocked?"Protected game. In-game mods are blocked.":g.Info.Multiplayer?"Steam lists multiplayer features. Encore stays off even if you play solo.":g.Info.NeedsNetwork?"Steam lists an internet requirement. Encore stays off.":!g.FoundFG?g.FoundSR?"DLSS upscaling is present without native frame generation.":"No native DLSS Frame Generation plugin found.":g.EncoreReady?"Compatible plugins found. Your external profile is active.":g.Reason;
+            if(why!=""){Gap(panel,12);Put(panel,CopyBlock("Why this setup",why));}
+        }
         if(!g.Deferred&&factor.Visible&&factor.Enabled){
             Divider(panel,18);Put(panel,Txt("Generation mode",14,White,true));Gap(panel,10);
             var row=Put(panel,new WrapPanel());
@@ -281,7 +287,7 @@ partial class Deck {
             Divider(panel,17);
             Put(panel,Txt(g.Features==""?"Local installation":g.Features.Trim(),13,White,true));
             Gap(panel,5);Put(panel,Txt(location.Text,13,Muted));
-            if(g.Ready||g.HasEncore||Package.Managed(g)){Gap(panel,15);Put(panel,Txt("Use mods only in permitted offline games without anti-cheat.",13,Amber));}
+            if(g.Ready||g.EncoreReady||g.HasEncore||Package.Managed(g)){Gap(panel,15);Put(panel,Txt("Use mods only in permitted offline games without anti-cheat.",13,Amber));}
         }
     }
     void UpdateDashboard(){
@@ -525,6 +531,7 @@ partial class Deck {
         var controls=Stack();Put(globalBody,Box(controls,23));
         bool auto=AutoInstall.Read(Home)!=null;
         SettingRow(controls,"Auto setup",auto&&!AutoInstall.Full(Home)?"Legacy mode is enabled. Select On to upgrade or turn it off.":"Select a compatible frame generator when scanning your libraries.",auto,()=>ToggleAuto(null,null),true);
+        SettingRow(controls,"Watch Steam installs",WatchDescription(),steamWatch!=null,ToggleWatch);
         SettingRow(controls,"Neural Rendering tests","Compare on and off during gameplay, then save the better result.",Neural.Enrolled&&AutoNR.Enabled,()=>ToggleNeural(null,null));
         SettingRow(controls,"Auto DLSS","Find the highest tested quality that reaches 240 FPS. Requires Neural Rendering tests.",Quality.Enabled,()=>{
             if(!Quality.Enabled&&!Ask("Enable automatic model and scale changes for managed offline Encore games?","Auto DLSS"))return;
@@ -538,13 +545,15 @@ partial class Deck {
         });
         Gap(globalBody,17);
         var link=Stack();Put(globalBody,Box(link,21));Put(link,Heading("Libraries & tools","\uE8B7"));Gap(link,10);
-        Put(link,Txt(primaryOnly?"Tray startup loads the primary Steam library. Rescan to check all selected drives.":"Selected drives   "+String.Join("   ",drives),13,Muted));Gap(link,14);
+        Put(link,Txt(games.Count(g=>g.HasEncore)+" Encore   ·   "+games.Count(g=>!g.Deferred&&g.FoundFG)+" with DLSS Frame Generation   ·   "+games.Count(g=>g.Deferred)+" cached",13,Purple));Gap(link,7);
+        Put(link,Txt(primaryOnly?"Startup reads Steam libraries only. Rescan to check other game folders.":"Selected drives   "+String.Join("   ",drives),13,Muted));Gap(link,14);
         var row=Put(link,new WrapPanel());
         Put(row,Btn("Manage libraries",null,ChooseDrives)).IsEnabled=!busy;
+        Put(row,Btn("Add or remove app",null,PickDesktop,false,false,"Choose an EXE for external LSFG Adaptive")).IsEnabled=!busy;
         Put(row,Btn("NVIDIA App","\uE8A7",()=>OpenNvidia(null,null)));
         Put(row,Btn("Encore guide","\uE8A7",()=>System.Diagnostics.Process.Start("https://github.com/SilyNoMeta/rtx-encore/blob/v2.7.0/docs/SETTINGS.md")));
         foreach(Button b in row.Children)b.Margin=new Thickness(0,0,9,4);
-        Gap(globalBody);Put(globalBody,Txt("FrameDeck 13    ·    Ctrl + 1–4 for game tabs    ·    Ctrl + F to search    ·    F5 to rescan    ·    Esc to go back",12,Muted));
+        Gap(globalBody);Put(globalBody,Txt("FrameDeck 14    ·    Ctrl + 1–4 for game tabs    ·    Ctrl + F to search    ·    F5 to rescan    ·    Esc to go back",12,Muted));
     }
     readonly TextBlock[] launcherConfig=new TextBlock[2],launcherReading=new TextBlock[2];
     void LauncherPage(){
