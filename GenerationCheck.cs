@@ -19,10 +19,10 @@ partial class Game {
         int good=0,peak=0;
         using(var input=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)){
             const int limit=2097152;
-            long start=Math.Max(0,input.Length-limit);
+            long size=input.Length,start=Math.Max(0,size-limit);
             input.Position=start;
-            byte[] data=new byte[limit];int length=0,n;
-            while(length<limit&&(n=input.Read(data,length,limit-length))!=0)length+=n;
+            byte[] data=new byte[(int)(size-start)];int length=0,n;
+            while(length<data.Length&&(n=input.Read(data,length,data.Length-length))!=0)length+=n;
             using(var lines=new StringReader(Encoding.UTF8.GetString(data,0,length))){
                 if(start!=0)lines.ReadLine();
                 string line;
@@ -41,7 +41,8 @@ partial class Game {
         try{
             if(!FGPair)return;
             if(!SignedPair()){GenerationReport="Check NVIDIA file signatures before using a mod.";return;}
-            GenerationReport="NVIDIA signatures verified.";
+            GenerationReport="Streamline "+Encore.Version3(System.Diagnostics.FileVersionInfo.GetVersionInfo(slFiles[0]))+
+                " · DLSS FG "+Encore.Version3(System.Diagnostics.FileVersionInfo.GetVersionInfo(fgFiles[0]))+" · NVIDIA signatures verified.";
             if(HasEncore&&Deck.VerifiedEncore(this)){
                 if(RuntimeSet.Active(this))RuntimeSet.CheckRestore(this);
                 GenerationReport+=" Encore installation verified.";

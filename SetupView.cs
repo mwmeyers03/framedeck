@@ -62,12 +62,12 @@ partial class Deck {
         });
     }
     void ChooseEncore(Game g,bool update){
-        if(!Confirm(g,(update?"Back up and update the reviewed NVIDIA files, then enable DLSS FG at the display target when the graphics file is available? ":"Use Encore Dynamic for this game? ")+
+        if(!Confirm(g,(update?"Back up and update the reviewed NVIDIA files and install Encore Dynamic? Supported game settings can be enabled automatically. ":"Use Encore Dynamic for this game? ")+
             "This third-party mod runs inside the game and may cause crashes or artifacts. Use only for permitted offline play. FrameDeck removes the matching LSFG rule and may restart Lossless Scaling. Close the game first."))return;
         Execute(g,delegate{
             if(!SelectEncore())return null;
             Router.ManualEncore(Home,g,encoreZip,update);
-            return g.Decision+(update?"":" Turn on DLSS FG in the game’s graphics menu if it is off.");
+            return g.Decision+(GameFrameSettings.Known(g)?"":" Turn on DLSS FG in the game’s graphics menu if it is off.");
         });
     }
     void GameSetup(Game g){
@@ -99,7 +99,7 @@ partial class Deck {
             return;
         }
         bool gameChoice=AutoInstall.CanUseGame(g)&&AutoInstall.Choice(Home,g,g.Exe)==ScalingChoice.PreferGame;
-        bool update=GameFrameSettings.Known(g)&&!Encore.Candidate(g);
+        bool update=RuntimeSet.UpgradeCandidate(g);
         if(gpu.Legacy&&!managed&&!restore&&!g.HasEncore&&!g.ReviewLaunch&&!g.BrowseOnly&&!g.Blocked&&!g.Incomplete&&
             !g.Ambiguous&&g.Info.Eligible&&!g.TuningPaused&&g.Install!=null&&!g.OtherGenerator&&
             (update||g.External!=""&&(g.Ready||g.EncoreReady)&&Encore.Candidate(g)))

@@ -57,7 +57,7 @@ static class Router {
         }
         if(mods&&g.Ready&&g.Info.Eligible){
             if(Encore.Candidate(g))return Decide(g,Route.Encore,"Use the installed DLSS-G and Streamline pair.");
-            if(RuntimeSet.Eligible(g))return Decide(g,Route.Upgrade,"Verified runtime upgrade available. Originals will be backed up.");
+            if(preference.Full&&!preference.External&&RuntimeSet.Eligible(g)&&(!g.Watched||InstallWatch.Allowed(home,g)))return Decide(g,Route.Upgrade,"Verified runtime upgrade available. Originals will be backed up.");
         }
         if(g.External!="")return Decide(g,Route.Keep,"LSFG Adaptive already configured.");
         if(g.OtherGenerator||g.UnresolvedLoader||Encore.KnownLayout(g))return Decide(g,Route.Skip,"Existing mods need review. Automatic changes skipped.");
@@ -108,33 +108,44 @@ static class Router {
             g.Install==null||g.Recomp||g.OtherGenerator||g.TuningPaused||RuntimeSet.Active(g)||Package.Managed(g))
             throw new IOException("Review the game and existing graphics settings before switching.");
         InstallWatch.RequireEvidence(g);
-        if(trial)RuntimeSet.CheckTrial(g);else {g.GuardEncore();if(!g.VerifiedPlugins())throw new IOException("Verify the NVIDIA plugins first.");}
+        if(trial)RuntimeSet.Preflight(g);else {g.GuardEncore();if(!g.VerifiedPlugins())throw new IOException("Verify the NVIDIA plugins first.");}
         Encore.CheckZip(zip);
+        string sdk=trial?RuntimeSet.Acquire():null;
         var ls=Read();
         if(ls!=null&&(ls.Custom(g)||ls.StaleShared(g)||ls.SharedBlocked||ls.Enabled(g)&&!String.Equals(ls.OwnedPath(g),g.Exe,StringComparison.OrdinalIgnoreCase)))
             throw new IOException("Review the saved filters in Lossless Scaling. Only this game's exact rule can be replaced.");
         using(var session=new Session()){
             if(ls!=null&&ls.Enabled(g))session.Pause();
-            ToEncore(g,zip,trial,trial);
+            ToEncore(g,zip,sdk,delegate{InstallWatch.RequireEvidence(g);});
             AutoInstall.Hold(home,g,false);
         }
+        var notes=new List<string>();
+        Neural.Run(home,new[]{g},notes);
+        if(notes.Count!=0)g.Decision+=" "+String.Join(" ",notes);
     }
-    static void ToEncore(Game g,string zip,bool upgrade,bool trial=false){
+    internal static void EnsureConsent(string home,Game g,AutoInstall.Preference preference,bool background){
+        if(!preference.Full||preference.External||!preference.Matches(home)||g.TuningPaused||AutoInstall.Held(home,g)||
+            background&&(!g.Watched||!InstallWatch.Allowed(home,g)))
+            throw new IOException("Automatic setup changed. Existing game files will be preserved.");
+        InstallWatch.RequireEvidence(g);
+    }
+    static void ToEncore(Game g,string zip,string sdk,Action recheck){
+        bool upgrade=sdk!=null;
         Hardware.RequireLegacy();
-        if(trial)RuntimeSet.CheckTrial(g);
-        else if(upgrade)g.Guard(false);
+        if(upgrade)RuntimeSet.Preflight(g);
         else g.GuardEncore();
-        string sdk=upgrade?RuntimeSet.Acquire():null;
+        recheck();
         Encore.CheckZip(zip);
         var ls=Read();string old=null;
-        if(ls!=null&&ls.Custom(g))throw new IOException("Custom Lossless Scaling settings changed.");
+        if(ls!=null&&(ls.Custom(g)||ls.StaleShared(g)||ls.SharedBlocked||ls.OwnedPath(g)!=null&&!ls.Enabled(g)))throw new IOException("Custom Lossless Scaling settings changed.");
         if(ls!=null&&ls.Enabled(g)){
             old=ls.OwnedPath(g);
             if(old==null||!String.Equals(old,g.Exe,StringComparison.OrdinalIgnoreCase))throw new IOException("Existing profile targets a different executable.");
             ls.Edit(g,old,0,true);ls.Save();
         }
         try{
-            if(upgrade)RuntimeSet.Apply(g,sdk,trial);
+            if(upgrade)RuntimeSet.Apply(g,sdk,recheck);
+            recheck();
             Encore.Install(g,zip);
         }catch{
             if(!Encore.Managed(g)){
@@ -217,11 +228,15 @@ static class Router {
         var preference=AutoInstall.Load(home);
         if(!preference.Full||preference.Zip!=zip){warnings.Add("Auto setup changed. Scan again.");return 0;}
         var ls=Read();
-        var plans=new List<Tuple<Game,Route>>();
+        var plans=new List<Tuple<Game,Route>>();string sdk=null;
         foreach(var g in games){
             try{
                 var choice=Choose(home,g,ls);
-                if(background&&choice==Route.Upgrade){g.Decision="Runtime upgrade available on a manual scan.";continue;}
+                if(choice==Route.Upgrade){
+                    EnsureConsent(home,g,preference,background);
+                    RuntimeSet.Preflight(g);
+                    if(sdk==null)sdk=RuntimeSet.Acquire();
+                }
                 if(choice==Route.Encore||choice==Route.Adaptive||choice==Route.Upgrade)plans.Add(Tuple.Create(g,choice));
             }catch(Exception ex){if(Game.DiskFault(ex))throw;g.Decision=ex.Message;warnings.Add(g.Name+" • "+ex.Message);}
         }
@@ -250,7 +265,7 @@ static class Router {
                         if(background)InstallWatch.CheckExternal(g);
                         SaveExternal(home,g,RenderExe(g),rate);
                         g.Decision="Auto Scale enabled.";
-                    }else ToEncore(g,zip,p.Item2==Route.Upgrade);
+                    }else ToEncore(g,zip,p.Item2==Route.Upgrade?sdk:null,delegate{EnsureConsent(home,g,preference,background);});
                     count++;
                 }catch(Exception ex){
                     if(Game.DiskFault(ex))throw;

@@ -90,7 +90,7 @@ static class Neural {
     }
     // Edit only known properties of FrameDeck-created settings. Leave JSONC comments and custom keys intact.
     internal static string Set(string json,string key,string value,string section){
-        var pattern=new Regex("(?m)^(\\s*\""+key+"\"\\s*:\\s*)(true|false|\"[a-zA-Z0-9_-]+\")(?=\\s*[,}])");
+        var pattern=new Regex("(?m)^(\\s*\""+key+"\"\\s*:\\s*)(true|false|\"[a-zA-Z0-9_-]+\")(?=\\s*(?:[,}]|//[^\\r\\n]*\\r?\\n\\s*}))");
         int count=pattern.Matches(json).Count;
         if(count==1)return pattern.Replace(json,m=>m.Groups[1].Value+value);
         if(count!=0||json.Contains("\""+key+"\"")||json.Contains("\""+section+"\"")||!json.TrimStart().StartsWith("{"))
@@ -103,6 +103,19 @@ static class Neural {
         if(useK&&!Regex.IsMatch(json,"\"dlssSrPreset\"\\s*:\\s*\"(?!game\"|default\"|k\")"))
             json=Set(json,"dlssSrPreset","\"k\"","dlssPresets");
         return json;
+    }
+    // The Ampere path is used by Encore only for DirectX 12 with model M or L.
+    // Keep K as the baseline. Never force a model merely to use this optimization.
+    internal static string Ampere(string config,Hardware gpu,Version sr){
+        if(!gpu.Legacy||sr==null||sr.Major!=310||sr.Minor!=9||sr.Build!=16)return config;
+        if(!config.Contains("\"dlssSuperResolution\"")){
+            if(config.Contains("\"fastSuperResolution\"")||config.Contains("\"dlssRenderScale\""))return config;
+            return Set(config,"fastSuperResolution","true,\r\n    \"dlssRenderScale\": \"game\"","dlssSuperResolution");
+        }
+        var section=Regex.Matches(config,"\"dlssSuperResolution\"\\s*:\\s*\\{([^{}]*)\\}");
+        if(section.Count!=1||Regex.Matches(config,"\"fastSuperResolution\"").Count!=1||
+            !section[0].Groups[1].Value.Contains("\"fastSuperResolution\""))return config;
+        return Set(config,"fastSuperResolution","true","dlssSuperResolution");
     }
     internal static string Setting(string json,string key,string otherwise){
         var m=Regex.Match(json,"(?m)^\\s*\""+key+"\"\\s*:\\s*\"([^\"]*)\"");
@@ -143,9 +156,12 @@ static class Neural {
         string old=Settings(g);
         if(!present&&Regex.IsMatch(old,"\"nrEnabled\"\\s*:\\s*true"))throw new IOException("Turn off NR before adding a missing runtime.");
         if(present&&!Valid(file))throw new IOException("Existing NR file preserved. Verify its version in Encore.");
-        var v=FileVersionInfo.GetVersionInfo(Source(g));
+        var source=Source(g);
+        var v=FileVersionInfo.GetVersionInfo(source);
         bool useK=v.FileMajorPart==310&&v.FileMinorPart>=2;
         string next=installed?old:Tune(old,useK);
+        if(!installed&&v.FileMajorPart==310&&v.FileMinorPart==9&&v.FileBuildPart==16&&NvidiaFile.Trusted(source))
+            next=Ampere(next,Hardware.Current,new Version(v.FileMajorPart,v.FileMinorPart,v.FileBuildPart));
         if(!installed&&Game.Exists(backup))throw new IOException("Existing NR backup preserved.");
         if(!present&&cache==null)cache=Acquire(home,null);
         string temp=cfg+"."+Guid.NewGuid().ToString("N");
@@ -153,11 +169,12 @@ static class Neural {
         try{
             if(!present){
                 File.Copy(cache,temp+".dll");
-                if(!Valid(temp+".dll"))throw new IOException("NR copy failed verification.");
+                if(!Valid(temp+".dll")||!NvidiaFile.Trusted(temp+".dll"))throw new IOException("NR copy failed verification.");
             }
             if(!installed)File.WriteAllText(temp,next,new UTF8Encoding(false));
             g.Guard(true);Encore.Verify(g);
-            if(Settings(g)!=old)throw new IOException("Settings changed. Rescan.");
+            if(g.TuningPaused||AutoInstall.Held(home,g)||!Enabled(home)||!AutoInstall.Load(home).AllowNeural||
+                Settings(g)!=old||Lossless.Active(g))throw new IOException("Settings changed. Rescan.");
             if(!present){File.Move(temp+".dll",file);added=true;}
             if(!installed){
                 File.Replace(temp,cfg,backup);edited=true;

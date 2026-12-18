@@ -228,7 +228,9 @@ sealed class Compare {
     }
     public static bool Worth(TrialResult off,TrialResult on){
         return off!=null&&on!=null&&TrialResult.Comparable(off,on)&&on.Render>=TrialResult.RequiredBase(on.Hz)&&
-            on.Output>=on.Hz*.95&&on.Render>=off.Render*.90&&on.Low>=Math.Max(Math.Min(40,on.Hz*.65),off.Low*.85)&&on.Tail<=off.Tail*1.20;
+            on.Output+1e-6>=on.Hz&&on.HasCoverage&&on.Coverage>=90&&on.Coverage<=100&&
+            (!off.HasCoverage||on.Coverage>=off.Coverage-5)&&on.Tail<=30&&on.Stalls<=1&&
+            on.Render>=off.Render*.90&&on.Low>=Math.Max(Math.Min(40,on.Hz*.65),off.Low*.85)&&on.Tail<=off.Tail*1.20;
     }
     public static string Verdict(TrialResult off,TrialResult on){
         if(off==null||on==null||!TrialResult.Comparable(off,on))return "Need matched samples with Neural Rendering off and on.";
@@ -365,9 +367,9 @@ sealed class Compare {
         if(s==null||!s.Running(game)){Pause();return null;}
         var input=Neural.Settings(game);
         if(!AutoNR.Bound(input)){Pause();Progress="F8 isn't assigned to NR. Check for a shortcut conflict.";return null;}
-        return Advance(s,DateTime.UtcNow,AutoNR.Saved(input));
+        return Advance(s,DateTime.UtcNow,AutoNR.Saved(input),input);
     }
-    internal string Advance(Live s,DateTime now,bool? saved){
+    internal string Advance(Live s,DateTime now,bool? saved,string config=null){
         string id=s.process.id+"|"+s.process.startedAt;
         if(id==stopped)return null;
         if(session!=id){
@@ -390,6 +392,10 @@ sealed class Compare {
             ClearPasses();context=null;Progress="Waiting for a known game display and graphics driver.";return null;
         }
         target=output.Hz;
+        if(config!=null&&!Encore.MatchesTarget(config,target)){
+            if(InProgress)return Stop("Custom Encore target. NR comparison stopped.");
+            Pause();ClearPasses();Progress="Custom Encore target preserved. NR tests are on hold.";return null;
+        }
         string profile=Profile(s,output);
         // A persisted change with matching live telemetry that we did not request
         // wins, even if the foreground was lost while the user changed it.

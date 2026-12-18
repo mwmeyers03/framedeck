@@ -64,7 +64,7 @@ static class Encore {
     }
     public static bool Managed(Game g){return g!=null&&!g.Deferred&&g.Dir!=null&&File.Exists(g.At(Marker));}
     // Qualified versions in Encore 2.7.0's compatibility table, plus the observed 007 DX12 pair.
-    static string Version3(FileVersionInfo v){return v.FileMajorPart+"."+v.FileMinorPart+"."+v.FileBuildPart;}
+    internal static string Version3(FileVersionInfo v){return v.FileMajorPart+"."+v.FileMinorPart+"."+v.FileBuildPart;}
     internal static bool Supported(string id,string sl,string fg){
         if(id=="3768760"&&sl=="2.12.128"&&fg=="310.7.128")return true;
         return new[]{"2.7.2","2.7.30","2.7.32","2.8.0","2.9.0","2.10.0","2.10.3","2.11.1","2.12.0","2.14.1","2.14.16"}.Contains(sl)&&
@@ -209,6 +209,15 @@ static class Encore {
             }
         }
         return backup;
+    }
+    internal static bool MatchesTarget(string input,int hz){
+        string clean=Regex.Replace(input,@"(?m)//.*$","");
+        if(!clean.Contains("\"dynamicTargetFrameRate\""))return true;
+        var block=Regex.Matches(clean,"\"frameGeneration\"\\s*:\\s*\\{([^{}]*)\\}");
+        if(block.Count!=1||Regex.Matches(clean,"\"dynamicTargetFrameRate\"").Count!=1)return false;
+        var match=Regex.Match(block[0].Groups[1].Value,"\"dynamicTargetFrameRate\"\\s*:\\s*(\\d{1,3})(?=\\s*(?:,|$))");
+        int target;
+        return match.Success&&Int32.TryParse(match.Groups[1].Value,out target)&&(target==0||target==hz);
     }
     public static string Mode(Game g){
         Require(g.At(Config));

@@ -160,6 +160,33 @@ class BenchTests {
             Console.WriteLine("PASS • DLSS model and scale detection, timing floor, ranking, ignored requests, persistence, recovery, old runtimes and all target tiers");
         }finally{RuntimeSet.Home=home;Directory.Delete(path,true);}
     }
+    static void AmpereTests(){
+        var gpu=Hardware.Classify("NVIDIA GeForce RTX 3080");
+        var newer=Hardware.Classify("NVIDIA GeForce RTX 5060");
+        var version=new Version(310,9,16);
+        string json="{\n  \"dlssSuperResolution\": {\n    \"dlssRenderScale\": \"game\",\n"+
+            "    \"fastSuperResolution\": false // preserve\n  },\n  \"frameGeneration\": {\n    \"dynamicTargetFrameRate\": 0\n  }\n}";
+        string result=Neural.Ampere(json,gpu,version);
+        Check(result==json.Replace("false","true")&&Neural.Ampere(result,gpu,version)==result,"Ampere comment and repeat");
+        Check(Neural.Ampere(json,newer,version)==json&&Neural.Ampere(json,gpu,new Version(310,7,128))==json,"unsupported SR unchanged");
+        var minimal=Neural.Ampere(Neural.Tune("{\n  \"existing\": true\n}",true),gpu,version);
+        Check(QualityPlan.Pair(minimal)=="k/game"&&QualityPlan.Pair(QualityPlan.Edit(minimal,"m/performance"))=="m/performance","fast path preserves tunable scale");
+        Check(Encore.MatchesTarget(json,240)&&Encore.MatchesTarget(json.Replace(": 0",": 240"),240)&&
+            !Encore.MatchesTarget(json.Replace(": 0",": 120"),240)&&!Encore.MatchesTarget(json.Replace(": 0",": 240.5"),240),"display and custom target guards");
+        var baseRow=Sample(4,240,16);
+        var near=Sample(4,240,17);
+        Check(!Compare.Worth(baseRow,near),"NR cannot lose target");
+        var uneven=Sample(4,240,16);
+        uneven.Coverage=50;Check(!Compare.Worth(baseRow,uneven),"unstable NR");
+        uneven.Coverage=100;uneven.Stalls=2;Check(!Compare.Worth(baseRow,uneven),"stuttering NR");
+        foreach(var limit in new[]{"Unknown","Mixed","GPU likely"}){
+            var q=new QualityPlan{Modern=true,Current="k/game",Base="balanced",Hz=240};
+            q.Rows.Add(new QualityRow{Actual="k/balanced",Request=q.Current,Limit=limit,Output=225,Real=56,Memory=98,Tail=34,Hz=240});
+            q.Optimize();
+            Check(limit=="GPU likely"?q.Queued=="k/performance":q.Final&&q.Queued==null,"memory and load guard "+limit);
+        }
+        Console.WriteLine("PASS Ampere SR, comment preservation, target cap, VRAM pressure, sustained NR and ambiguous load");
+    }
     static void LiveTests(){
         var s=new Live{api="d3d12",process=new Live.Owner{id=42,startedAt="now"},
             superResolution=new Live.Feature{output=new[]{2560,1440},render=new[]{1485,835},preset="K",dll="310.7.128",state="active"},
@@ -307,7 +334,7 @@ class BenchTests {
         RecompTests.Run();ScalingTests.Run();global::RendererTests.Run();LauncherIndexTests.Run();DiscoveryTests.Run();InsightTests();SessionHistoryTests.Run();DashboardTests();
         RendererTests();
         GraphicsTests();
-        LiveTests();
+        AmpereTests();LiveTests();
         QualityTests();
         AutoTests();
         string settings="{\n  \"overlay\": {\n    \"showOverlay\": true, // keep this comment\n    \"overlayGraph\": true\n  }\n}";

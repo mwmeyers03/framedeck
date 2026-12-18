@@ -144,9 +144,13 @@ using System.Runtime.Serialization.Json;
         string next=null;
         Reason="";
         bool limited=last.Limit=="CPU likely"||last.Limit=="Cap / wait?";
+        bool uncertain=last.Limit=="Unknown"||last.Limit=="Mixed";
+        bool pressure=last.Memory>=95&&last.Memory<=100&&last.Tail>30;
         bool flat=Rows.Any(x=>Index(x.Actual)>Index(last.Actual)&&
             x.Actual.Split('/')[0]==last.Actual.Split('/')[0]&&last.Real<=x.Real*1.03&&last.Gpu>=0&&last.Gpu<90);
-        if(!last.Pass&&(limited||flat)){
+        if(!last.Pass&&uncertain){
+            Reason="GPU limit unconfirmed. Keeping the measured detail level.";
+        }else if(!last.Pass&&(limited||flat)){
             Reason=last.Limit=="CPU likely"?"Busy game thread. Preserving detail.":"Little benefit expected from a lower scale. Check frame caps or waits.";
         }else if(Rows.Count>=4||Ignored.Count>=2){
             Reason="Trial budget reached. Keeping the best measured option.";
@@ -158,7 +162,7 @@ using System.Runtime.Serialization.Json;
                 if(!FixedScale&&level<5&&!Rows.Any(x=>Index(x.Actual)>level)&&!Ignored.Any(x=>Index(x)>level))
                     next=model+"/"+Modes[level+1];
                 else if(alternate!=null&&Rank(alternate)>Rank(best.Actual))next=alternate;
-            }else if(alternate!=null&&(FixedScale||near)&&Rows.Count(x=>Index(x.Actual)==level)<2)
+            }else if(!pressure&&alternate!=null&&(FixedScale||near)&&Rows.Count(x=>Index(x.Actual)==level)<2)
                 next=alternate;
             else if(!FixedScale){
                 int floor=Rows.Min(x=>Index(x.Actual));
@@ -166,7 +170,8 @@ using System.Runtime.Serialization.Json;
                     string lower=model+"/"+Modes[floor-1];
                     if(!Ignored.Contains(lower))next=lower;
                 }
-                if(next==null&&Rows.Count<3)next=Untested(floor);
+                if(next==null&&!pressure&&Rows.Count<3)next=Untested(floor);
+                if(pressure)Reason="High VRAM use and slow frames. Avoiding extra model swaps.";
             }
             if(next!=null&&Ignored.Contains(next))next=null;
             if(next!=null&&Current.EndsWith("/game")&&next.EndsWith("/"+Base))next=next.Split('/')[0]+"/game";
@@ -429,6 +434,9 @@ sealed partial class Quality {
         var output=TrialOutput.Foreground(s);
         g.RememberOutput(output);
         var config=Neural.Settings(g);
+        if(output!=null&&!Encore.MatchesTarget(config,output.Hz)){
+            ForgetOutput();Progress="Custom Encore target preserved. DLSS tuning is on hold.";return null;
+        }
         if(Compare.Mode(s)!=g.Comparison.Selected||AutoNR.Saved(config)!=Compare.Mode(s)){
             ForgetOutput();Progress="Waiting for the saved NR choice. Manual changes take precedence.";return null;
         }
@@ -535,7 +543,7 @@ sealed partial class Quality {
     internal void Closed(){
         if(!Enabled||Held||plan==null||(!BusyGraphics&&plan.Queued==null)||Lossless.Running(Path.GetFileNameWithoutExtension(g.Exe)))return;
         bool rollback=BusyGraphics&&(Trial.Phase=="Revert"||Trial.Phase=="Restore"||!GraphicsEnabled);
-        if(!rollback&&!ExitMatches()){
+        if(!rollback&&(!ExitMatches()||!Encore.MatchesTarget(Neural.Settings(g),plan.Goal))){
             Progress=plan.StopAfterReturn?"Recovery needs a matching session. Use Restore & pause to return to the original settings.":
                 "Waiting for gameplay on the matching display before applying changes.";return;
         }

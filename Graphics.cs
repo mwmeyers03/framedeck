@@ -222,6 +222,7 @@ sealed partial class Quality {
         var best=plan.Best();
         if(best==null||best.Pass||!best.Measured||!best.HasCoverage||best.Request!=plan.Current||best.Actual!=plan.Expected||
            best.Limit!="GPU likely"&&best.Limit!="CPU likely")return false;
+        if(plan.Queued!=null&&LiveEnabled&&MaySwap(plan))return false;
         if(plan.Target!=null&&plan.Target.Split('/')[1]==best.Actual.Split('/')[1])return false;
         var values=GameGraphics.Read(g.AppId);
         var trial=new GraphicsTrial();

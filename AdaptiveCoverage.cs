@@ -38,7 +38,7 @@ static class AdaptiveCoverage {
     internal static bool Eligible(string home,Game g,Hardware gpu){
         return !g.BrowseOnly&&g.CanSelectExternal&&!g.RestoreOriginals&&
             (String.Equals(g.Info.Type,"Game",StringComparison.OrdinalIgnoreCase)||String.Equals(g.Info.Type,"Demo",StringComparison.OrdinalIgnoreCase))&&
-            !gpu.AvoidExternal(g)&&!(g.FoundFG&&!g.Blocked&&!g.Info.Protected&&(g.EncoreReady||g.Ready&&Encore.Candidate(g))&&g.Info.Eligible)&&
+            !gpu.AvoidExternal(g)&&!(g.FoundFG&&!g.Blocked&&!g.Info.Protected&&(g.EncoreReady||g.Ready&&Encore.Candidate(g)||RuntimeSet.UpgradeCandidate(g)&&!AutoInstall.ExternalOnly(home))&&g.Info.Eligible)&&
             !g.TuningPaused&&!AutoInstall.Held(home,g)&&g.GenerationClear()&&!RuntimeSet.Active(g);
     }
     internal static string Candidate(string home,Game g,Hardware gpu,Lossless ls){

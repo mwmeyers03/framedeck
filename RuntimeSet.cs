@@ -47,7 +47,7 @@ static partial class RuntimeSet {
     static string Marker(Game g){return Path.Combine(Backup(g),"active.txt");}
     public static bool Active(Game g){return Layout(g)&&File.Exists(Marker(g));}
     public static bool Eligible(Game g){
-        return !Trial(g)&&g.Ready&&Originals(g);
+        return UpgradeCandidate(g)&&Originals(g);
     }
     public static string Cache(){
         string dir=Path.Combine(Home,"Packages");Directory.CreateDirectory(dir);Game.CheckPath(dir);
@@ -76,10 +76,9 @@ static partial class RuntimeSet {
             if(Hash(file)!=to)throw new IOException("Runtime verification failed.");
         }finally{if(File.Exists(temp))File.Delete(temp);}
     }
-    public static void Apply(Game g,string sdk,bool trial=false){
+    public static void Apply(Game g,string sdk,Action recheck){
         Hardware.RequireLegacy();
-        Preflight(g,trial);
-        if(!trial&&!Eligible(g))throw new IOException("Runtime set not recognized. Files left alone.");
+        Preflight(g);
         string dir=Backup(g);
         Directory.CreateDirectory(dir);Game.CheckPath(dir);
         string stage=Path.Combine(dir,Guid.NewGuid().ToString("N"));Directory.CreateDirectory(stage);
@@ -93,13 +92,15 @@ static partial class RuntimeSet {
                         string update=Path.Combine(stage,rule[0]),backup=Path.Combine(dir,rule[0]);
                         entry.ExtractToFile(update);
                         if(Hash(update)!=rule[2])throw new IOException("Unexpected production DLL.");
-                        if(trial&&!NvidiaFile.Trusted(update))throw new IOException("NVIDIA production signature unavailable.");
+                        if(!NvidiaFile.Trusted(update))throw new IOException("NVIDIA production signature unavailable.");
                         if(!File.Exists(backup))File.Copy(PathFor(g,rule),backup);
                         if(Hash(backup)!=rule[1])throw new IOException("Original backup mismatch.");
                     }
                 }
             }
-            Preflight(g,trial);
+            Preflight(g);
+            recheck();
+            Lossless.CheckConflict(g);
             using(var marker=new FileStream(Marker(g),FileMode.CreateNew))
             using(var w=new StreamWriter(marker))w.WriteLine(Digest);
             try{

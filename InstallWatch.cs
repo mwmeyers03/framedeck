@@ -140,7 +140,7 @@ sealed class InstallWatch {
             catch(Exception ex){if(Game.DiskFault(ex))throw;return false;}
         }
         return !checkedFG.Contains(g.Install.Key)&&Hardware.Current.Legacy&&!g.HasEncore&&!g.ListedManaged&&
-            !g.OtherGenerator&&!g.UnresolvedLoader&&(g.EncoreReady||g.Ready&&Encore.Candidate(g))&&
+            !g.OtherGenerator&&!g.UnresolvedLoader&&(g.EncoreReady||g.Ready&&Encore.Candidate(g)||RuntimeSet.UpgradeCandidate(g))&&
             (g.External==""||g.Scaling!=null&&g.Scaling.Shared&&g.Scaling.Issue==""&&
                 String.Equals(g.Exe,g.Scaling.File,StringComparison.OrdinalIgnoreCase));
     }
@@ -179,7 +179,10 @@ sealed class InstallWatch {
         if(!AutoInstall.Full(home)||!Allowed(home,g)||g.TuningPaused||AutoInstall.Held(home,g))
             throw new IOException("Automatic setup paused or excluded.");
         g.Install.RequireCurrent(g);
-        if(g.EncoreReady||g.Ready&&Encore.Candidate(g)){
+        if(RuntimeSet.UpgradeCandidate(g)){
+            RequireEvidence(g);
+            if(!g.SignedPair())throw new IOException("Cannot verify the original NVIDIA pair.");
+        }else if(g.EncoreReady||g.Ready&&Encore.Candidate(g)){
             RequireEvidence(g);
             if(!g.VerifiedPlugins())throw new IOException("The NVIDIA plugin pair changed or is unsigned.");
         }
@@ -253,8 +256,9 @@ sealed class InstallWatch {
                 var g=Inspect(common,entry,info);
                 if(ActiveGame(new[]{g}))return "Waiting for "+g.Name+" to close.";
                 update=g;
-                var settings=File.Exists(Lossless.FileName)?new Lossless(Lossless.FileName):null;
-                bool promote=(g.EncoreReady||g.Ready)&&Router.Choose(home,g,settings)==Route.Encore;
+                // Choose once for this snapshot. Run re-reads the profile and checks consent before any changes.
+                var route=Router.Choose(home,g,File.Exists(Lossless.FileName)?new Lossless(Lossless.FileName):null);
+                bool promote=route==Route.Encore||route==Route.Upgrade;
                 if(Done.Contains(key)&&(entry.Launcher==null||entry.Launcher.Store!="RecompLauncher")&&!Revisit(home,g)){
                     // The choice or capabilities changed between the two snapshots.
                     message="Existing setup preserved.";
@@ -274,12 +278,10 @@ sealed class InstallWatch {
                 }else if(!g.Info.Type.Equals("Game",StringComparison.OrdinalIgnoreCase)&&!g.Info.Type.Equals("Demo",StringComparison.OrdinalIgnoreCase))
                     message="Software or tool. No automatic graphics changes.";
                 else{
-                    var route=Router.Choose(home,g,File.Exists(Lossless.FileName)?new Lossless(Lossless.FileName):null);
                     if(route==Route.Adaptive&&!g.Learned&&g.Launcher==null&&(!g.Info.Single&&!g.Info.Multiplayer||g.LaunchTarget()==null||
                        !String.Equals(g.LaunchTarget(),Router.RenderExe(g),StringComparison.OrdinalIgnoreCase))){
                         message="Waiting for gameplay to identify the rendering executable.";
-                    }else if(route==Route.Upgrade)message="Runtime upgrade available. Review on a manual scan.";
-                    else if(route==Route.Encore||route==Route.Adaptive){
+                    }else if(route==Route.Upgrade||route==Route.Encore||route==Route.Adaptive){
                         Recheck(home,g);
                         if(ActiveGame(inventory.Concat(new[]{g}))||Lossless.ActiveProfileRunning())return "Waiting for games to close.";
                         int changed=Router.Run(home,AutoInstall.Read(home),new List<Game>{g},notes,true);
