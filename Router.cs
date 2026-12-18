@@ -55,10 +55,10 @@ static class Router {
                 return Decide(g,Route.Encore,"Launcher record and signed NVIDIA plugins match.");
             return Decide(g,Route.Skip,"Encore ready. Use Install Encore Dynamic to change this existing setup.");
         }
-        if(mods&&g.Ready&&g.Info.Eligible){
-            if(Encore.Candidate(g))return Decide(g,Route.Encore,"Use the installed DLSS-G and Streamline pair.");
-            if(preference.Full&&!preference.External&&RuntimeSet.Eligible(g)&&(!g.Watched||InstallWatch.Allowed(home,g)))return Decide(g,Route.Upgrade,"Verified runtime upgrade available. Originals will be backed up.");
-        }
+        if(mods&&g.Ready&&g.Info.Eligible&&Encore.Candidate(g))
+            return Decide(g,Route.Encore,"Use the installed DLSS-G and Streamline pair.");
+        if(mods&&preference.Full&&RuntimeSet.UpgradeCandidate(g)&&InstallWatch.Allowed(home,g))
+            return Decide(g,Route.Upgrade,g.Upgrade.Summary+" Originals will be backed up.");
         if(g.External!="")return Decide(g,Route.Keep,"LSFG Adaptive already configured.");
         if(g.OtherGenerator||g.UnresolvedLoader||Encore.KnownLayout(g))return Decide(g,Route.Skip,"Existing mods need review. Automatic changes skipped.");
         if(ls==null)return Decide(g,Route.Skip,"Lossless Scaling is unavailable.");
@@ -108,7 +108,7 @@ static class Router {
             g.Install==null||g.Recomp||g.OtherGenerator||g.TuningPaused||RuntimeSet.Active(g)||Package.Managed(g))
             throw new IOException("Review the game and existing graphics settings before switching.");
         InstallWatch.RequireEvidence(g);
-        if(trial)RuntimeSet.Preflight(g);else {g.GuardEncore();if(!g.VerifiedPlugins())throw new IOException("Verify the NVIDIA plugins first.");}
+        if(trial)RuntimeSet.CheckSnapshot(g);else {g.GuardEncore();if(!g.VerifiedPlugins())throw new IOException("Verify the NVIDIA plugins first.");}
         Encore.CheckZip(zip);
         string sdk=trial?RuntimeSet.Acquire():null;
         var ls=Read();
@@ -125,7 +125,7 @@ static class Router {
     }
     internal static void EnsureConsent(string home,Game g,AutoInstall.Preference preference,bool background){
         if(!preference.Full||preference.External||!preference.Matches(home)||g.TuningPaused||AutoInstall.Held(home,g)||
-            background&&(!g.Watched||!InstallWatch.Allowed(home,g)))
+            background&&!g.Watched||(background||g.Upgrade!=null)&&!InstallWatch.Allowed(home,g))
             throw new IOException("Automatic setup changed. Existing game files will be preserved.");
         InstallWatch.RequireEvidence(g);
     }
@@ -234,7 +234,7 @@ static class Router {
                 var choice=Choose(home,g,ls);
                 if(choice==Route.Upgrade){
                     EnsureConsent(home,g,preference,background);
-                    RuntimeSet.Preflight(g);
+                    RuntimeSet.CheckSnapshot(g);
                     if(sdk==null)sdk=RuntimeSet.Acquire();
                 }
                 if(choice==Route.Encore||choice==Route.Adaptive||choice==Route.Upgrade)plans.Add(Tuple.Create(g,choice));
@@ -262,7 +262,7 @@ static class Router {
                     if(Choose(home,g,current)!=p.Item2)continue;
                     if(!preference.Matches(home)){warnings.Add("Auto setup changed. Scan again.");break;}
                     if(p.Item2==Route.Adaptive){
-                        if(background)InstallWatch.CheckExternal(g);
+                        if(background)InstallWatch.CheckExternal(g,preference.External);
                         SaveExternal(home,g,RenderExe(g),rate);
                         g.Decision="Auto Scale enabled.";
                     }else ToEncore(g,zip,p.Item2==Route.Upgrade?sdk:null,delegate{EnsureConsent(home,g,preference,background);});

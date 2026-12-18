@@ -819,7 +819,7 @@ partial class Deck {
         HealthButton(totals,3,ReviewFilter,"Needs review","See conflicting profiles, unverified installations and launcher errors.",Amber);
         RefreshHealth();
         Put(globalBody,Box(controls,22));
-        SettingRow(controls,"Auto setup",setup.Invalid?"Saved preference unreadable or outdated. Enable Auto setup to review and replace it.":setup.Enabled&&!setup.Full?"Legacy mode is enabled. Select On to upgrade or turn it off.":gpu.Legacy&&!setup.External?"Choose a compatible frame generator automatically when scanning your libraries.":"External profiles only. Leave game files unchanged. No mod download required.",setup.Enabled,()=>ToggleAuto(null,null),true);
+        SettingRow(controls,"Auto setup",setup.Invalid?"Saved preference unreadable or outdated. Enable Auto setup to review and replace it.":setup.Enabled&&!setup.Full?"Legacy mode is enabled. Select On to upgrade or turn it off.":gpu.Legacy&&!setup.External?"Choose a frame generator and back up older NVIDIA plugins before updating eligible games on watched drives.":"External profiles only. Leave game files unchanged. No mod download required.",setup.Enabled,()=>ToggleAuto(null,null),true);
         SettingRow(controls,"Watch Steam installs",WatchDescription(),steamWatch!=null,ToggleWatch);
         SettingRow(controls,"Watch non-Steam games",WatchingStores?"Check RecompLauncher, GOG, Epic, Ubisoft, Xbox and supported game folders for updates.":"Requires Auto setup and Steam monitoring. You can also find games manually in Launchers.",WatchingStores,ToggleStores);
         if(!diskStopped)try{

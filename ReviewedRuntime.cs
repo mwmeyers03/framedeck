@@ -2,7 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 
-// Bind upgrades to reviewed stock runtimes. Backup discovery remains possible after a build change.
+// v40 and older backups have no inventory. Preserve their exact original sets for recovery.
 static partial class RuntimeSet {
     static readonly string[][] ControlFiles={
         new[]{"nvngx_dlss.dll","B87E8BE9D100F6ACEA40704646CC03767CC7CB15A8F94E46C5BDE8988B951981","D00B5B0AB29C3CA101B70C3A5ECB3A01B7EF33766A3383A28A18623083E6123E"},
@@ -24,37 +24,4 @@ static partial class RuntimeSet {
             String.Equals(g.Plugin.TrimEnd('\\'),g.Root.TrimEnd('\\'),StringComparison.OrdinalIgnoreCase);
     }
     static string[][] Files(Game g){return Trial(g)?ControlFiles:Rules;}
-    internal static bool Reviewed(Game g){
-        if(g==null||g.Install==null||g.Root==null||g.Exe==null||g.Dir==null||g.Plugin==null||
-            g.Launcher!=null||g.AppId!=g.Install.Id||!g.ListedTitle||!Layout(g)||
-            !String.Equals(g.Root,g.Install.Root,StringComparison.OrdinalIgnoreCase)||
-            !String.Equals(Path.GetDirectoryName(g.Exe),g.Dir,StringComparison.OrdinalIgnoreCase))return false;
-        return Trial(g)?g.Install.Build=="27132321":g.Install.Build=="25253786";
-    }
-    internal static bool UpgradeCandidate(Game g){
-        return Reviewed(g)&&Hardware.Current.Legacy&&g.Ready&&g.FGPair&&g.Info.Eligible&&!g.BrowseOnly&&
-            !g.Ambiguous&&!g.Deferred&&!g.Incomplete&&!g.Blocked&&!g.HasEncore&&!g.OtherGenerator&&
-            !g.Info.Protected&&!g.UnresolvedLoader&&!g.TuningPaused&&!Active(g)&&!Encore.Candidate(g);
-    }
-    internal static void Preflight(Game g){
-        if(!UpgradeCandidate(g))throw new IOException("This build or offline status changed. Rescan before using Encore.");
-        InstallWatch.RequireEvidence(g);
-        g.Guard(false);
-        if(!UpgradeCandidate(g)||g.HasLoader(g.Dir)||Encore.Managed(g)||Package.Managed(g)||
-            !String.Equals(g.LaunchTarget(),g.Exe,StringComparison.OrdinalIgnoreCase)||!Originals(g))
-            throw new IOException("The installed game or NVIDIA files do not match this reviewed update.");
-        foreach(var rule in Files(g))
-            if(!NvidiaFile.Trusted(PathFor(g,rule)))throw new IOException("Cannot verify original NVIDIA signature.");
-    }
-    static bool Originals(Game g){
-        if(!Layout(g)||Active(g))return false;
-        Game.CheckPath(g.Plugin);
-        var rules=Files(g);
-        if(Directory.GetFiles(g.Plugin,"sl.*.dll").Length!=rules.Count(x=>x[0].StartsWith("sl.")))return false;
-        foreach(var rule in rules){
-            string file=PathFor(g,rule);
-            if(!SteamInstall.Regular(file)||Hash(file)!=rule[1])return false;
-        }
-        return true;
-    }
 }

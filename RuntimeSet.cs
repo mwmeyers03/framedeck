@@ -8,7 +8,7 @@ using System.Text;
 using System.Windows.Forms;
 using System.Net;
 
-// The production set is pinned as a unit. Only exact, reviewed inputs can be replaced.
+// Pinned production SDK and the v40 backup format. New plans are selected by component.
 static partial class RuntimeSet {
     public const string ArchiveName="streamline-sdk-v2.14.16.zip";
     public const string Digest="32041E51DB0CAB709A271B72A352281B690C2ABBD669A827809401A5DD23956B";
@@ -40,15 +40,16 @@ static partial class RuntimeSet {
         return Path.Combine(!Trial(g)&&rule[0]=="nvngx_dlss.dll"?Path.Combine(g.Root,@"FMF2\Plugins\DLSS\Binaries\ThirdParty\Win64"):g.Plugin,rule[0]);
     }
     public static string Backup(Game g){
-        if(!Layout(g))throw new IOException("No reviewed update layout.");
+        if(!HasKey(g))throw new IOException("Missing game identity for runtime backup.");
         using(var m=new MemoryStream(Encoding.UTF8.GetBytes(g.Root.ToUpperInvariant())))
             return Path.Combine(Home,"RuntimeBackups",g.AppId+"-"+Sum(m).Substring(0,16));
     }
     static string Marker(Game g){return Path.Combine(Backup(g),"active.txt");}
-    public static bool Active(Game g){return Layout(g)&&File.Exists(Marker(g));}
-    public static bool Eligible(Game g){
-        return UpgradeCandidate(g)&&Originals(g);
+    static bool HasKey(Game g){
+        return g!=null&&!g.Deferred&&!String.IsNullOrEmpty(g.Root)&&!String.IsNullOrEmpty(g.AppId)&&
+            g.AppId.Length<=32&&g.AppId.All(c=>c>='0'&&c<='9');
     }
+    public static bool Active(Game g){return HasKey(g)&&File.Exists(Marker(g));}
     public static string Cache(){
         string dir=Path.Combine(Home,"Packages");Directory.CreateDirectory(dir);Game.CheckPath(dir);
         return Path.Combine(dir,ArchiveName);
@@ -78,52 +79,71 @@ static partial class RuntimeSet {
     }
     public static void Apply(Game g,string sdk,Action recheck){
         Hardware.RequireLegacy();
-        Preflight(g);
-        string dir=Backup(g);
-        Directory.CreateDirectory(dir);Game.CheckPath(dir);
+        CheckSnapshot(g);
+        var plan=g.Upgrade;
+        string label=Prefix+plan.Id,dir=Path.Combine(Backup(g),label);
+        Game.CheckPath(Home);
+        foreach(string folder in new[]{Path.GetDirectoryName(Backup(g)),Backup(g),dir}){
+            Directory.CreateDirectory(folder);Game.CheckPath(folder);
+        }
         string stage=Path.Combine(dir,Guid.NewGuid().ToString("N"));Directory.CreateDirectory(stage);
+        string pending=Path.Combine(stage,"active.tmp");
         try{
             using(var stream=File.OpenRead(sdk)){
                 if(Sum(stream)!=Digest)throw new IOException("Wrong SDK archive.");
                 stream.Position=0;
                 using(var zip=new ZipArchive(stream,ZipArchiveMode.Read)){
-                    foreach(var rule in Files(g)){
-                        var entry=zip.GetEntry("bin/x64/"+rule[0]);
-                        string update=Path.Combine(stage,rule[0]),backup=Path.Combine(dir,rule[0]);
-                        entry.ExtractToFile(update);
-                        if(Hash(update)!=rule[2])throw new IOException("Unexpected production DLL.");
-                        if(!NvidiaFile.Trusted(update))throw new IOException("NVIDIA production signature unavailable.");
-                        if(!File.Exists(backup))File.Copy(PathFor(g,rule),backup);
-                        if(Hash(backup)!=rule[1])throw new IOException("Original backup mismatch.");
+                    foreach(var part in plan.Items){
+                        string backup=Path.Combine(dir,part.Name);
+                        if(!File.Exists(backup))File.Copy(part.Path,backup);
+                        if(Hash(backup)!=part.Before)throw new IOException("Original backup mismatch.");
+                        if(!part.Change)continue;
+                        string update=Path.Combine(stage,part.Name);
+                        zip.GetEntry("bin/x64/"+part.Name).ExtractToFile(update);
+                        if(Hash(update)!=part.After||!NvidiaFile.Trusted(update)||!Game.X64(update,true))
+                            throw new IOException("NVIDIA production DLL verification failed.");
                     }
                 }
             }
+            File.WriteAllText(pending,label);
             Preflight(g);
             recheck();
             Lossless.CheckConflict(g);
-            using(var marker=new FileStream(Marker(g),FileMode.CreateNew))
-            using(var w=new StreamWriter(marker))w.WriteLine(Digest);
+            File.Move(pending,Marker(g));
             try{
-                foreach(var rule in Files(g))Replace(g,PathFor(g,rule),Path.Combine(stage,rule[0]),rule[1],rule[2]);
-                if(!Encore.Candidate(g))throw new IOException("Update did not pass version checks.");
+                foreach(var part in plan.Items.Where(p=>p.Change))
+                    Replace(g,part.Path,Path.Combine(stage,part.Name),part.Before,part.After);
+                if(!g.VerifiedPlugins())throw new IOException("Update did not pass version and signature checks.");
             }catch{Restore(g);throw;}
         }finally{
-            foreach(var rule in Files(g)){var temp=Path.Combine(stage,rule[0]);if(File.Exists(temp))File.Delete(temp);}
+            foreach(var part in plan.Items){var temp=Path.Combine(stage,part.Name);if(File.Exists(temp))File.Delete(temp);}
+            if(File.Exists(pending))File.Delete(pending);
             Directory.Delete(stage);
         }
     }
-    public static void CheckRestore(Game g){
+    static Plan CheckBackup(Game g){
         g.Guard(true);
-        if(!Active(g)||File.ReadAllText(Marker(g)).Trim()!=Digest)throw new IOException("No verified runtime backup marker.");
+        if(!Active(g)||!SteamInstall.Regular(Marker(g))||new FileInfo(Marker(g)).Length>128)
+            throw new IOException("No verified runtime backup marker.");
+        Game.CheckPath(Backup(g));
+        string marker=File.ReadAllText(Marker(g)).Trim();
+        if(marker.StartsWith(Prefix,StringComparison.Ordinal))return Recovery(g,marker);
+        if(marker!=Digest||!Layout(g))throw new IOException("Unrecognized legacy runtime backup.");
         foreach(var rule in Files(g)){
             string current=Hash(PathFor(g,rule));
             if(current!=rule[1]&&current!=rule[2])throw new IOException("Game update or manual change detected. Nothing restored.");
             if(Hash(Path.Combine(Backup(g),rule[0]))!=rule[1])throw new IOException("Original backup changed.");
         }
+        return null;
     }
+    public static void CheckRestore(Game g){CheckBackup(g);}
     public static void Restore(Game g){
-        CheckRestore(g);
-        foreach(var rule in Files(g).Reverse()){
+        var plan=CheckBackup(g);
+        if(plan!=null){
+            string dir=Path.Combine(Backup(g),Prefix+plan.Id);
+            foreach(var part in plan.Items.Reverse())
+                if(Hash(part.Path)!=part.Before)Replace(g,part.Path,Path.Combine(dir,part.Name),part.After,part.Before);
+        }else foreach(var rule in Files(g).Reverse()){
             string path=PathFor(g,rule);
             if(Hash(path)!=rule[1])Replace(g,path,Path.Combine(Backup(g),rule[0]),rule[2],rule[1]);
         }

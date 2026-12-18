@@ -187,11 +187,11 @@ sealed class InstallWatch {
             if(!g.VerifiedPlugins())throw new IOException("The NVIDIA plugin pair changed or is unsigned.");
         }
     }
-    internal static void CheckExternal(Game g){
+    internal static void CheckExternal(Game g,bool externalOnly){
         g.Install.RequireCurrent(g);
         if(g.Launcher!=null){
             string old=g.Exe;g.Inspect(true);
-            if(old==null||!String.Equals(old,g.Exe,StringComparison.OrdinalIgnoreCase)||!g.ExternalTarget||g.HasEncore||g.EncoreReady||
+            if(old==null||!String.Equals(old,g.Exe,StringComparison.OrdinalIgnoreCase)||!g.ExternalTarget||g.HasEncore||!externalOnly&&(g.EncoreReady||RuntimeSet.UpgradeCandidate(g))||
                 g.Blocked||g.Incomplete||g.OtherGenerator||Package.Managed(g))throw new IOException("The launcher target or game files changed.");
             return;
         }
@@ -207,8 +207,8 @@ sealed class InstallWatch {
         }
         string target=g.LaunchTarget();
         g.Info=fresh;g.Inspect(true);
-        if(g.UnresolvedLoader||target==null||!String.Equals(target,g.LaunchTarget(),StringComparison.OrdinalIgnoreCase)||g.HasEncore||g.EncoreReady||
-            g.Ready&&Encore.Candidate(g)||g.Blocked||g.Incomplete||g.OtherGenerator||Package.Managed(g))
+        if(g.UnresolvedLoader||target==null||!String.Equals(target,g.LaunchTarget(),StringComparison.OrdinalIgnoreCase)||g.HasEncore||
+            !externalOnly&&(g.EncoreReady||g.Ready&&Encore.Candidate(g)||RuntimeSet.UpgradeCandidate(g))||g.Blocked||g.Incomplete||g.OtherGenerator||Package.Managed(g))
             throw new IOException("Game files or launch target changed. Waiting for a fresh scan.");
     }
     internal Game Inspect(string common,SteamInstall entry,SteamInfo info){

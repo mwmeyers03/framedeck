@@ -196,7 +196,7 @@ partial class Deck : Form {
             AutoInstall.External(Home);UpdateAuto();return true;
         }
         if(!SelectEncore())return false;
-        string note="Automatically choose the frame generator on each scan?\n\n• Use Encore Dynamic in reviewed offline games.\n• For supported old runtime sets, download a verified NVIDIA SDK and back up originals before upgrading.\n• Add LSFG Adaptive profiles for eligible fallback games. Lossless Scaling may restart to load changes.\n\nOnly proceed if you trust this release and the games permit mods. Protected titles, custom profiles and excluded drives are skipped.\n\n"+encoreZip;
+        string note="Automatically choose the frame generator on each scan?\n\n• Use Encore Dynamic in verified offline games, including new titles.\n• On watched drives, back up and update older NVIDIA plugins from the verified SDK when needed.\n• Add LSFG Adaptive profiles for eligible fallback games. Lossless Scaling may restart to load changes.\n\nOnly proceed if you trust this release and the games permit mods. Protected titles, custom profiles and excluded drives are skipped.\n\n"+encoreZip;
         if(!FlowDialog.Confirm(this,"Enable Auto setup",note,"Enable Auto setup"))return false;
         AutoInstall.Save(Home,encoreZip,true,true);UpdateAuto();return true;
     }
@@ -453,6 +453,7 @@ partial class Deck : Form {
         if(g.HasEncore)return VerifiedEncore(g)?"RTX Encore":"Check Encore";
         if(g.ListedManaged||g.Current!=0||g.CanChange)return g.Current==0?"Check files":g.Current<0?"Trial active":"Installed "+TrialResult.Name(g.Current);
         if(g.EncoreReady)return "Encore ready";
+        if(g.Upgrade!=null)return "NVIDIA update available";
         if(g.Ready)return "Can install";
         if(g.FoundFG)return "FG blocked";
         return g.FoundSR?"SR only":"No FG";

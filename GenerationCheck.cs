@@ -49,7 +49,8 @@ partial class Game {
                 string proof=SessionProof();
                 GenerationReport+="\n"+(proof==""?"No confirmed FG samples in the recent log.":proof);
             }else if(!HasEncore&&Hardware.Current.Legacy&&!Encore.Candidate(this)&&Info.Eligible)
-                GenerationReport+=" This plugin pair needs review for Encore.";
+                GenerationReport+="\n"+(Upgrade!=null?Upgrade.Summary+"\n"+Upgrade.Details:
+                    UpgradeNote!=""?UpgradeNote:"This plugin pair needs review for Encore.");
             string saved=GameFrameSettings.ReadSetting(this);
             if(saved!="")GenerationReport+="\n"+saved;
         }catch(Exception ex){

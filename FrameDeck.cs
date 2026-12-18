@@ -111,6 +111,7 @@ partial class Game {
         }
     }
     public void Inspect(bool stopOnDiskFault=false){
+        Upgrade=null;UpgradeNote="";
         Ready=CanChange=CanRestore=HasEncore=false;Current=Previous=0;Activity="";
         if(Deferred){Features="Cached listing";Reason="This library is on "+Library.Substring(0,2)+". Only Steam metadata is available. Check Drives or add a library folder to inspect game files.";return;}
         try{
@@ -141,6 +142,10 @@ partial class Game {
             }
             if(Learned){
                 Reason=RendererProof+" for "+Path.GetFileName(Exe)+". External LSFG only.";return;
+            }
+            if(FGPair&&!Discovered){
+                RuntimeSet.Discover(this);
+                if(Upgrade!=null){Reason=UpgradeNote;return;}
             }
             if(Discovered){
                 if(OtherGenerator)throw new IOException("Another generator is present. Existing setup preserved.");

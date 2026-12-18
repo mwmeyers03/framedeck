@@ -84,6 +84,7 @@ static class Encore {
         if(g.Blocked||g.Info.Protected)return "Protected title. No in-game mod.";
         if(g.HasEncore)return "Encore installed.";
         if(!g.FoundFG)return "No native DLSS-G pair. Use LSFG Adaptive.";
+        if(g.UpgradeNote!="")return g.UpgradeNote;
         if(g.DiscoveryNote!="")return g.DiscoveryNote;
         if(g.Plugin==null)return "No confirmed offline render path. Use external scaling only where permitted.";
         try{

@@ -19,7 +19,7 @@ partial class Game : System.ComponentModel.INotifyPropertyChanged {
     internal bool ListedManaged;
     internal string ModeLabel {get{return RecompListing?"Location unverified":Recomp&&RecompMode=="native"?"Built-in generation":Launcher==null?Info.Mode:Blocked?"Protected":Incomplete?"Incomplete scan":Info.Eligible?"Offline likely":External!=""||ExternalTarget?"External only":"Renderer unverified";}}
     public string CardName {get{return Name;}}
-    public string Dot {get{return Deferred?"#777F94":RecompCrash||ReviewScaling||ReviewLaunch?"#FFBD82":HasEncore||Recomp&&RecompMode=="native"||External!=""||CanChange?"#63E6BB":Ready||EncoreReady?"#BAACFF":Blocked?"#FFBD82":"#828A9D";}}
+    public string Dot {get{return Deferred?"#777F94":RecompCrash||ReviewScaling||ReviewLaunch?"#FFBD82":HasEncore||Recomp&&RecompMode=="native"||External!=""||CanChange?"#63E6BB":Ready||EncoreReady||Upgrade!=null?"#BAACFF":Blocked?"#FFBD82":"#828A9D";}}
     public event System.ComponentModel.PropertyChangedEventHandler PropertyChanged;
     internal void RefreshArtwork(){
         var changed=PropertyChanged;
@@ -374,7 +374,7 @@ partial class Deck {
     int shownFilter=-1;
     System.Windows.Threading.DispatcherTimer typing;
     void Reindex(){
-        listings=games.OrderBy(x=>x.HasEncore?0:x.CanChange?1:x.External!=""?2:x.Ready||x.EncoreReady?3:4)
+        listings=games.OrderBy(x=>x.HasEncore?0:x.CanChange?1:x.External!=""?2:x.Ready||x.EncoreReady||x.Upgrade!=null?3:4)
             .ThenBy(x=>x.Name,StringComparer.CurrentCultureIgnoreCase).Select(g=>new Listing(g)).ToList();
         indexed=games;
     }
@@ -675,7 +675,7 @@ partial class Deck {
                 if(f==StoreFilter&&!StoreMatch(g,selectedStore))continue;
                 if(f>=ReviewFilter&&!HealthMatch(g,f))continue;
                 bool installed=g.ListedManaged||g.HasEncore;
-                if(f==1&&!installed||f==2&&(!g.Ready&&!g.EncoreReady||g.External!="")||f==3&&!g.FoundSR&&!g.FoundFG||f==4&&(!g.FoundFG||g.Ready||g.EncoreReady||installed)||f==5&&!g.Deferred||f==6&&g.External==""||f==7&&!g.HasEncore||f==8&&!installed&&g.External==""&&!(g.Recomp&&g.RecompMode=="native")||f==9&&!g.EncoreReady||f==10&&g.Launcher==null&&!g.RecompListing||f==11&&!g.ReviewScaling||f==12&&!g.Recomp&&!g.RecompListing)continue;
+                if(f==1&&!installed||f==2&&(!g.Ready&&!g.EncoreReady&&g.Upgrade==null||g.External!="")||f==3&&!g.FoundSR&&!g.FoundFG||f==4&&(!g.FoundFG||g.Ready||g.EncoreReady||g.Upgrade!=null||installed)||f==5&&!g.Deferred||f==6&&g.External==""||f==7&&!g.HasEncore||f==8&&!installed&&g.External==""&&!(g.Recomp&&g.RecompMode=="native")||f==9&&!g.EncoreReady&&g.Upgrade==null||f==10&&g.Launcher==null&&!g.RecompListing||f==11&&!g.ReviewScaling||f==12&&!g.Recomp&&!g.RecompListing)continue;
                 if(item.Library.Matches(terms))results.Add(g);
             }
             var match=results.FirstOrDefault(x=>x==prev||SameGame(x,preferred));

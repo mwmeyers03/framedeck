@@ -62,7 +62,8 @@ partial class Deck {
         });
     }
     void ChooseEncore(Game g,bool update){
-        if(!Confirm(g,(update?"Back up and update the reviewed NVIDIA files and install Encore Dynamic? Supported game settings can be enabled automatically. ":"Use Encore Dynamic for this game? ")+
+        if(update&&g.Upgrade==null)return;
+        if(!Confirm(g,(update?"Back up and update the detected NVIDIA files and install Encore Dynamic?\n\n"+g.Upgrade.Details+"\n\n":"Use Encore Dynamic for this game? ")+
             "This third-party mod runs inside the game and may cause crashes or artifacts. Use only for permitted offline play. FrameDeck removes the matching LSFG rule and may restart Lossless Scaling. Close the game first."))return;
         Execute(g,delegate{
             if(!SelectEncore())return null;
@@ -104,7 +105,7 @@ partial class Deck {
             !g.Ambiguous&&g.Info.Eligible&&!g.TuningPaused&&g.Install!=null&&!g.OtherGenerator&&
             (update||g.External!=""&&(g.Ready||g.EncoreReady)&&Encore.Candidate(g)))
             SetupRow(options,update?"Update for DLSS FG":"Use DLSS FG with Encore",
-                update?"Verify the exact game build, back up NVIDIA files and install Encore Dynamic. Restore originals undoes this change.":
+                update?g.Upgrade.Summary+" Back up originals and install Encore Dynamic.":
                 "Replace this game's LSFG rule with Encore Dynamic for offline play.",update?"Update & enable":"Use Encore",()=>ChooseEncore(g,update),true);
         if(AutoInstall.CanUseGame(g)&&!gameChoice&&!managed&&!restore)
             SetupRow(options,"Use in-game frame generation",gpu.Native&&g.FoundFG?

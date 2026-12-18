@@ -177,11 +177,13 @@ partial class Game {
     internal bool ListedTitle {get{string id;return !Inferred&&Exe!=null&&Reviewed.TryGetValue(Path.GetFileName(Exe),out id)&&id==AppId;}}
     internal bool Identified {get{return ListedTitle||Discovered;}}
     void StartProbe(){
+        RuntimeFiles.Clear();LayoutMatched=false;
         if(Learned){Exe=Dir=Plugin=null;RendererProof="";}
         binaries.Clear();ExternalTarget=false;fgFiles.Clear();slFiles.Clear();srFiles.Clear();markers.Clear();
         streamlineSR=HasInputProxy=false;SrFile=null;DiscoveryNote="";UnresolvedLoader=Discovered=EncoreReady=false;
     }
     void Collect(string name,string path){
+        if(RuntimeSet.Component(name))RuntimeFiles.Add(path);
         if(name=="dinput8.dll")HasInputProxy=true;
         if((Install!=null||QueuedForScaling!=null)&&name.EndsWith(".exe")&&SteamInstall.Regular(path))binaries.Add(path);
         if(name=="nvngx_dlssg.dll")fgFiles.Add(path);
@@ -207,12 +209,13 @@ partial class Game {
         foreach(var raw in Info.LaunchFiles){
             var rel=raw.Replace('/','\\');
             if(rel.StartsWith(@".\"))rel=rel.Substring(2);
-            // The reviewed FMF2 record lists the same shipping binary directly
-            // and through its matching Unreal launcher. Never accept arbitrary rooted paths.
-            if(AppId=="2272250"&&Info.Id==AppId&&Install!=null&&Install.Build=="25253786"&&
-                SamePath(rel,@"\FMF2\Binaries\Win64\FMF2-Win64-Shipping.exe")&&Shipping.Count==1&&
-                SamePath(Shipping[0],Path.Combine(Root,rel.Substring(1)))&&
-                Info.LaunchFiles.Any(f=>SamePath(f,"FMF2.exe")))continue;
+            // Some Unreal manifests name both a root stub and its exact shipping EXE.
+            // Compare against the scanned path, never combine a rooted manifest path.
+            if(Shipping.Count==1&&Catalog.Under(Shipping[0],Root)&&
+                SamePath(rel.TrimStart('\\'),Shipping[0].Substring(Root.TrimEnd('\\').Length+1))&&
+                !rel.StartsWith(@"\\")&&Info.LaunchFiles.Any(f=>f.EndsWith(".exe",StringComparison.OrdinalIgnoreCase)&&
+                    f.IndexOfAny(Path.GetInvalidFileNameChars())<0&&SamePath(rel.TrimStart('\\'),
+                    Path.GetFileNameWithoutExtension(f)+@"\Binaries\Win64\"+Path.GetFileNameWithoutExtension(f)+"-Win64-Shipping.exe")))continue;
             if(Path.IsPathRooted(rel)||rel.Split('\\').Any(x=>x.Length==0||x.EndsWith(".")||x!=x.Trim()||x.IndexOfAny(Path.GetInvalidFileNameChars())>=0))return null;
             string name=Path.GetFileName(rel).ToLowerInvariant();
             if(!name.EndsWith(".exe")||new[]{"server","launch","editor","setup","uninstall","config","tool","crash","update","redist","benchmark","helper","anticheat","shipping_cmd","protected","bootstrap","diagnostic","cmd.exe","powershell"}.Any(name.Contains))return null;
@@ -248,7 +251,9 @@ partial class Game {
             return "Needs one matching Streamline and DLSS-G folder.";
         string plugin=Path.GetDirectoryName(fgFiles[0]);
         string rel=plugin.Substring(Root.Length).Trim('\\');
-        if(!SamePath(plugin,dir)&&!Regex.IsMatch(rel,@"^(?:[^\\]+\\)?Plugins\\(?:NVIDIA\\)?Streamline(?:Core|Subset)?\\Binaries\\ThirdParty\\Win64$",RegexOptions.IgnoreCase))
+        if(!SamePath(plugin,dir)&&!SamePath(plugin,Path.Combine(dir,"Streamline"))&&
+            !SamePath(plugin,Path.Combine(dir,@"Streamline\x64"))&&
+            !Regex.IsMatch(rel,@"^(?:[^\\]+\\)?Plugins\\(?:Runtime\\)?(?:NVIDIA\\)?Streamline(?:Core|Subset)?\\Binaries\\ThirdParty\\Win64$",RegexOptions.IgnoreCase))
             return "Plugin path needs review.";
         Plugin=plugin;
         if(!X64(slFiles[0],true)||!X64(fgFiles[0],true))return "Unverified x64 graphics runtime.";
@@ -260,6 +265,7 @@ partial class Game {
         if(ListedTitle||(!FoundFG&&markers.Count==0)||Install==null)return;
         DiscoveryNote=MatchLayout();
         if(DiscoveryNote!="")return;
+        LayoutMatched=true;
         if(!Encore.Candidate(this)){DiscoveryNote="The installed plugin versions are outside Encore’s supported range.";return;}
         if(!NvidiaFile.Trusted(slFiles[0])||!NvidiaFile.Trusted(fgFiles[0])){
             DiscoveryNote="Could not verify the NVIDIA signatures on both plugins.";return;

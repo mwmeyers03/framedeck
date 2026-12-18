@@ -33,6 +33,35 @@ static class DiscoveryTests {
             }
         }
     }
+    static void Components(string root){
+        var g=new Game{Root=root,Plugin=root};
+        foreach(string n in new[]{"sl.dlss_g.dll","sl.common.dll","nvngx_dlssg.dll"})
+            g.RuntimeFiles.Add(Path.Combine(root,n));
+        Reject(()=>RuntimeSet.Inventory(g),"missing interposer");
+        g.RuntimeFiles.Add(Path.Combine(root,"SL.Interposer.dll"));
+        var set=RuntimeSet.Inventory(g);
+        Check(set.Length==4&&set.All(x=>x.After.Length==64)&&set.Count(x=>x.Name=="nvngx_dlssg.dll")==1,"minimal unlisted FG set");
+        foreach(string extra in new[]{"sl.custom.dll","sl.dlss_d.dll","sl.common.dll",@"separate\nvngx_dlss.dll",@"..\nvngx_dlss.dll"}){
+            g.RuntimeFiles.Add(Path.Combine(root,extra));
+            Reject(()=>RuntimeSet.Inventory(g),"unknown, incomplete, duplicate or out-of-tree DLL");
+            g.RuntimeFiles.RemoveAt(g.RuntimeFiles.Count-1);
+        }
+        g.Plugin=Path.Combine(root,@"Future\Plugins\NVIDIA\StreamlineCore\Binaries\ThirdParty\Win64");
+        g.RuntimeFiles.Clear();
+        foreach(var p in set)g.RuntimeFiles.Add(Path.Combine(g.Plugin,p.Name));
+        g.RuntimeFiles.Add(Path.Combine(root,@"Future\Plugins\NVIDIA\DLSS\Binaries\ThirdParty\Win64\nvngx_dlss.dll"));
+        g.RuntimeFiles.Add(Path.Combine(g.Plugin,"sl.dlss.dll"));
+        Check(RuntimeSet.Inventory(g).Length==6&&!RuntimeSet.Component("nvngx_dlssnr.dll"),"sibling upscaler and NR isolation");
+        Func<string,string,Version,bool> valid=(name,id,v)=>RuntimeSet.Identity(name,"NVIDIA STREAMLINE PRODUCTION",id,"PLUGIN - PRODUCTION",v);
+        var old=new Version(2,11,3,0);
+        Check(valid("sl.dlss_g.dll","SL.DLSS_G",old)&&!valid("sl.dlss_g.dll","SL.REFLEX",old)&&
+            !valid("sl.dlss_g.dll","SL.DLSS_G",new Version(2,15,0,0))&&
+            !valid("sl.dlss_g.dll","SL.DLSS_G",new Version(1,5,0,0)),"component identity and no downgrade");
+        Check(RuntimeSet.Identity("nvngx_dlssg.dll","NVIDIA DLSS-G","DLSS-G","DVS PRODUCTION",new Version(3,7,0,0))&&
+            !RuntimeSet.Identity("nvngx_dlssg.dll","NVIDIA DLSS-G","DLSS-G","DEVELOPMENT",new Version(3,7,0,0)),
+            "production DLSS-G only");
+        Console.WriteLine("PASS unlisted Streamline inventories, sibling paths, version ceilings and component identity");
+    }
     static void Generation(string home){
         string sample="[GPU-PERF] fg_on=1 fg_actual_multiplier=2 fg_requested_multiplier=4";
         Check(Game.Evidence(sample)==2&&Game.Evidence(sample.Replace("fg_on=1","fg_on=0"))==0&&
@@ -64,6 +93,7 @@ static class DiscoveryTests {
         Directory.CreateDirectory(root);
         try{
             RuntimeSet.Home=home;
+            Components(root);
             Generation(home);
             string drive=Path.GetPathRoot(home);
             var watch=new InstallWatch{Drives=new[]{drive}};
