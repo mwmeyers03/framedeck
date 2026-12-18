@@ -528,7 +528,7 @@ partial class Deck : Form {
         }
         if(g!=null&&g.Decision!=""&&!g.HasEncore&&!g.Deferred&&g.External=="")reason.Text=g.Decision;
         if(g!=null&&g.Recomp)activity.Text="";
-        if(CanResume(g)){undo.Text="Resume auto";undo.Enabled=!busy;}
+        if(CanResume(g)){undo.Text=AutoInstall.Enabled(Home)?"Resume auto":"Clear choice";undo.Enabled=!busy;}
         if(!Hardware.Current.Legacy&&g!=null){
             choose.Enabled=choose.Visible=factor.Visible=factor.Enabled=false;
             if(Hardware.Current.ReviewMod(g)){
@@ -554,12 +554,16 @@ partial class Deck : Form {
     }
     bool CanResume(Game g){
         return g!=null&&!g.BrowseOnly&&!g.Deferred&&!g.HasEncore&&!Package.Managed(g)&&!RuntimeSet.Active(g)&&
-            !String.IsNullOrEmpty(g.AppId)&&g.AppId.All(Char.IsDigit)&&AutoInstall.Full(Home)&&AutoInstall.Held(Home,g);
+            !String.IsNullOrEmpty(g.AppId)&&g.AppId.All(Char.IsDigit)&&AutoInstall.Held(Home,g);
     }
     void ResumeAuto(){
         var g=Selected;
-        if(busy||!CanResume(g)||!Confirm(g,"Let Auto setup choose again for this game? This will rescan your selected libraries."))return;
-        try{AutoInstall.Hold(Home,g,false);Scan();}catch(Exception ex){FlowDialog.Notice(this,"Action stopped",ex.Message);}
+        if(busy||!CanResume(g))return;
+        bool enabled=AutoInstall.Enabled(Home);
+        string prompt=enabled?"Let Auto setup choose again for this game? The next scan can replace its LSFG profile with a compatible mod if you enabled automatic mod installation. This rescans your selected libraries.":
+            "Forget this game's preference? Auto setup will stay off. If you enable it later, FrameDeck can choose a generator for this game.";
+        if(!Confirm(g,prompt))return;
+        try{AutoInstall.Hold(Home,g,false);if(enabled)Scan();else RefreshDetails(false);}catch(Exception ex){FlowDialog.Notice(this,"Action stopped",ex.Message);}
     }
     void OpenLossless(object sender,EventArgs e){
         var g=Selected;if(busy||checkingLaunch||diskStopped||g==null||g.Deferred||!lsfg.Enabled)return;

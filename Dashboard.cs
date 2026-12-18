@@ -300,6 +300,31 @@ partial class Deck {
         }
         options.Add(Entry("Manage libraries",ChooseDrives));ActionsMenu(button,options);
     }
+    // Use the in-memory watch snapshot for display. EnsureLossless reads
+    // the full saved scope again before requesting any launch.
+    string StartupIssue(Game g,Game helper,ScalingChoice choice){
+        var link=g.Scaling;
+        if(g.RecompCrash)return "Check the game report before the next launch.";
+        if(g.ReviewScaling)return link.Issue;
+        if(choice==ScalingChoice.PathChanged)return "The saved LSFG choice no longer matches. Review the executable in Game setup.";
+        if(choice==ScalingChoice.Paused)return "Automatic setup is paused for this game. Review your choice in Game setup.";
+        if(g.BrowseOnly)return "This launcher entry is outside Game watch.";
+        if(Hardware.Current.AvoidExternal(g))return Hardware.Current.Guide(g);
+        if(!ScalingEnabled)return "Start Lossless Scaling with games is off in Settings.";
+        if(steamWatch==null||!AutoInstall.Full(Home))return "Check Auto setup and Watch Steam installs in Settings.";
+        if(g.TuningPaused)return "Automatic tuning is paused for this game.";
+        string name=System.IO.Path.GetFileName(link.File);
+        if(link.ExternalOnly||g.AutoScaleScope&&link.NeedsProof){
+            if(!g.AutoScaleScope||!AdaptiveCoverage.Enabled(Home)||!steamWatch.Includes(g,true)||!AutoInstall.AllowsFocus(Home,g,link))return "Check Auto LSFG for all games and the watched drives.";
+            if(Compare.AppHint(games,name)!=g)return "Several games may share this executable name. Open Lossless Scaling directly.";
+        }else{
+            if(!AutoInstall.AllowsFocus(Home,g,link)||!steamWatch.Includes(g))return "Check this game’s saved profile and watched drive.";
+            if(Compare.RestrictedName(games,name))return "This name overlaps a protected or pending game. Open Lossless Scaling directly.";
+            if(!steamWatch.Includes(helper))return "Check the Lossless Scaling installation and watched drives.";
+        }
+        if(profileWrite!=File.GetLastWriteTimeUtc(Lossless.FileName))return "Waiting for the latest Lossless Scaling settings.";
+        return "";
+    }
     void ScalingPanel(Game g,StackPanel panel){
         var line=Txt("",13,Purple,true);
         var state=Txt("",15,White,true);
@@ -314,25 +339,21 @@ partial class Deck {
             var file=System.IO.Path.GetFileName(link.File);
             line.Text=(link.Target==0?"SAVED PROFILE":(link.Shared?"SHARED   /   ":"ADAPTIVE   /   ")+link.Target+" FPS TARGET")+(file==null?"":"     ·     "+file);
             line.ToolTip=link.File;
-            bool enabled=!Hardware.Current.AvoidExternal(g)&&!g.RecompCrash&&steamWatch!=null&&(g.Launcher==null||steamWatch.Other)&&ScalingEnabled&&AutoInstall.Full(Home)&&
-                !String.IsNullOrEmpty(g.AppId)&&g.AppId.All(Char.IsDigit)&&!AutoInstall.Held(Home,g)&&!g.TuningPaused;
+            var choice=AutoInstall.Choice(Home,g,link.File);
+            if(choice==ScalingChoice.PreferExternal)line.Text+="   ·   KEEP LSFG";
             Game helper;
             string exe=HelperFile(games,out helper);
-            if(enabled)enabled=exe!=null&&steamWatch.Drives.Any(d=>Catalog.Under(g.Root,d))&&steamWatch.Drives.Any(d=>Catalog.Under(helper.Root,d));
             bool running=HelperRunning(exe);
+            string issue;
+            try{issue=StartupIssue(g,exe==null?null:helper,choice);}
+            catch(Exception ex){
+                if(Game.DiskFault(ex))HaltMonitoring();
+                issue="Couldn’t verify automatic startup. Check Game watch and the saved profile.";
+            }
             bool recent=last!=null&&(DateTime.UtcNow-last.Seen).TotalSeconds<6;
-            bool warning=g.RecompCrash||g.ReviewScaling||exe==null||last!=null&&last.Failed&&!running;
-            state.Foreground=warning?Amber:running?Green:White;
-            state.Text=g.RecompCrash?"Startup paused after an error":link.ExternalOnly?(running?"Auto Scale ready":last!=null&&last.Failed?"Steam launch unconfirmed":!ScalingEnabled?"Auto Scale saved   ·   Start with games is off":last!=null&&last.Running?"Lossless Scaling closed for this session":"Auto Scale saved   ·   Ready on focus"):g.ManualScaling?(running?"Lossless Scaling is open":g.AutoScaleScope?"Auto Scale saved   ·   Review loader":"Profile saved   ·   Manual start"):g.ReviewScaling?"FrameDeck won’t start the helper":exe==null?"Lossless Scaling installation unverified":
-                running?"Lossless Scaling is running":!enabled?"Automatic start is off":link.NeedsProof?"Waiting for gameplay":
-                last==null?"Ready to start with the game":last.Running?"Lossless Scaling has closed":
-                last.Failed?"Steam launch unconfirmed":last.Consumed?"Start requested from Steam":last.Next>DateTime.UtcNow?"Waiting to retry":"Checking startup";
-            hint.Text=g.RecompCrash?"Check Auto Scale in Lossless Scaling before the next launch.":link.ExternalOnly?"Lossless Scaling checks this game’s full path. Use borderless or windowed mode and check its overlay for generated FPS.":g.ReviewScaling?link.Issue+" A saved Auto Scale profile can still run when Lossless Scaling is open.":exe==null?"Check the Steam installation and your selected drives.":
-                last!=null?(recent?"Game matched":"Last match at "+last.Seen.ToLocalTime().ToString("HH:mm"))+"   ·   "+
-                    (running?"Check the overlay for generated frames.":!enabled?"Open Lossless Scaling manually.":last.Running?"Reopen manually to use it again this session.":last.Message):
-                !enabled?"Open Lossless Scaling manually or check Settings and Game watch.":
-                link.NeedsProof?"Keep the game in focus so FrameDeck can verify 3D activity from the saved EXE.":
-                running?"Waiting for the matching game window.":"FrameDeck will ask Steam to open Lossless Scaling once when this EXE gets focus.";
+            var status=ScalingStatus.Describe(link,issue,running,recent?last:null,DateTime.UtcNow);
+            state.Foreground=status.Warning?Amber:running?Green:White;
+            state.Text=status.Title;hint.Text=status.Detail;
         };
         updatePage();
     }

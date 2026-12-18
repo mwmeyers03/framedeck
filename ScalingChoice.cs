@@ -57,6 +57,26 @@ static partial class AutoInstall {
         catch(UnauthorizedAccessException){}
         return ScalingChoice.Paused;
     }
+    internal static bool CanKeep(string home,Game g){
+        var link=g.Scaling;
+        return g.Install!=null&&!g.BrowseOnly&&!g.Deferred&&!g.RecompCrash&&!g.HasEncore&&
+            !g.ListedManaged&&!g.RestoreOriginals&&link!=null&&link.Target>=30&&link.Target<=600&&
+            !Held(home,g)&&AllowsFocus(home,g,link);
+    }
+    // Pin an existing verified rule without closing the helper or editing XML.
+    internal static void Keep(string home,Game g,Lossless settings){
+        if(!CanKeep(home,g)||settings.Custom(g))
+            throw new IOException("Check the saved profile and automatic setup before keeping LSFG.");
+        var shown=g.Scaling;
+        var now=settings.InspectLink(g);
+        string binding=Binding(g,shown.File);
+        if(binding==null||now.Issue!=""||now.Target!=shown.Target||now.Stamp!=shown.Stamp||
+            now.ExternalOnly!=shown.ExternalOnly||now.NeedsProof!=shown.NeedsProof||
+            !String.Equals(shown.File,now.File,StringComparison.OrdinalIgnoreCase))
+            throw new IOException("The game or filter changed. Recheck the saved profile first.");
+        settings.RequireUnchanged(false);
+        ReplaceChoice(HoldPath(home,g),null,Encoding.UTF8.GetBytes(binding));
+    }
     internal static bool AllowsScaling(string home,Game g,string exe){
         var choice=Choice(home,g,exe);
         return choice==ScalingChoice.Auto||choice==ScalingChoice.PreferExternal;

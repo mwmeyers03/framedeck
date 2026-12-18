@@ -10,11 +10,34 @@ static class ScalingChoiceTests {
         throw new Exception("Allowed "+label);
     }
     internal static void Run(string home,Game g,string file,string exe){
+        var now=DateTime.UtcNow;
+        var auto=new ScalingLink{ExternalOnly=true,File=exe,Target=240};
+        var closed=new ScalingSession{Running=true};
+        Check(ScalingStatus.Describe(auto,"Paused",false,null,now).Warning&&
+            ScalingStatus.Describe(auto,"Paused",true,null,now).Detail.Contains("still run"),"open helper and permission stay independent");
+        Check(ScalingStatus.Describe(auto,"",false,closed,now).Title.Contains("Closed")&&
+            ScalingStatus.Describe(auto,"",false,new ScalingSession{Failed=true},now).Warning,"closed and failed session");
+        Check(ScalingStatus.Describe(auto,"",false,null,now).Title.Contains("Ready")&&
+            ScalingStatus.Describe(auto,"",true,null,now).Detail.Contains("overlay"),"focus readiness and output check");
         var ls=new Lossless(file);
         var watch=new InstallWatch{Drives=new[]{Path.GetPathRoot(g.Root)}};
         string marker=Path.Combine(home,"skip-"+g.AppId+".txt");
         var link=g.Scaling;
         Check(link.Ready&&!AutoInstall.Held(home,g),"clean fixture");
+        Check(AutoInstall.CanKeep(home,g),"offer existing profile");
+        var before=File.ReadAllBytes(file);
+        File.SetAttributes(file,FileAttributes.ReadOnly);
+        try{AutoInstall.Keep(home,g,ls);}
+        finally{File.SetAttributes(file,FileAttributes.Normal);}
+        Check(!AutoInstall.CanKeep(home,g)&&AutoInstall.Choice(home,g,exe)==ScalingChoice.PreferExternal&&
+            File.ReadAllBytes(file).SequenceEqual(before),"pin an existing rule without XML changes");
+        Reject(()=>AutoInstall.Keep(home,g,ls),"overwriting preference");
+        AutoInstall.Hold(home,g,false);
+        File.AppendAllText(file," ");
+        Reject(()=>AutoInstall.Keep(home,g,ls),"stale settings");
+        File.WriteAllBytes(file,before);
+        Check(!File.Exists(marker),"stale settings do not pin");
+        Console.WriteLine("PASS keep existing LSFG without a helper restart or XML writes, stale snapshot and hold safeguards");
         Action fail=delegate{throw new IOException("simulated XML write failure");};
         Action commit=delegate{
             Check(AutoInstall.Held(home,g)&&!AutoInstall.AllowsFocus(home,g,link),"plain pause during commit");
@@ -41,6 +64,7 @@ static class ScalingChoiceTests {
         g.Install.Build=build;
         var install=g.Install;
         g.Install=null;g.QueuedForScaling=install;g.AutoScaleScope=true;
+        Check(!watch.Includes(g)&&watch.Includes(g,true),"queued install has no ordinary watch permission");
         g.ReadProfile(ls);
         Check(g.Scaling.ExternalOnly&&AutoInstall.AllowsFocus(home,g,g.Scaling)&&
             !AutoInstall.AllowsObservation(home,g,exe),"queued install retains external hint only");
@@ -69,7 +93,10 @@ static class ScalingChoiceTests {
             Reject(()=>AutoInstall.SaveManual(home,g,ls,renamed,false,commit),"wrong executable");
             var old=install.Launcher;
             install.Launcher=new LauncherEntry{Store="GOG",Id="different"};
-            Check(!AutoInstall.AllowsFocus(home,g,link),"different storefront");
+            Check(!AutoInstall.AllowsFocus(home,g,link)&&!watch.Includes(g),"different storefront");
+            watch.Other=true;
+            Check(watch.Includes(g)&&!AutoInstall.AllowsFocus(home,g,link),"store scope does not override preference");
+            watch.Other=false;
             install.Launcher=old;
             g.Ambiguous=true;
             Check(!AutoInstall.AllowsFocus(home,g,link),"ambiguous game");

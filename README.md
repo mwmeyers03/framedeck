@@ -12,6 +12,17 @@ Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
 
+## Version 38 · Keep LSFG for a game
+
+Saving an Adaptive profile in FrameDeck or switching from Encore to LSFG now saves a preference for that game. To keep an existing verified profile, choose **Game setup → Keep LSFG**. This changes only the local preference. Lossless Scaling can stay open. FrameDeck preserves the choice through updates when the store, installation and rendering executable still match.
+
+- **Start Lossless Scaling with games** still works for eligible watched games. For protected games, **Auto LSFG for all games** must also be enabled. Only Lossless Scaling checks the game window. Hardware, drive and conflict checks still apply.
+- **Keeping LSFG** means FrameDeck will leave the generator choice alone. The startup panel shows when it can ask Steam to open the app. Check the overlay during gameplay to verify output.
+- **Remove profile** pauses automatic setup for that game. Earlier pauses stay in effect. If an executable moves, check the path and save the correct profile again. FrameDeck keeps the pause until you make a choice.
+- **Resume auto** lets FrameDeck choose again on a fresh scan. If automatic mod installation is enabled, it may replace the profile with an eligible mod. When Auto setup is off, **Clear choice** forgets the preference and leaves Auto setup off.
+
+The separate option to open Lossless Scaling at FrameDeck startup still applies. Any matching Auto Scale rule in Lossless Scaling can run while the app is open.
+
 ## Version 37 · Review shared games
 
 Press **Ctrl+K** and search for **Shared games**, or open **Settings → Libraries & tools → Shared games**. Search by game, executable or folder. **Show only items to check** puts missing paths, ambiguous installs and paused automatic setup in one list. Use **Game setup** for a recognized title. An exact match confirms the saved filter. Check the Lossless Scaling overlay in gameplay to verify output.

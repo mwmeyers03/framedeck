@@ -23,7 +23,7 @@ sealed class SharedEntry {
 }
 
 partial class Lossless {
-    internal SharedEntry[] SharedEntries(IEnumerable<Game> games,Func<Game,bool> paused=null){
+    internal SharedEntry[] SharedEntries(IEnumerable<Game> games,Func<Game,string,ScalingChoice> preference=null){
         if(sharedBlocked)return new SharedEntry[0];
         var inventory=games.Where(g=>!g.Deferred&&!g.Desktop&&g.Root!=null&&
             (g.Install!=null||g.QueuedForScaling!=null)).ToArray();
@@ -44,6 +44,7 @@ partial class Lossless {
                 continue;
             }
             Game game=row.Game=roots[0];row.Name=game.Name;
+            var choice=preference==null?ScalingChoice.Auto:preference(game,file);
             if(game.Incomplete){
                 row.Status="Incomplete scan";row.Detail="Rescan this installation before reviewing its filter.";
             }else if(game.ScannedBinary(file)==null){
@@ -53,13 +54,16 @@ partial class Lossless {
                 row.Status="Needs review";row.Detail=game.Scaling.Issue;
             }else if(game.Scaling==null||!game.Scaling.Shared||!Equal(file,game.Scaling.File)||game.Scaling.Target!=SharedTarget(0)){
                 row.Status="Refreshing";row.Detail="The saved profile and the latest library check differ. Reopen this view after the next check.";
-            }else if(paused!=null&&paused(game)){
+            }else if(choice==ScalingChoice.PathChanged){
+                row.Status="Check choice";
+                row.Detail="The saved LSFG choice points to a different installation or executable. Check the profile before saving it again.";
+            }else if(choice==ScalingChoice.Paused){
                 row.Status="Auto setup paused";
                 row.Detail="The saved rule still works when Lossless Scaling is open. Open it directly to keep your choice. Resume auto lets FrameDeck choose a generator again.";
             }else if(game.Scaling.NeedsProof){
                 row.Status="Needs gameplay";row.Detail="Focus the game during play so FrameDeck can check which executable renders it.";
             }else{
-                row.Review=false;row.Status="In library";
+                row.Review=false;row.Status=choice==ScalingChoice.PreferExternal?"Keeping LSFG":"In library";
                 row.Detail=game.QueuedForScaling!=null?"A Steam update is queued. The existing external rule remains available.":
                     game.Scaling.ExternalOnly?"Only Lossless Scaling matches the game window. FrameDeck leaves the game files alone.":
                     "The scanned executable matches this shared filter. Check the Lossless Scaling overlay during play to verify output.";
@@ -150,7 +154,7 @@ partial class Deck {
         try{
             if(!File.Exists(Lossless.FileName)){Notify("Open Lossless Scaling and save its settings first.");return;}
             var settings=new Lossless(Lossless.FileName);
-            using(var dialog=new SharedReview(settings,settings.SharedEntries(games,g=>!String.IsNullOrEmpty(g.AppId)&&g.AppId.All(Char.IsDigit)&&AutoInstall.Held(Home,g)))){
+            using(var dialog=new SharedReview(settings,settings.SharedEntries(games,(g,file)=>AutoInstall.Choice(Home,g,file)))){
                 dialog.ShowDialog(this);
                 if(diskStopped||busy||IsDisposed)return;
                 if(dialog.OpenHelper)OpenScalingApp();

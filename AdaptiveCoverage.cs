@@ -51,8 +51,7 @@ static class AdaptiveCoverage {
         return exe;
     }
     internal static bool Scope(string home,InstallWatch watch,Game g,Lossless ls){
-        if(watch==null||ls==null||g.Install==null&&g.QueuedForScaling==null||g.Root==null||g.BrowseOnly||
-            g.Deferred||g.Launcher!=null&&!watch.Other||!watch.Drives.Any(d=>Catalog.Under(g.Root,d))||
+        if(watch==null||ls==null||!watch.Includes(g,true)||g.Deferred||
             String.IsNullOrEmpty(g.AppId)||!g.AppId.All(Char.IsDigit)||g.TuningPaused)return false;
         return !AutoInstall.Held(home,g)||AutoInstall.AllowsScaling(home,g,ls.OwnedPath(g));
     }

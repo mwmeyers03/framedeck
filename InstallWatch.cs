@@ -40,9 +40,13 @@ sealed class InstallWatch {
         if(File.Exists(exclusions))roots=roots.Except(File.ReadAllLines(exclusions),StringComparer.OrdinalIgnoreCase).ToArray();
         return roots;
     }
+    internal bool Includes(Game g,bool allowQueued=false){
+        return g!=null&&!g.BrowseOnly&&(g.Launcher==null||Other)&&(g.Install!=null||allowQueued&&g.QueuedForScaling!=null)&&
+            g.Root!=null&&Drives.Any(d=>Catalog.Under(g.Root,d));
+    }
     internal static bool Allowed(string home,Game g){
         var watch=Load(home);
-        return watch!=null&&!g.BrowseOnly&&(g.Launcher==null||watch.Other)&&g.Install!=null&&g.Root!=null&&watch.Drives.Any(d=>Catalog.Under(g.Root,d));
+        return watch!=null&&watch.Includes(g);
     }
     internal static InstallWatch Load(string home){
         var scope=Scope(home);if(scope.Length==0)return null;

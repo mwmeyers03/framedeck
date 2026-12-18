@@ -183,6 +183,28 @@ sealed class ScalingSession {
     }
 }
 
+sealed class ScalingStatus {
+    internal readonly string Title,Detail;
+    internal readonly bool Warning;
+    ScalingStatus(string title,string detail,bool warning=false){Title=title;Detail=detail;Warning=warning;}
+    internal static ScalingStatus Describe(ScalingLink link,string issue,bool running,ScalingSession session,DateTime now){
+        if(issue!="")return new ScalingStatus(running?"Lossless Scaling is open   ·   Auto start paused":"Automatic start paused",
+            issue+(running?" Existing Auto Scale rules can still run.":""),true);
+        if(running)return new ScalingStatus("Lossless Scaling is open",
+            "Use borderless or windowed mode. Check the overlay during play for generated frames.");
+        if(session!=null){
+            if(session.Running)return new ScalingStatus("Closed for this session","Open Lossless Scaling directly to use it again before restarting the game.");
+            if(session.Failed)return new ScalingStatus("Steam launch unconfirmed","Check that Steam is signed in and Lossless Scaling is installed.",true);
+            if(session.Consumed)return new ScalingStatus("Start requested from Steam","Waiting for Lossless Scaling to open.");
+            if(session.Next>now)return new ScalingStatus("Waiting to retry",session.Message,true);
+        }
+        if(link.NeedsProof)return new ScalingStatus("Waiting for gameplay","Keep the game in focus so FrameDeck can verify 3D activity from the saved executable.");
+        return new ScalingStatus("Ready to start with the game",link.ExternalOnly?
+            "FrameDeck can ask Steam to open Lossless Scaling. The app checks the game window against its saved path.":
+            "FrameDeck can ask Steam to open Lossless Scaling once when the game gets focus.");
+    }
+}
+
 partial class Deck {
     // Refresh only the profile bindings when Lossless Scaling saves preferences.
     // Never run Auto setup or a full library scan in response to an XML edit.
@@ -329,6 +351,11 @@ partial class Deck {
             if(session.Failed)Notify(session.Message);
         }
     }
+    static bool CanHint(string home,InstallWatch watch,Game g,ScalingLink link){
+        return link!=null&&g.AutoScaleScope&&(link.ExternalOnly||link.NeedsProof)&&
+            AdaptiveCoverage.Active(home,watch)&&!g.TuningPaused&&AutoInstall.AllowsFocus(home,g,link)&&
+            (g.QueuedForScaling!=null?watch.Includes(g,true):InstallWatch.Allowed(home,g));
+    }
     void EnsureLossless(){
         if(checkingScale||readingProfiles||diskStopped||busy||finder!=null||!Enabled||steamWatch==null)return;
         CheckRequests();
@@ -352,8 +379,7 @@ partial class Deck {
         if(hint!=null){
             // No game module access or file edits. Lossless Scaling alone
             // resolves the window against the exact full path in its settings.
-            if(ScalingApp.Pending||Lossless.Running("LosslessScaling")||!AdaptiveCoverage.Active(Home,steamWatch)||
-                !(hint.QueuedForScaling!=null?steamWatch.Drives.Any(d=>Catalog.Under(hint.Root,d)):InstallWatch.Allowed(Home,hint))||!AutoInstall.AllowsFocus(Home,hint,link)||hint.TuningPaused||
+            if(ScalingApp.Pending||Lossless.Running("LosslessScaling")||!CanHint(Home,steamWatch,hint,link)||
                 profileWrite!=File.GetLastWriteTimeUtc(Lossless.FileName))return;
             string confirmKey;Game confirmHint;
             Compare.ExternalFocus(games,out confirmKey,out confirmHint);

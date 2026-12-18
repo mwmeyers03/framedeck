@@ -99,8 +99,10 @@ static class SharedScalingTests {
         first.ReadProfile(ls);second.ReadProfile(ls);
         var review=ls.SharedEntries(new[]{first,second,desktop});
         Check(review.Length==2&&review.All(row=>!row.Review&&row.Game!=null),"shared report uses exact scanned paths");
-        var held=ls.SharedEntries(new[]{first,second},g=>g==second);
+        var held=ls.SharedEntries(new[]{first,second},(g,path)=>g==second?ScalingChoice.Paused:ScalingChoice.Auto);
         Check(held[0].Game==second&&held[0].Review&&held[0].Status=="Auto setup paused"&&!held[1].Review,"manual hold stays visible");
+        var pins=ls.SharedEntries(new[]{first,second},(g,path)=>g==second?ScalingChoice.PathChanged:ScalingChoice.PreferExternal);
+        Check(pins[0].Status=="Check choice"&&pins[0].Review&&pins[1].Status=="Keeping LSFG"&&!pins[1].Review,"pinned and changed choices");
         var single=ls.SharedEntries(new[]{first,desktop});
         Check(single[0].Game==null&&single[0].Review&&single[0].File==paths[1]&&single[0].Status=="Outside library","outside library retained as read-only");
         var duplicate=ls.SharedEntries(new[]{first,second,second});

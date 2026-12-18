@@ -24,6 +24,17 @@ partial class Deck {
         System.Windows.Automation.AutomationProperties.SetName(button,label+"   "+verb);
         Put(parent,Pair(text,button));
     }
+    void KeepScaling(Game g){
+        if(busy||checkingLaunch||diskStopped||Selected!=g)return;
+        try{
+            AutoInstall.Keep(Home,g,new Lossless(Lossless.FileName));
+            RefreshDetails(false);
+            Notify("Keeping LSFG for "+g.Name+". You can change that in Game setup.");
+        }catch(Exception ex){
+            if(Game.DiskFault(ex))HaltMonitoring();
+            else Notify("Couldn’t keep LSFG. "+ex.Message);
+        }
+    }
     void GameSetup(Game g){
         var options=Stack();
         var current=Stack();Put(below,Box(current,19));
@@ -78,6 +89,8 @@ partial class Deck {
                 "Use Adaptive in windowed or borderless mode. A target is a goal. Disable any other frame generator first.",
                 g.External!=""?"Manage profile":"Set up LSFG",()=>OpenLossless(null,null),options.Children.Count==0);
         }
+        if(AutoInstall.CanKeep(Home,g))
+            SetupRow(options,"Generator preference","Keep this game on LSFG through updates. Your startup settings still apply.","Keep LSFG",()=>KeepScaling(g));
         if(g.External==""&&!g.HasEncore&&!managed&&g.OtherGenerator)
             SetupRow(options,"Other frame generator detected","Disable the other generator and rescan before adding Lossless Scaling. Running two at once can cause stutter.","Rescan",Scan);
         SetupRow(options,"Benchmark report","Read existing frame timings from a CSV without installing a mod or changing the game.","Analyze CSV",()=>AnalyzeFrames(g));
@@ -86,7 +99,15 @@ partial class Deck {
         }
         if(undo.Enabled||remove.Enabled||CanResume(g)){
             Gap(below);var changes=Stack();Put(below,Box(changes,19));
-            if(undo.Enabled||CanResume(g))SetupRow(changes,"Previous settings","Review the change before applying it.",undo.Text,()=>UndoProfile(g));
+            if(CanResume(g)){
+                var choice=AutoInstall.Choice(Home,g,g.Scaling==null?null:g.Scaling.File);
+                string title=choice==ScalingChoice.PreferExternal?"Keeping LSFG":choice==ScalingChoice.PathChanged?"Check saved LSFG choice":"Automatic setup paused";
+                string detail=choice==ScalingChoice.PreferExternal?"FrameDeck keeps this generator through updates. Resume auto lets it choose again.":
+                    choice==ScalingChoice.PathChanged?"The saved choice no longer matches. Review the profile and save it again, or let FrameDeck choose.":
+                    "Resume auto lets FrameDeck choose a generator on the next scan.";
+                if(!AutoInstall.Enabled(Home))detail="Clear this preference to let FrameDeck choose again if you enable Auto setup.";
+                SetupRow(changes,title,detail,undo.Text,ResumeAuto);
+            }else if(undo.Enabled)SetupRow(changes,"Previous settings","Review the change before applying it.",undo.Text,()=>UndoProfile(g));
             if(remove.Enabled)SetupRow(changes,"Remove installed mod","Move managed files into a backup after closing the game.","Remove mod",()=>Remove(null,null));
         }
         if(open.Enabled){Gap(below);var folder=Stack();Put(below,Box(folder,17));

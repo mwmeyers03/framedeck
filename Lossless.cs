@@ -232,9 +232,10 @@ partial class Lossless {
     }
     // Try the exact edit on an isolated copy. A failed switch must not turn
     // off Encore just to discover a disabled profile or an incompatible XML schema.
-    internal void RequireUnchanged(){
-        if((File.GetAttributes(path)&FileAttributes.ReadOnly)!=0||!initial.SequenceEqual(ReadSettings(path)))
-            throw new IOException("Lossless Scaling settings changed or are read-only. Review the file before switching generators.");
+    internal void RequireUnchanged(bool writing=true){
+        if(writing&&(File.GetAttributes(path)&FileAttributes.ReadOnly)!=0)
+            throw new IOException("Lossless Scaling settings are read-only. Review the file before switching generators.");
+        if(!initial.SequenceEqual(ReadSettings(path)))throw new IOException("Lossless Scaling settings changed. Review this profile again.");
     }
     internal int PreferredTarget(Game g,int display){return OwnedTarget(g)??SharedTarget(display);}
     internal void PreviewFallback(Game g,string exe,int target){
@@ -426,7 +427,7 @@ class Fallback:FlowDialog {
                 "Remove this game from Auto Scale and pause its automatic setup? Other games keep their settings.":
                 "Target "+rate+" FPS for "+game.Name+" whenever Lossless Scaling is running and this game has focus? "+
                 (manual?"Only the external profile changes. It persists across sessions.":"Any active managed SM86 mode will be switched off.")+
-                " Keep other generation off. A backup of the scaling settings will be saved.\n\n"+exe,deleting?"Remove":"Save profile"))return;
+                " FrameDeck will keep LSFG for this game. Existing startup settings apply. Keep other generation off. A backup of the scaling settings will be saved.\n\n"+exe,deleting?"Remove":"Save profile"))return;
             int old=!manual&&Package.Managed(game)?game.Current:0;
             bool changed=false;
             try{
@@ -439,7 +440,8 @@ class Fallback:FlowDialog {
                 throw;
             }
             game.Inspect();game.ReadProfile(new Lossless(Lossless.FileName));permission.IsChecked=false;Reload();
-            Feedback((deleting?"Profile removed":"Profile saved")+" with backup. Reopen Lossless Scaling to load the change.",Mint);
+            Feedback(deleting?"Profile removed with backup. Automatic setup is paused for this game.":
+                "Profile saved with backup. FrameDeck will keep LSFG for this game. You can change that in Game setup.",Mint);
         }catch(Exception ex){Feedback(ex.Message,Gold);}
     }
 }
