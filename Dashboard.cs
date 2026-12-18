@@ -371,7 +371,7 @@ partial class Deck {
         }
     }
     void UpdateDashboard(){
-        try{if(diskStopped)return;if(page==0&&updatePage!=null)updatePage();else if(page==1)UpdateLaunchers();}
+        try{if(page==2){RefreshHealth();return;}if(diskStopped)return;if(page==0&&updatePage!=null)updatePage();else if(page==1)UpdateLaunchers();}
         catch(Exception ex){Notify(ex.Message);if(Game.DiskFault(ex))HaltMonitoring();}
     }
     static string SizeLabel(int[] size){return size!=null&&size.Length==2?size[0]+" × "+size[1]:"—";}
@@ -606,19 +606,53 @@ partial class Deck {
         AutomationProperties.SetName(toggle,name+(on?" enabled":" disabled"));
         Put(parent,Pair(CopyBlock(name,info),toggle));
     }
+    TextBlock healthTitle,healthDetail;
+    readonly Dictionary<int,Button> healthButtons=new Dictionary<int,Button>();
+    void HealthButton(Grid row,int column,int which,string label,string tip,Brush color){
+        var labelPanel=Stack();
+        Put(labelPanel,Txt("",19,color,true));Gap(labelPanel,2);
+        Put(labelPanel,Txt(label,12,Muted));
+        var b=Btn("",null,()=>HealthFilter(which),false,false,tip);
+        b.Content=labelPanel;b.Background=Dark;b.HorizontalContentAlignment=HorizontalAlignment.Left;
+        b.Padding=new Thickness(12,8,8,8);b.Margin=new Thickness(column==0?0:6,0,0,0);
+        row.ColumnDefinitions.Add(new ColumnDefinition());Grid.SetColumn(b,column);Put(row,b);
+        healthButtons[which]=b;
+    }
+    void RefreshHealth(){
+        if(healthTitle==null)return;
+        string state=health.State(DateTime.UtcNow,steamWatch!=null,diskStopped,lastGame!=null,polling||busy);
+        healthTitle.Text="Game watch    ·    "+state;
+        healthTitle.Foreground=state=="Watching"?Green:state=="Check failed"||state=="Check overdue"||diskStopped?Amber:Purple;
+        healthDetail.Text=health.Summary();
+        foreach(var pair in healthButtons){
+            int count=games.Count(g=>HealthMatch(g,pair.Key));
+            var button=pair.Value;
+            var block=(TextBlock)((StackPanel)button.Content).Children[0];
+            string number=!inventoryLoaded||diskStopped?"—":count.ToString();
+            if(block.Text!=number){
+                block.Text=number;
+                AutomationProperties.SetName(button,filterNames[pair.Key]+" "+number);
+            }
+            button.IsEnabled=inventoryLoaded&&!busy&&!diskStopped&&count>0;
+        }
+    }
     void SettingsPage(){
         GlobalTitle("Settings","Automation applies across eligible offline games. A game you’ve paused stays paused.");
+        var status=Stack();Put(globalBody,Box(status,18));Gap(globalBody);
+        Put(status,healthTitle=Txt("",15,Purple,true));Gap(status,5);
+        Put(status,healthDetail=Txt("",13,Muted));Gap(status,14);
+        var totals=new Grid();Put(status,totals);healthButtons.Clear();
+        HealthButton(totals,0,VerifiedFilter,"Encore verified","Verified installation files. Check in-game activation during play.",Green);
+        HealthButton(totals,1,MatchedFilter,"LSFG matched","A profile matches the game. Actual frame generation requires gameplay evidence.",Green);
+        HealthButton(totals,2,WaitingFilter,"Needs gameplay","Play normally to let FrameDeck identify the rendering process.",Purple);
+        HealthButton(totals,3,ReviewFilter,"Needs review","See conflicting profiles, unverified installations and launcher errors.",Amber);
+        RefreshHealth();
         var controls=Stack();Put(globalBody,Box(controls,23));
         bool auto=AutoInstall.Read(Home)!=null;
         SettingRow(controls,"Auto setup",auto&&!AutoInstall.Full(Home)?"Legacy mode is enabled. Select On to upgrade or turn it off.":"Select a compatible frame generator when scanning your libraries.",auto,()=>ToggleAuto(null,null),true);
         SettingRow(controls,"Watch Steam installs",WatchDescription(),steamWatch!=null,ToggleWatch);
         SettingRow(controls,"Watch non-Steam games","Watch RecompLauncher, GOG, Epic, Ubisoft, Xbox and supported game folders.",steamWatch!=null&&steamWatch.Other,ToggleStores);
         SettingRow(controls,"Start Lossless Scaling with games","Ask Steam to open it once per game session for verified LSFG profiles. Requires Auto setup and Game watch.",ScalingEnabled,ToggleScaling);
-        int review=games.Count(x=>x.ReviewScaling);
-        if(review>0){
-            var check=Btn("Check LSFG   ·   "+review,"\uE946",ShowScaling);
-            check.HorizontalAlignment=HorizontalAlignment.Left;check.Margin=new Thickness(0,10,0,0);Put(controls,check);
-        }
         SettingRow(controls,"Neural Rendering tests","Compare on and off during gameplay, then save the better result.",Neural.Enrolled&&AutoNR.Enabled,()=>ToggleNeural(null,null));
         SettingRow(controls,"Auto DLSS","Find the highest tested quality that reaches 240 FPS. Requires Neural Rendering tests.",Quality.Enabled,()=>{
             if(!Quality.Enabled&&!Ask("Enable automatic model and scale changes for managed offline Encore games?","Auto DLSS"))return;
@@ -640,7 +674,7 @@ partial class Deck {
         Put(row,Btn("NVIDIA App","\uE8A7",()=>OpenNvidia(null,null)));
         Put(row,Btn("Encore guide","\uE8A7",()=>System.Diagnostics.Process.Start("https://github.com/SilyNoMeta/rtx-encore/blob/v2.7.0/docs/SETTINGS.md")));
         foreach(Button b in row.Children)b.Margin=new Thickness(0,0,9,4);
-        Gap(globalBody);Put(globalBody,Txt("FrameDeck 19    ·    Ctrl + 1–4 for game tabs    ·    Ctrl + F to search    ·    F5 to rescan    ·    Esc to go back",12,Muted));
+        Gap(globalBody);Put(globalBody,Txt("FrameDeck 20    ·    Ctrl + 1–4 for game tabs    ·    Ctrl + F to search    ·    F5 to rescan    ·    Esc to go back",12,Muted));
     }
     readonly TextBlock[] launcherConfig=new TextBlock[2],launcherReading=new TextBlock[2];
     void LauncherPage(){

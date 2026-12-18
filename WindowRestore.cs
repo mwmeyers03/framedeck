@@ -29,12 +29,18 @@ partial class Deck {
     }
     void StartWake(){
         if(wake==null)return;
+        try{idleListener=new IdleRequest(()=>BeginInvoke(new Action(TryIdleExit)));}
+        catch(Exception){Notify("Idle exit unavailable for this session.");}
+        try{pulse=new WatchPulse();PublishPulse();}
+        catch(Exception){Notify("External health checks unavailable for this session.");}
         wakeRegistration=ThreadPool.RegisterWaitForSingleObject(wake,delegate(object state,bool timeout){
             try{BeginInvoke(new Action(RestoreDeck));}
             catch(InvalidOperationException){} // The window has already closed.
         },null,Timeout.Infinite,false);
     }
     void StopWake(){
+        if(pulse!=null)pulse.Dispose();
+        if(idleListener!=null)idleListener.Dispose();
         if(wakeRegistration!=null)wakeRegistration.Unregister(null);
     }
     protected override void SetVisibleCore(bool value){

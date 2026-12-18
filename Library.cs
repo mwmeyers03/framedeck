@@ -78,6 +78,8 @@ partial class Deck : Form {
         Notify("Disk error. Monitoring stopped. Exclude the affected drive before scanning again.");
     }
     void WatchGame(object sender,EventArgs e){
+        PublishPulse();
+        if((busy||diskStopped)&&view!=null&&Visible&&page==2)RefreshHealth();
         if(busy||diskStopped)return;
         PollRecomp();
         if(view!=null&&Visible&&finder==null)UpdateDashboard();
@@ -239,11 +241,12 @@ partial class Deck : Form {
                 try{
                     string steam=DefaultRoot(),drive=Path.GetPathRoot(steam);
                     if(!File.Exists(prefs)||File.ReadAllLines(prefs).Contains(drive,StringComparer.OrdinalIgnoreCase)){
+                        health.Failed=true;watchStatus="Select Drives to confirm the library before watching.";
                         Notify("Choose Drives to load your library.");return;
                     }
                     drives=steamWatch==null?new List<string>{drive}:steamWatch.Drives.ToList();primaryOnly=true;
                     LoadLibrary(true);
-                }catch(Exception ex){Notify(ex.Message);}
+                }catch(Exception ex){health.Failed=true;if(Game.DiskFault(ex))HaltMonitoring();Notify(ex.Message);}
                 return;
             }
             drives=Catalog.Volumes();
@@ -300,6 +303,7 @@ partial class Deck : Form {
     }
     void LoadLibrary(bool trayStartup){
         if(busy)return;
+        inventoryLoaded=false;
         var warnings=new List<string>();
         profileWrite=File.GetLastWriteTimeUtc(Lossless.FileName);
         var roots=new List<string>(drives);var folders=new List<string>(extra);
@@ -324,7 +328,7 @@ partial class Deck : Form {
             worker.Dispose();
             if(IsDisposed)return;
             games=e.Error==null?(List<Game>)e.Result:new List<Game>();
-            if(e.Error==null)diskStopped=false;
+            if(e.Error==null){diskStopped=false;inventoryLoaded=true;}
             else if(Game.DiskFault(e.Error))HaltMonitoring();
             else if(steamWatch!=null){steamWatch=null;watchStatus="Review your library before enabling Steam watch again.";MarkWatchReady(false);}
             busy=false;BusyState();
@@ -339,7 +343,7 @@ partial class Deck : Form {
         g.ListedManaged=!g.Deferred&&!g.HasEncore&&g.Dir!=null&&
             (g.Current!=0||g.CanChange||Package.Managed(g));
     }
-    static bool VerifiedEncore(Game g){
+    internal static bool VerifiedEncore(Game g){
         return g!=null&&g.HasEncore&&!g.Blocked&&!g.Deferred&&!g.Incomplete&&g.Info.Eligible;
     }
     void RefreshGame(Game g){
@@ -533,6 +537,12 @@ partial class Deck : Form {
         Execute(g,delegate{AutoInstall.Hold(Home,g,true);return "Automatic installation paused for this title. Backup saved in\n"+Package.Remove(g);});
     }
     [STAThread] public static void Main(){
+        var args=Environment.GetCommandLineArgs().Skip(1).ToArray();
+        if(args.Contains("--check")||args.Contains("--exit-if-idle")||args.Contains("--status")){
+            Environment.ExitCode=args.Length!=1?2:args[0]=="--check"?
+                MonitorHealth.Bounded(MonitorHealth.Check,45000):MonitorHealth.Bounded(()=>IdleRequest.Contact(args[0]=="--exit-if-idle"),6000);
+            return;
+        }
         // Keep the v7 event name so older shortcuts wake the current monitor.
         bool first;
         using(var signal=new System.Threading.EventWaitHandle(false,System.Threading.EventResetMode.AutoReset,@"Local\FrameDeck7.Open",out first)){

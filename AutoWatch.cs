@@ -9,14 +9,16 @@ partial class Deck {
     InstallWatch steamWatch;
     DateTime watchDue;
     bool polling;
+    bool inventoryLoaded;
     System.Threading.EventWaitHandle watchReady;
     void MarkWatchReady(bool ready){
         if(!ready){
+            health.Failed=true;
             if(watchReady!=null){watchReady.Dispose();watchReady=null;}
             return;
         }
         if(watchReady==null)watchReady=new System.Threading.EventWaitHandle(true,System.Threading.EventResetMode.ManualReset,
-            @"Local\FrameDeck.GameWatch19."+System.Diagnostics.Process.GetCurrentProcess().Id);
+            @"Local\FrameDeck.GameWatch20."+System.Diagnostics.Process.GetCurrentProcess().Id);
     }
     string watchStatus="",lastReport="";
     void LoadWatch(){
@@ -33,6 +35,7 @@ partial class Deck {
         if(!AutoInstall.Full(Home)){Notify("Turn on Auto setup first, then enable Steam watch.");return;}
         if(!Ask("Watch new and updated Steam games on "+String.Join(", ",drives)+" while FrameDeck is running?\n\nEligible offline single-player games can receive the verified third-party Encore DLL. Other eligible games can get an external LSFG profile. Lossless Scaling may restart. Steam metadata cannot guarantee mod permission. Use only where permitted.\n\nCurrent completed builds are recorded without changes.","Watch Steam installs"))return;
         steamWatch=InstallWatch.Enable(Home,DefaultRoot(),drives);
+        health=new MonitorHealth();
         watchStatus=lastReport="";watchDue=DateTime.MinValue;
     }
     void ToggleStores(){
@@ -83,7 +86,7 @@ partial class Deck {
         ReportWatch(steamWatch.Status,false);
     }
     void PollSteam(){
-        if(steamWatch==null||polling||busy||diskStopped||finder!=null||!Enabled||DateTime.UtcNow<watchDue)return;
+        if(!inventoryLoaded||steamWatch==null||polling||busy||diskStopped||finder!=null||!Enabled||DateTime.UtcNow<watchDue)return;
         var current=steamWatch;var inventory=games;string common=DefaultRoot(),home=Home;
         watchDue=DateTime.UtcNow.AddSeconds(30);polling=true;
         var check=new BackgroundWorker();
@@ -98,6 +101,7 @@ partial class Deck {
             check.Dispose();polling=false;
             if(IsDisposed||steamWatch!=current||diskStopped||busy||games!=inventory)return;
             if(e.Error!=null){WatchError(e.Error);return;}
+            health.Record(DateTime.UtcNow,e.Result==null);
             if(e.Result==null)return;
             MarkWatchReady(true);
             var queue=(List<SteamInstall>)e.Result;

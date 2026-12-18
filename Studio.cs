@@ -405,7 +405,22 @@ partial class Deck {
         var current=RunningGame();
         if(current!=null&&current!=Selected)ShowGame(current,0);else UpdateDashboard();
     }
-    readonly string[] filterNames={"All games","Mod installed","Ready to install","DLSS detected","Blocked","Cached only","LSFG profiles","Encore installed","Configured","Encore ready","Non-Steam games","Check LSFG","RecompLauncher"};
+    const int ReviewFilter=13,WaitingFilter=14,MatchedFilter=15,VerifiedFilter=16;
+    readonly string[] filterNames={"All games","Mod installed","Ready to install","DLSS detected","Blocked","Cached only","LSFG profiles","Encore installed","Configured","Encore ready","Non-Steam games","Check LSFG","RecompLauncher","Needs review","Waiting for gameplay","Matched LSFG profiles","Verified Encore"};
+    internal static bool HealthMatch(Game g,int which){
+        bool review=g.ReviewScaling||g.RecompCrash||g.RecompListing||g.HasEncore&&!VerifiedEncore(g);
+        switch(which){
+            case ReviewFilter:return review;
+            case WaitingFilter:return !review&&g.Scaling!=null&&g.Scaling.NeedsProof;
+            case MatchedFilter:return !review&&g.Scaling!=null&&g.Scaling.Ready;
+            case VerifiedFilter:return !review&&VerifiedEncore(g);
+            default:return true;
+        }
+    }
+    void HealthFilter(int which){
+        if(busy||diskStopped)return;
+        Navigate(0);filter=which;filling=true;search.Clear();filling=false;Filter();
+    }
     System.Windows.Controls.Primitives.Popup openMenu;
     void ActionsMenu(Button anchor,IEnumerable<Tuple<string,Action>> choices){
         var panel=Stack();panel.Resources=view.Resources;panel.SetValue(TextBlock.FontFamilyProperty,new Media.FontFamily("Segoe UI"));
@@ -416,7 +431,9 @@ partial class Deck {
             ((StackPanel)b.Content).HorizontalAlignment=HorizontalAlignment.Left;
             Put(panel,b);
         }
-        var popup=new System.Windows.Controls.Primitives.Popup{PlacementTarget=anchor,Placement=System.Windows.Controls.Primitives.PlacementMode.Bottom,AllowsTransparency=true,StaysOpen=false,Child=Box(panel,6,Surface,10),VerticalOffset=5};
+        var choicesView=new ScrollViewer{Content=panel,MaxHeight=Math.Min(420,Math.Max(150,view.ActualHeight-260)),
+            VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,Focusable=false};
+        var popup=new System.Windows.Controls.Primitives.Popup{PlacementTarget=anchor,Placement=System.Windows.Controls.Primitives.PlacementMode.Bottom,AllowsTransparency=true,StaysOpen=false,Child=Box(choicesView,6,Surface,10),VerticalOffset=5};
         panel.AddHandler(Button.ClickEvent,new RoutedEventHandler(delegate{popup.IsOpen=false;}),true);
         panel.PreviewKeyDown+=delegate(object o,KeyEventArgs e){if(e.Key==Key.Escape){popup.IsOpen=false;anchor.Focus();e.Handled=true;}};
         openMenu=popup;popup.Closed+=delegate{if(openMenu==popup)openMenu=null;};
@@ -457,6 +474,7 @@ partial class Deck {
             var results=new List<Game>();int f=filter;
             foreach(var item in listings){
                 var g=item.Game;
+                if(f>=ReviewFilter&&!HealthMatch(g,f))continue;
                 bool installed=g.ListedManaged||g.HasEncore;
                 if(f==1&&!installed||f==2&&(!g.Ready&&!g.EncoreReady||g.External!="")||f==3&&!g.FoundSR&&!g.FoundFG||f==4&&(!g.FoundFG||g.Ready||g.EncoreReady||installed)||f==5&&!g.Deferred||f==6&&g.External==""||f==7&&!g.HasEncore||f==8&&!installed&&g.External==""&&!(g.Recomp&&g.RecompMode=="native")||f==9&&!g.EncoreReady||f==10&&g.Launcher==null&&!g.RecompListing||f==11&&!g.ReviewScaling||f==12&&!g.Recomp&&!g.RecompListing)continue;
                 if(item.Library.Matches(terms))results.Add(g);

@@ -8,6 +8,20 @@ Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
 
+## Version 20 · Game watch health
+
+Open **Settings** for the last completed inventory check, session count and interruptions over two minutes. A deliberate watch pause during a monitored game is excluded. The counters reset on restart. Select a count to view the corresponding games. **Needs review** groups conflicting profiles, failed RecompLauncher reports, uncertain locations and invalid Encore installs. **Needs gameplay** means the game process still needs to be observed. Verified files and matched profiles cannot establish that frames were generated.
+
+### Unattended checks
+
+Run one option at a time. Use a process runner with redirected standard output and wait for the exit code. These commands never open the dashboard or launch a game.
+
+* `--status` reads the same executable’s in-memory session counters. It flags a missing heartbeat after 15 seconds and an overdue inventory after two minutes. It reads no game files.
+* `--check` validates the saved watch scope, Steam inventory and configured store listings. It prints aggregate counts only and does not apply changes. It can read game drives. Skip it if a drive has reported an error. A successful check can include individual titles needing review.
+* `--exit-if-idle` requests a normal exit of the same build in the same Windows session. The running instance checks for a hidden, responsive, initialized watcher, pending work and known games. Requests expire after four seconds. If refused, defer the update. This command does not install or restart anything.
+
+Exit code 0 means the requested check or exit succeeded. Code 1 indicates a failed, incomplete or unhealthy check, 2 means disabled configuration or conflicting options, 3 means unavailable or busy, and 4 means timeout. The inventory deadline is 45 seconds. The other commands have a six-second deadline.
+
 ## Version 19 · RecompLauncher session evidence
 
 * **RecompLauncher sessions** in the tray or **Ctrl+K → RecompLauncher** opens the latest recorded game. FrameDeck checks local game-output logs in the background. It reads at most the last MiB per changed log. It does not upload logs or keep a second copy.

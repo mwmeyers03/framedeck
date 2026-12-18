@@ -297,6 +297,8 @@ class BenchTests {
         Console.WriteLine("PASS • dashboard timing, incomplete data, mixed frame generation, aliases and search");
     }
     public static void Main(string[] args){
+        if(args.Length==1&&(args[0]=="--status"||args[0]=="--exit-if-idle")){Deck.Main();return;}
+        MonitorHealthTests.Run();
         RecompTests.Run();ScalingTests.Run();global::RendererTests.Run();LauncherIndexTests.Run();DiscoveryTests.Run();InsightTests();SessionHistoryTests.Run();DashboardTests();
         RendererTests();
         GraphicsTests();

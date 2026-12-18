@@ -88,7 +88,7 @@ sealed class InstallWatch {
         w.Save(home);return w;
     }
     static string SteamRoot(string common){return Path.GetFullPath(Path.Combine(common,@"..\.."));}
-    internal List<SteamInstall> Snapshot(string common){
+    internal List<SteamInstall> Snapshot(string common,List<Game> notices=null){
         if(!Drives.Any(d=>Catalog.Under(common,d)))throw new IOException("Primary Steam library excluded.");
         var apps=Directory.GetParent(common).FullName;
         Game.CheckPath(apps);
@@ -120,7 +120,7 @@ sealed class InstallWatch {
                 if(entry!=null)result.Add(entry);
             }
         }
-        if(Other)result.AddRange(OtherStores.Read(common,Drives));
+        if(Other)result.AddRange(OtherStores.Read(common,Drives,notices));
         return result;
     }
     internal List<SteamInstall> Changes(List<SteamInstall> entries,List<Game> inventory=null){
