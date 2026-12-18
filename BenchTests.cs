@@ -153,7 +153,33 @@ class BenchTests {
         Check(LoadMeter.Limit(-1,95)=="Unknown"&&LoadMeter.Limit(97,94)=="Mixed","ambiguous signals");
         Console.WriteLine("PASS • live model and scale verification, CPU/GPU/cap paths, rollback, session guard and trial limits");
     }
+    static void GraphicsTests(){
+        string txt="\uFEFF[ScalabilityGroups]\r\nsg.ShadowQuality=1\r\nsg.EffectsQuality=3\r\nsg.ViewDistanceQuality=3\r\nsg.TextureQuality=3\r\n[/Script/Engine.GameUserSettings]\r\nResolutionSizeX=2560\r\n";
+        var v=GameGraphics.Parse(txt);var empty=new string[0];
+        foreach(string id in new[]{"2272250","2909400","1903340"}){
+            Check(GameGraphics.Pick(id,"GPU likely",v,empty)=="sg.EffectsQuality","protect medium shadows");
+            Check(GameGraphics.Pick(id,"CPU likely",v,empty)=="sg.ViewDistanceQuality","CPU route");
+            Check(!GameGraphics.Allowed(id,"sg.TextureQuality",3)&&!GameGraphics.Allowed(id,"sg.EffectsQuality",2),"quality floor");
+        }
+        Check(GameGraphics.Pick("0000","GPU likely",v,empty)==null,"unknown game");
+        string next=GameGraphics.Edit(txt,"sg.EffectsQuality",3,2);
+        Check(next.Contains("sg.EffectsQuality=2")&&GameGraphics.Edit(next,"sg.EffectsQuality",2,3)==txt,"exact INI round trip");
+        bool bad=false;try{GameGraphics.Parse(txt+"\n[ScalabilityGroups]\nsg.EffectsQuality=1");}catch(IOException){bad=true;}Check(bad,"duplicate sections");
+        v=new Dictionary<string,int>{{"ShadowQuality",4},{"VolumetricFogQuality",3},{"LevelOfDetail",1},{"TextureResolution",3}};
+        foreach(string label in new[]{"Mixed","Unknown","Cap / wait?","CPU likely"})Check(GameGraphics.Pick("3768760",label,v,empty)==null,"skip ambiguous loads and low detail");
+        var basis=new QualityRow{Actual="k/balanced",Request="k/game",Real=55,Output=220,Low=39,Tail=23,Measured=true,Limit="GPU likely"};
+        var trial=new GraphicsTrial();
+        Check(trial.Queue("3768760",basis,v)&&trial.Step.Name=="ShadowQuality"&&v["ShadowQuality"]==4,"one GPU step");
+        Check(trial.Queue("3768760",basis,v)&&trial.Step.Name=="VolumetricFogQuality"&&!trial.Queue("3768760",basis,v),"bounded fallback");
+        var result=new QualityRow{Actual=basis.Actual,Request=basis.Request,Real=61,Output=244,Low=42,Tail=22};
+        Check(GraphicsTrial.Improve(basis,result),"keep a clear gain");
+        result.Low=34;Check(!GraphicsTrial.Improve(basis,result),"reject bad lows");
+        result.Low=42;result.Actual="k/performance";Check(!GraphicsTrial.Improve(basis,result),"isolate DLSS");
+        Check(!GraphicsTrial.Improve(basis,basis),"reject noise");
+        Console.WriteLine("PASS • graphics selection, texture protection, quality floors, UTF-8 rollback, mixed loads and matched trials");
+    }
     public static void Main(string[] args){
+        GraphicsTests();
         LiveTests();
         QualityTests();
         AutoTests();

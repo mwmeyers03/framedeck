@@ -171,7 +171,7 @@ class Deck : Form {
 
 
     public Deck(){
-        Text="FrameDeck   /   Library   •   v9";
+        Text="FrameDeck   /   Library   •   v10";
         Font=new Font("Segoe UI",10); BackColor=Ink;ForeColor=Color.White;
         FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;AutoScroll=true;
         StartPosition=FormStartPosition.CenterScreen;ClientSize=new Size(1010,680);
@@ -212,7 +212,7 @@ class Deck : Form {
         remove=ActionButton("Remove mod",817,486,165,Remove);
         location=Line("",490,535,492,44,9,Dim);
         ActionButton("NVIDIA App",490,600,141,OpenNvidia);
-        Line("Auto DLSS checks live model changes, quality and CPU/GPU load. Select an Encore game to see its results.",643,587,342,89,9.5f,Dim);
+        Line("Auto tune checks game graphics, DLSS and CPU/GPU load. Select an Encore game to see its results.",643,587,342,89,9.5f,Dim);
         list.SelectedIndexChanged+=delegate{RefreshDetails();};
         filter.SelectedIndexChanged+=delegate{Filter();};search.TextChanged+=delegate{Filter();};
         factor.SelectedIndexChanged+=delegate{if(!rendering)RefreshDetails(false);};
@@ -226,7 +226,7 @@ class Deck : Form {
         };
         var menu=new ContextMenuStrip();
         menu.Items.Add("Open FrameDeck",null,delegate{RestoreDeck();});
-        menu.Items.Add("Auto DLSS results",null,delegate{
+        menu.Items.Add("Auto tune results",null,delegate{
             RestoreDeck();
             var candidate=lastGame??(Selected!=null&&Selected.HasEncore?Selected:games.FirstOrDefault(x=>x.HasEncore&&!x.Deferred));
             if(candidate==null||busy){notice.Text="Choose a managed Encore game first.";return;}
@@ -434,7 +434,7 @@ class Deck : Form {
             undo.Text="Restore SM86";undo.Enabled=!busy&&g.CanRestore;
             remove.Enabled=!busy;
             choose.Visible=true;choose.Text="Use LSFG";choose.Enabled=!busy;
-            benchmark.Text="Auto DLSS · 240";benchmark.Enabled=!busy&&!g.Blocked&&!g.Incomplete&&g.Info.Eligible;
+            benchmark.Text="Auto tune · 240";benchmark.Enabled=!busy&&!g.Blocked&&!g.Incomplete&&g.Info.Eligible;
         }
         if(RuntimeSet.Active(g)){
             undo.Text="Restore originals";undo.Enabled=!busy;
