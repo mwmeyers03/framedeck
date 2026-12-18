@@ -462,7 +462,7 @@ partial class Deck : Form {
             undo.Text="Restore SM86";undo.Enabled=!busy&&g.CanRestore;
             remove.Enabled=!busy&&g.Exe!=null;
             choose.Visible=true;choose.Text="Use LSFG";choose.Enabled=VerifiedEncore(g);
-            benchmark.Text="Auto tune · 240";benchmark.Enabled=VerifiedEncore(g);
+            benchmark.Text="Auto tune";benchmark.Enabled=VerifiedEncore(g);
         }
         if(RuntimeSet.Active(g)){
             undo.Text="Restore originals";undo.Enabled=!busy;

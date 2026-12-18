@@ -95,11 +95,9 @@ sealed class Compare {
         }
         if(rates.Count==0)return "Waiting for 30 seconds of uninterrupted generation during gameplay.";
         rates.Sort();
-        int n=rates.Count,hz=Lossless.Nominal(Benchmark.Rate());
+        int n=rates.Count;
         double median=(rates[n/2]+rates[(n-1)/2])/2;
-        string recommendation=median*.9<Math.Max(hz/4.0,Math.Min(60,hz))?
-            "Leave NR off. There is little headroom at "+hz+" Hz.":"There may be room for NR. Compare both modes before deciding.";
-        return "Earlier gameplay   /   "+n+" × 30 s   /   "+median.ToString("F1")+" median real FPS\n"+recommendation+
+        return "Earlier gameplay   /   "+n+" × 30 s   /   "+median.ToString("F1")+" median real FPS"+
             "\nTiming alone cannot identify the active model or measure the cost of NR.";
     }
     static FileInfo TimingFile(Game g){
@@ -203,7 +201,7 @@ sealed class Compare {
         }
     }
     public static bool Worth(TrialResult off,TrialResult on){
-        return off!=null&&on!=null&&TrialResult.Comparable(off,on)&&on.Render>=Math.Max(Math.Min(60,on.Hz),on.Hz/4.0)&&
+        return off!=null&&on!=null&&TrialResult.Comparable(off,on)&&on.Render>=TrialResult.RequiredBase(on.Hz)&&
             on.Output>=on.Hz*.95&&on.Render>=off.Render*.90&&on.Low>=Math.Max(Math.Min(40,on.Hz*.65),off.Low*.85)&&on.Tail<=off.Tail*1.20;
     }
     public static string Verdict(TrialResult off,TrialResult on){
@@ -229,38 +227,12 @@ sealed class Compare {
     public string Progress="Ready. Play normally with DLSS and FG on. Both passes run automatically.";
     public string Result="";
     internal bool? Selected { get {return winner;} }
-    // Use the game window's display when Windows exposes it. WMI can report the
-    // refresh of a different monitor on the same adapter. Cache the fallback for
-    // this launch only, keeping the NR profile independent of the DLSS goal.
-    [StructLayout(LayoutKind.Explicit,Size=220)]
-    struct DisplayMode {
-        [FieldOffset(68)]public ushort size;
-        [FieldOffset(184)]public uint frequency;
+    internal Func<Live,TrialOutput> OutputFixture {get;set;}
+    TrialOutput OutputFor(Live s){
+        return OutputFixture==null?TrialOutput.Foreground(s):OutputFixture(s);
     }
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)]
-    static extern bool EnumDisplaySettings(string device,int index,ref DisplayMode mode);
-    internal Func<int> DisplayRate {get;set;}
-    string cachedSession,cachedDisplay;
-    DateTime cachedUntil;
-    int cachedRate;
-    internal int TargetFor(Live s){
-        if(DisplayRate!=null)return Lossless.Nominal(DisplayRate());
-        if(Fixture!=null)return 240;
-        string run=s.process.id+"|"+s.process.startedAt;
-        string display=null;
-        IntPtr hwnd=GetForegroundWindow();uint pid;
-        if(hwnd!=IntPtr.Zero&&GetWindowThreadProcessId(hwnd,out pid)!=0&&pid==s.process.id)
-            display=System.Windows.Forms.Screen.FromHandle(hwnd).DeviceName;
-        DateTime now=DateTime.UtcNow;
-        if(cachedSession==run&&(display==null||display==cachedDisplay)&&now<cachedUntil)return cachedRate;
-        var mode=new DisplayMode{size=220};
-        bool found=display!=null&&EnumDisplaySettings(display,-1,ref mode)&&mode.frequency>=30&&mode.frequency<=600;
-        cachedRate=Lossless.Nominal(found?(int)mode.frequency:Benchmark.Rate());
-        cachedSession=run;cachedDisplay=display;cachedUntil=now.AddSeconds(found?5:60);
-        return cachedRate;
-    }
-    internal bool Matches(Live s){
-        return locked!=null&&s!=null&&s.process!=null&&Mode(s).HasValue&&locked==Profile(s,TargetFor(s));
+    internal bool Matches(Live s,TrialOutput output){
+        return locked!=null&&Mode(s).HasValue&&locked==Profile(s,output);
     }
     public bool InProgress {get{return original.HasValue;}}
     internal bool Measuring {get{return InProgress||current.HasValue||off!=null||on!=null;}}
@@ -301,7 +273,7 @@ sealed class Compare {
         string part=file+"."+Guid.NewGuid().ToString("N");
         try{
             File.WriteAllText(part,context+"\n"+(keep?"1":"0")+"\n"+Result);
-            if(File.Exists(file))File.Replace(part,file,null);else File.Move(part,file);
+            if(File.Exists(file))File.Replace(part,file,locked!=context?file+"."+Guid.NewGuid().ToString("N")+".bak":null);else File.Move(part,file);
         }finally{if(File.Exists(part))File.Delete(part);}
         locked=context;winner=keep;
     }
@@ -314,12 +286,8 @@ sealed class Compare {
             s.neuralRendering.state=="inactive"&&s.neuralRendering.reason=="disabled")return false;
         return null;
     }
-    internal static string Profile(Live s,int hz){
-        string description=hz+"|"+s.Resolution()+"|"+s.api+"|"+s.superResolution.preset+"|"+s.superResolution.dll+"|"+
-            s.frameGeneration.mode+"|"+s.frameGeneration.dll+"|"+s.neuralRendering.dll+"|"+
-            (s.gpu==null?"":s.gpu.architecture+"|"+s.gpu.driver);
-        using(var sha=System.Security.Cryptography.SHA256.Create())
-            return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(description))).Replace("-","");
+    internal static string Profile(Live s,TrialOutput output){
+        return output==null?null:TrialOutput.Digest(output.Scope,s.Resolution(),s.superResolution.preset);
     }
     string Stop(string why){
         stopped=session;Pause();Progress=why+(InProgress?" Original NR is queued for recovery on exit.":"");
@@ -334,12 +302,17 @@ sealed class Compare {
     internal Func<Live,bool,bool> Send {get;set;}
     internal Func<TrialResult> Fixture {get;set;}
     bool Switch(Live s,bool from,DateTime now){
+        if(Profile(s,OutputFor(s))!=context){
+            if(InProgress)Stop("Display changed during the comparison.");
+            else{ClearPasses();Progress="Waiting for a stable game display.";}
+            return false;
+        }
         bool firstAttempt=!original.HasValue;
         if(firstAttempt){
             AutoNR.Begin(game,from);original=from;
         }
         bool sent;
-        try{sent=Send==null?AutoNR.Press(game,s,from):Send(s,from);}
+        try{sent=Send==null?AutoNR.Press(game,s,from,context):Send(s,from);}
         catch(Exception ex){
             if(firstAttempt){AutoNR.Clear(game);original=null;}
             Stop(ex.Message);throw;
@@ -371,7 +344,6 @@ sealed class Compare {
     internal string Advance(Live s,DateTime now,bool? saved){
         string id=s.process.id+"|"+s.process.startedAt;
         if(id==stopped)return null;
-        target=TargetFor(s);
         if(session!=id){
             ClearPasses();session=id;context=null;
             if(AutoNR.Pending(game)!=null){
@@ -385,7 +357,14 @@ sealed class Compare {
            s.superResolution.render==null||s.superResolution.render.Length!=2){
             Pause();Progress="Waiting for live DLSS, Frame Generation and a usable NR runtime.";return null;
         }
-        string profile=Profile(s,target);
+        var output=OutputFor(s);
+        game.RememberOutput(output);
+        if(output==null){
+            if(InProgress)return Stop("Game display could not be verified.");
+            ClearPasses();context=null;Progress="Waiting for a known game display and graphics driver.";return null;
+        }
+        target=output.Hz;
+        string profile=Profile(s,output);
         // A persisted change with matching live telemetry that we did not request
         // wins, even if the foreground was lost while the user changed it.
         if(!expected.HasValue&&saved==mode&&observed.HasValue&&observed!=mode)return Manual();
@@ -450,10 +429,10 @@ sealed class Compare {
         else{
             row=Read(game,target,s.Resolution(),offset);
             var check=Live.Read(game);
-            if(Mode(check)!=mode||!check.Running(game)||check.process.id!=s.process.id||check.process.startedAt!=s.process.startedAt||Profile(check,target)!=context||
+            if(Mode(check)!=mode||!check.Running(game)||check.process.id!=s.process.id||check.process.startedAt!=s.process.startedAt||Profile(check,OutputFor(check))!=context||
                Focus(new[]{game})==null||AutoNR.Saved(Neural.Settings(game))!=mode){Pause();return null;}
         }
-        if(row==null){Progress="Waiting for 30 continuous seconds of frame timing.";Pause();return null;}
+        if(row==null||row.Hz!=target){Progress="Waiting for 30 continuous seconds of frame timing.";Pause();return null;}
         if(enabled)on=row;else off=row;
         if(on!=null&&off!=null&&Worth(off,on)==enabled)return Finish(enabled);
         Result=Stats(enabled?"ON":"OFF",row);

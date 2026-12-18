@@ -85,6 +85,7 @@ partial class Deck {
         public bool Running;
         public Insights Scene;
         public SessionChart Chart;
+        public int Target;
         string key;
         static string Key(Game g,Live state){
             string k=state.process.id+"|"+state.process.startedAt+"|"+state.Stamp.Ticks;
@@ -104,7 +105,8 @@ partial class Deck {
                 p.key=Key(g,p.State);
                 if(old!=null&&!old.Running&&p.key==old.key)return old;
             }
-            p.Scene=Insights.Read(g,p.State,p.Running,token);
+            p.Target=g.ReportTarget(p.State,p.Running);
+            p.Scene=Insights.Read(g,p.State,p.Running,token,p.Target);
             token.ThrowIfCancellationRequested();
             if(p.Scene!=null&&old!=null&&old.Scene!=null&&old.Chart!=null&&p.State.process.id==old.State.process.id&&
                 p.State.process.startedAt==old.State.process.startedAt&&p.Scene.End==old.Scene.End&&p.Scene.Factor==old.Scene.Factor)
@@ -381,17 +383,17 @@ partial class Deck {
         catch(Exception ex){Notify(ex.Message);if(Game.DiskFault(ex))HaltMonitoring();}
     }
     static string SizeLabel(int[] size){return size!=null&&size.Length==2?size[0]+" × "+size[1]:"—";}
-    static void Graph(Grid plot,SessionChart chart){
+    static void Graph(Grid plot,SessionChart chart,int target){
         plot.Children.Clear();var values=chart.Values;
         if(values.Count<2)return;
         var layer=new Canvas{Width=540,Height=95};
         double top=Math.Ceiling((values.Max()+3)/10)*10,bottom=Math.Max(0,Math.Floor((values.Min()-3)/10)*10);
-        if(chart.Max>=2&&top>=180&&bottom<240)top=Math.Max(top,250);
+        if(target>0&&chart.Max>=2&&top>=target*.75&&bottom<target)top=Math.Max(top,target+10);
         var points=new PointCollection();
         for(int i=0;i<values.Count;i++)points.Add(new Point(i*540.0/(values.Count-1),(top-values[i])*93/(top-bottom)+1));
         for(int i=1;i<4;i++)Put(layer,new Line{X1=0,X2=540,Y1=23*i,Y2=23*i,Stroke=LineColor});
-        if(top>=240&&bottom<=240){
-            double y=(top-240)*93/(top-bottom)+1;
+        if(target>0&&top>=target&&bottom<=target){
+            double y=(top-target)*93/(top-bottom)+1;
             Put(layer,new Line{X1=0,X2=540,Y1=y,Y2=y,Stroke=Green,StrokeThickness=1.25,StrokeDashArray=new DoubleCollection{4,4}});
         }
         var area=new PointCollection(points);area.Add(new Point(540,95));area.Add(new Point(0,95));
@@ -433,7 +435,7 @@ partial class Deck {
         var graphNote=Put(performance,Txt("Reading local timing…",12,Muted));
         var lows=Txt("",13);var tail=Txt("",13);
         if(expanded){Divider(performance,15);Put(performance,Pair(lows,tail));Gap(performance,8);Put(performance,hitches);
-            Gap(performance,8);Put(performance,Txt("The line estimates output from rendered frames and generation. The dashed line marks 240 FPS when in range. Presentation batches measure software timing before the display.",12,Muted));}
+            Gap(performance,8);Put(performance,Txt("The line estimates output from rendered frames and generation. A dashed line marks the observed refresh target when in range. Presentation batches measure software timing before the display.",12,Muted));}
         Put(right,Heading("Game profile","\uE713"));Gap(right,19);
         var fg=Fact(right,"Frame generation","Encore");Divider(right);
         var sr=Fact(right,"DLSS model",request);Divider(right);
@@ -472,15 +474,16 @@ partial class Deck {
         Action<Preview> paint=delegate(Preview snapshot){
             var live=snapshot.State;isLive=snapshot.Running;
             var chart=snapshot.Chart;var scene=snapshot.Scene;
+            string goal=snapshot.Target>0?snapshot.Target+" FPS goal":"Target unverified";
             due=DateTime.UtcNow.AddSeconds(isLive?4:live==null?6:12);
             string at=scene==null?"":scene.End.ToLocalTime().ToString("HH:mm:ss");
             if(expanded){
                 verdict.Text=scene==null?"Waiting for focused play":scene.Limit+"   ·   "+scene.Factor+"×";
-                sampleLabel.Text=scene==null?"240 FPS goal":"Focused sample   ·   "+at;
+                sampleLabel.Text=scene==null?goal:"Focused sample   ·   "+at;
                 metering.Text=scene==null?"":scene.Batches<5?"Too few presentation batches":
-                    scene.BatchFps.ToString("F0")+" FPS median   ·   "+scene.HitRate.ToString("F0")+"% of "+scene.Batches+" batches reached 240";
+                    scene.BatchFps.ToString("F0")+" FPS median   ·   "+(scene.Target>0?scene.HitRate.ToString("F0")+"% of "+scene.Batches+" batches reached "+scene.Target:"Target unverified");
                 load.Text=scene==null?"Play with generation active for about 40 seconds. A stable sample stays visible when you switch back here.":
-                    "GPU "+scene.Gpu.ToString("F1")+" ms at "+scene.Util.ToString("F0")+"%   ·   Simulation "+scene.Sim.ToString("F1")+" ms   ·   Budget "+scene.Budget.ToString("F2")+" ms"+
+                    "GPU "+scene.Gpu.ToString("F1")+" ms at "+scene.Util.ToString("F0")+"%   ·   Simulation "+scene.Sim.ToString("F1")+" ms"+(scene.Target>0?"   ·   Budget "+scene.Budget.ToString("F2")+" ms":"")+
                     (scene.Vram>0?"   ·   VRAM "+scene.Vram.ToString("F0")+"%":"");
                 load.ToolTip=scene==null?null:"Medians over 30 seconds of focused play. GPU P90 "+scene.P90.ToString("F1")+" ms. Memory covers the whole GPU.";
                 adviceLine.Text=scene==null?"Requires Encore GPU telemetry and fresh Reflex timings.":scene.Advice(g.AppId);
@@ -493,7 +496,7 @@ partial class Deck {
             estimate.Text=chart==null?"—":chart.Estimated.ToString(chart.Max==1?"F1":"F0");real.Text=chart==null?"—":chart.Real.ToString("F1");
             plot.Children.Clear();
             if(chart!=null){
-                Graph(plot,chart);graphNote.Text=chart.Mode+"   ·   "+(scene!=null?"30 s ending "+at:isLive?"Latest 30 seconds":"Previous 30 s sample");
+                Graph(plot,chart,snapshot.Target);graphNote.Text=chart.Mode+"   ·   "+(scene!=null?"30 s ending "+at:isLive?"Latest 30 seconds":"Previous 30 s sample")+"   ·   "+goal;
                 hitches.Text=chart.Hitches+" rendered intervals ≥ 50 ms   ·   Slowest "+chart.Worst.ToString("F1")+" ms";
                 lows.Text=chart.Low.ToString("F1")+" FPS   ·   1% low";tail.Text=chart.Tail.ToString("F1")+" ms   ·   P99 frame time";
             }else{
@@ -508,10 +511,10 @@ partial class Deck {
             sr.Text=String.IsNullOrWhiteSpace(model)?request+" requested":model.ToUpperInvariant();
             res.Text=up==null?"—":(isLive?"":"Last  ")+SizeLabel(up.output);
             nr.Text=isLive&&live.neuralRendering!=null?(live.neuralRendering.state=="active"?"On":live.neuralRendering.state=="off"?"Off":live.neuralRendering.state):File.Exists(g.At(Neural.FileName))?"Runtime ready":"No runtime";
-            tuning.Text=q.Held?"Paused":!Quality.Enabled||!AutoNR.Enabled||!Neural.Enrolled?"Off":q.Trial!=null&&q.Trial.Active?q.Trial.Phase:q.plan!=null&&(q.plan.Pending||q.plan.Queued!=null)?"Pending":q.plan!=null&&q.plan.Final?"Complete":"Enabled";
+            tuning.Text=q.Held?"Paused":!Quality.Enabled||!AutoNR.Enabled||!Neural.Enrolled?"Off":q.plan!=null&&!q.Observed(DateTime.UtcNow)?"Waiting":q.Trial!=null&&q.Trial.Active?q.Trial.Phase:q.plan!=null&&(q.plan.Pending||q.plan.Queued!=null)?"Pending":q.plan!=null&&q.plan.Final?"Complete":"Enabled";
             tuning.Foreground=q.Held?Amber:White;
-            heading.Text=!expanded&&scene!=null?scene.Limit+"   ·   "+(q.Held?"Monitoring only":"240 FPS goal"):q.Held?"Tuning paused for this game":!isLive?"Ready for offline play":gen==null||gen.state!="active"?"Check frame generation":"Session details";
-            note.Text=!expanded&&scene!=null?"GPU "+scene.Gpu.ToString("F1")+" ms   ·   "+scene.Budget.ToString("F2")+" ms budget"+(scene.Batches>=5?"   ·   "+scene.HitRate.ToString("F0")+"% of batches hit 240":"")+"   ·   "+at:q.Held?"FrameDeck is monitoring only. Your current settings stay in place.":isLive?live.Guidance(g):"Launch in DX12 with DLSS Frame Generation enabled. You can leave FrameDeck in the tray.";
+            heading.Text=!expanded&&scene!=null?scene.Limit+(scene.Target>0?"   ·   "+goal:""):q.Held?"Tuning paused for this game":!isLive?"Ready for offline play":gen==null||gen.state!="active"?"Check frame generation":"Session details";
+            note.Text=!expanded&&scene!=null?"GPU "+scene.Gpu.ToString("F1")+" ms"+(scene.Target>0?"   ·   "+scene.Budget.ToString("F2")+" ms budget":"")+(scene.Target>0&&scene.Batches>=5?"   ·   "+scene.HitRate.ToString("F0")+"% of batches hit "+scene.Target:"")+"   ·   "+at:q.Held?"FrameDeck is monitoring only. Your current settings stay in place.":isLive?live.Guidance(g):"Launch in DX12 with DLSS Frame Generation enabled. You can leave FrameDeck in the tray.";
             if(expanded){
                 input.Text=SizeLabel(up==null?null:up.render);
                 reset.IsEnabled=!q.Held&&Neural.Enrolled&&AutoNR.Enabled&&!busy&&!g.Comparison.InProgress;
@@ -534,9 +537,9 @@ partial class Deck {
         var graphics=Put(main,Txt("",13,Purple));Gap(main,10);
         var load=Put(main,Txt("",13,Muted));
         var grid=Stack();Gap(below,16);Put(below,Box(grid));
-        Put(grid,Heading("Test results","\uE9D9"));Gap(grid);
+        var scoreTitle=Put(grid,Txt("Test results",17,White,true));Gap(grid);
         var data=Put(grid,Stack());Gap(grid,9);
-        Put(grid,Txt("At goal shows the weakest of three 30 s tests. A pass needs 60 rendered and 240 estimated FPS in at least 90% of one-second intervals, plus stable frame times. Older results lack this check.",12,Muted));
+        var scoreHelp=Put(grid,Txt("",12,Muted));
         Gap(below,15);var row=Put(below,new WrapPanel());
         var hold=Put(row,Btn(q.MonitorOnly?"Leave monitor mode":"Monitor only",null,()=>{
             if(busy||Selected!=game)return;
@@ -565,25 +568,31 @@ partial class Deck {
         updatePage=delegate{
             var s=Live.Read(game);bool running=s!=null&&s.Running(game);
             label.Text=q.MonitorOnly?"Monitor only":q.Held?"Paused for this game":Clean(q.Summary());
-            progress.Text=q.MonitorOnly?"Choose Leave monitor mode to allow tests again. A separate pause stays in place.":q.Held?"No automatic changes are scheduled. Retest after closing the game to resume.":q.CanTestMenu?"The next change applies after exit. To test sooner, apply only the queued change in the game, then choose Test menu edit.":Clean(q.Progress);
+            progress.Text=q.MonitorOnly?"Choose Leave monitor mode to allow tests again. A separate pause stays in place.":
+                q.Held?(q.plan.HasEdits?"Review pending changes. Close the game and choose Restore & pause.":
+                    String.IsNullOrWhiteSpace(q.Progress)?"No automatic changes are scheduled. Retest after closing the game to resume.":Clean(q.Progress)):
+                q.CanTestMenu?"The next change applies after exit. To test sooner, apply only the queued change in the game, then choose Test menu edit.":Clean(q.Progress);
             graphics.Text=Clean(q.GraphicsSummary);load.Text=Clean(q.LastLoad);
             bool enabled=Neural.Enrolled&&AutoNR.Enabled&&Quality.Enabled;
-            ShowPart(enable,!enabled);
+            ShowPart(enable,!enabled||!Quality.Follow);
             hold.IsEnabled=!busy;
             ShowPart(hold,!q.Held||q.MonitorOnly);
-            ShowPart(retest,!q.MonitorOnly&&enabled&&q.plan!=null);
+            ShowPart(retest,!q.MonitorOnly&&enabled&&q.plan!=null&&!q.plan.Pending&&!q.plan.StopAfterReturn);
             ShowPart(restore,!q.MonitorOnly&&q.plan!=null);
             ShowPart(load,!String.IsNullOrWhiteSpace(load.Text));
             retest.IsEnabled=restore.IsEnabled=!running&&!busy;undoNative.IsEnabled=!running&&!busy;
-            ShowPart(undoNative,!q.MonitorOnly&&q.Trial!=null&&q.Trial.Steps.Any(x=>x.Applied||x.Started)&&!q.plan.Pending);
+            ShowPart(undoNative,!q.MonitorOnly&&q.Trial!=null&&q.Trial.Steps.Any(x=>x.Applied||x.Started)&&!q.plan.Pending&&!q.plan.StopAfterReturn);
             ShowPart(test,q.CanTestMenu&&running);
             hint.Text=running?"Close the game before retesting or restoring settings.":"Global automation controls are in Settings.";
-            string next=q.plan==null?"":q.plan.Rows.Count+"|"+q.plan.Ignored.Count+"|"+q.plan.Final+"|"+q.plan.Current;
+            bool scored=q.plan!=null&&q.plan.Rows.Count>0;
+            scoreTitle.Text=!scored?"Test results":(q.Observed(DateTime.UtcNow)?"Test results":"Previous results")+"   ·   "+q.plan.Goal+" FPS target";
+            scoreHelp.Text=scored?"At goal shows the weakest of three 30 s tests. Passing requires "+TrialResult.RequiredBase(q.plan.Goal).ToString("0.##")+" rendered and "+q.plan.Goal+" estimated FPS in at least 90% of seconds, plus stable frame times.":"Timing starts after FrameDeck verifies the game display, driver and active settings.";
+            string next=q.plan==null?"":q.plan.Scope+"|"+q.plan.Hz+"|"+q.plan.Rows.Count+"|"+q.plan.Ignored.Count+"|"+q.plan.Final+"|"+q.plan.Current;
             if(next==key)return;key=next;data.Children.Clear();
             if(q.plan==null||q.plan.Rows.Count+q.plan.Ignored.Count==0){Put(data,Txt("No completed trials yet.",14,Muted));return;}
             var best=q.plan.Best();
             Scores(data,new[]{"Model & scale","Est. FPS","Real FPS","1% low","P99","At goal","Limit","Result"},Muted);
-            foreach(var r in q.plan.Rows)Scores(data,new[]{QualityPlan.Name(r.Actual),r.Output.ToString("F1"),r.Real.ToString("F1"),r.Low.ToString("F1"),r.Tail.ToString("F1")+" ms",r.HasCoverage?r.Coverage.ToString("F0")+"%":"—",r.Limit??"—",(r==best?"Best · ":"")+(r.Pass?"Pass":r.Output<240?"Below 240":!r.HasCoverage?"Retest":"Pacing")},r==best?Green:White);
+            foreach(var r in q.plan.Rows)Scores(data,new[]{QualityPlan.Name(r.Actual),r.Output.ToString("F1"),r.Real.ToString("F1"),r.Low.ToString("F1"),r.Tail.ToString("F1")+" ms",r.HasCoverage?r.Coverage.ToString("F0")+"%":"—",r.Limit??"—",(r==best?"Best · ":"")+(r.Pass?"Pass":r.Output<r.Goal?"Below "+r.Goal:!r.HasCoverage?"Retest":"Pacing")},r==best?Green:White);
             foreach(var skipped in q.plan.Ignored)Scores(data,new[]{QualityPlan.Name(skipped),"—","—","—","—","—","—","Unverified"},Muted);
         };
         updatePage();
@@ -665,9 +674,13 @@ partial class Deck {
         SettingRow(controls,"Start Lossless Scaling with games","Ask Steam to open it once per game session for verified LSFG profiles. Requires Auto setup and Game watch.",ScalingEnabled,ToggleScaling);
         if(gpu.Legacy&&setup.AllowNeural){
         SettingRow(controls,"Neural Rendering tests","Compare on and off during gameplay, then save the better result.",Neural.Enrolled&&AutoNR.Enabled,()=>ToggleNeural(null,null));
-        SettingRow(controls,"Auto DLSS","Find the highest tested quality that reaches 240 FPS. Requires Neural Rendering tests.",Quality.Enabled,()=>{
-            if(!Quality.Enabled&&!Ask("Enable automatic model and scale changes for managed offline Encore games?","Auto DLSS"))return;
-            Quality.Enable(!Quality.Enabled);foreach(var g in games)g.PauseTuning();
+        SettingRow(controls,"Auto DLSS","Find the highest tested quality that meets the estimated FPS goal. Requires Neural Rendering tests.",Quality.Enabled,()=>{
+            if(!Quality.Enabled&&!Ask("Allow model and scale changes in managed offline Encore games on the game's display at 60–360 Hz?","Auto DLSS"))return;
+            Quality.Enable(!Quality.Enabled);foreach(var g in games)g.ForgetTuningOutput();
+        });
+        if(Quality.Enabled)SettingRow(controls,"Follow game display",Quality.Follow?"Auto DLSS targets the game monitor at 60–360 Hz. Turn off for 240 Hz only.":"Auto DLSS runs on 240 Hz displays only. Turn on for 60–360 Hz.",Quality.Follow,()=>{
+            if(!Quality.Follow&&!Ask("Allow Auto DLSS trials at 60–360 Hz on the display used by each game? Existing results stay tied to their original target.","Follow game display"))return;
+            Quality.SetFollow(!Quality.Follow);foreach(var g in games)g.ForgetTuningOutput();
         });
         SettingRow(controls,"Live DLSS trials","Test models and render scales during play. Incompatible changes wait until exit.",Quality.LiveEnabled,()=>{
             if(Quality.LiveEnabled||Ask("Allow in-game model and scale changes? Switching can hitch. FrameDeck backs up each edit.","Live DLSS trials"))Quality.EnableLive(!Quality.LiveEnabled);

@@ -10,9 +10,15 @@ using System.Threading;
 enum GpuFamily { Unknown, Multiple, RTX20, RTX30, RTX40, RTX50, Radeon, Arc, Other }
 sealed class Hardware {
     internal readonly GpuFamily Family;
-    internal readonly string Name;
+    internal readonly string Name,DriverKey;
     internal static volatile Hardware Current=Classify();
-    Hardware(GpuFamily family,string name){Family=family;Name=name;}
+    Hardware(GpuFamily family,string name,string driverKey=null){Family=family;Name=name;DriverKey=driverKey;}
+    internal Hardware WithDriver(string id,string driver){
+        Version version;
+        if(!Legacy||String.IsNullOrWhiteSpace(id)||!id.StartsWith(@"PCI\VEN_10DE&",StringComparison.OrdinalIgnoreCase)||
+            !Version.TryParse(driver,out version)||version.Major<=0)return this;
+        return new Hardware(Family,Name,TrialOutput.Digest(Name,id.ToUpperInvariant(),driver));
+    }
     internal bool Legacy {get{return Family==GpuFamily.RTX30;}}
     internal bool Native {get{return Family==GpuFamily.RTX40||Family==GpuFamily.RTX50;}}
     internal bool Dlss {get{return Native||Legacy||Family==GpuFamily.RTX20;}}
@@ -56,13 +62,17 @@ sealed class Hardware {
         var thread=new Thread(new ThreadStart(delegate{
             try{
                 var names=new List<string>();
-                using(var query=new ManagementObjectSearcher("SELECT Name,PNPDeviceID,ConfigManagerErrorCode FROM Win32_VideoController"))
+                string id=null,driver=null;
+                using(var query=new ManagementObjectSearcher("SELECT Name,PNPDeviceID,ConfigManagerErrorCode,DriverVersion FROM Win32_VideoController"))
                 using(var rows=query.Get()){
                     foreach(ManagementObject r in rows){
-                        if(!AddAdapter(names,Convert.ToString(r["Name"]),Convert.ToString(r["PNPDeviceID"]),r["ConfigManagerErrorCode"]))return;
+                        int before=names.Count;
+                        string device=Convert.ToString(r["PNPDeviceID"]);
+                        if(!AddAdapter(names,Convert.ToString(r["Name"]),device,r["ConfigManagerErrorCode"]))return;
+                        if(names.Count!=before){id=device;driver=Convert.ToString(r["DriverVersion"]);}
                     }
                 }
-                result=Classify(names.ToArray());
+                result=Classify(names.ToArray()).WithDriver(id,driver);
             }catch(Exception){/* Leave unknown when WMI is unavailable. */}
         })){IsBackground=true};
         thread.Start();Current=thread.Join(3000)?result:Classify();

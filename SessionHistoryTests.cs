@@ -52,12 +52,16 @@ static class SessionHistoryTests {
         throw new Exception("Session report accepted "+name);
     }
     public static void Run(){
-        var normal=SessionHistory.Parse(Owner(),Log(false),Csv(false),true,CancellationToken.None);
+        var normal=SessionHistory.Parse(Owner(),Log(false),Csv(false),true,CancellationToken.None,240);
         Check(normal.Partial&&normal.Seconds>53&&normal.Seconds<55&&normal.Hitches==0&&normal.Events.Length==0,"stable partial sample");
         Check(Near(normal.Rendered,50)&&Near(normal.Estimated,200),"source throughput");
         Check(normal.CommonFactor==4&&Near(normal.GpuMedian,18.2)&&Near(normal.SimMedian,8.5)&&Near(normal.LoadMedian,99),"uniform factor and medians");
         Check(normal.Batches==2&&Near(normal.Presented,225)&&Near(normal.TargetPercent,50),"300-present batches");
-        var mixed=SessionHistory.Parse(Owner(),Log(true),Csv(true),false,CancellationToken.None);
+        var unknown=SessionHistory.Parse(Owner(),Log(false),Csv(false),false,CancellationToken.None);
+        Check(unknown.TargetPercent<0&&Near(unknown.Presented,225)&&unknown.Detail.Contains("unverified"),"unknown target preserves rates only");
+        var lower=SessionHistory.Parse(Owner(),Log(false),Csv(false),false,CancellationToken.None,165);
+        Check(lower.TargetPercent==100&&lower.Target==165,"report uses the observed game target");
+        var mixed=SessionHistory.Parse(Owner(),Log(true),Csv(true),false,CancellationToken.None,240);
         Check(mixed.Hitches==8&&mixed.Events.Length==5&&!mixed.Partial,"excludes focus, 1x and transitions");
         Check(mixed.CommonFactor==0&&mixed.WorstEvents.Length==5&&mixed.WorstEvents[0].Contains("240.0 ms")&&mixed.WorstEvents[1]==mixed.Events[0],"worst vs newest and mixed factor");
         Check(mixed.Events[0].Contains("00:00:32.100")&&mixed.Events[0].Contains("Pacer")&&mixed.PacerOverlaps==1,"midnight and duplicate timeouts");

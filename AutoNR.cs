@@ -12,7 +12,11 @@ static class AutoNR {
     const string Backup="FrameDeck-before-keys.jsonc";
     static string Pref{get{return Path.Combine(RuntimeSet.Home,"nr-pilot.txt");}}
     public static bool Enabled{get;private set;}
-    public static void Load(){Enabled=File.Exists(Pref)&&File.ReadAllText(Pref)==Opt;}
+    public static void Load(){Enabled=Quality.ReadOption(Pref)==Opt;}
+    internal static bool Confirmed(){return Enabled&&Quality.ReadOption(Pref)==Opt;}
+    internal static bool Authorized(){
+        return Confirmed()&&Neural.Enrolled&&Neural.Enabled(RuntimeSet.Home)&&AutoInstall.Load(RuntimeSet.Home).AllowNeural;
+    }
     public static void Enable(bool yes){
         Load();
         if(yes&&!Enabled){
@@ -123,7 +127,7 @@ static class AutoNR {
     [DllImport("user32.dll")]static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr window,out uint pid);
     static bool Held(int code){return (GetAsyncKeyState(code)&0x8000)!=0;}
-    public static bool Press(Game g,Live previous,bool from){
+    public static bool Press(Game g,Live previous,bool from,string profile){
         if(!Enabled||!Neural.Enrolled||!Neural.CanAutomate(g)||!Neural.Managed(g)||!Neural.Eligible(g)||!File.Exists(g.At(Neural.FileName))||
             Lossless.Active(g)||AutoInstall.Held(RuntimeSet.Home,g))throw new IOException("Automatic NR unavailable for this profile.");
         Encore.Verify(g);
@@ -131,7 +135,7 @@ static class AutoNR {
         if(!Bound(input)||Saved(input)!=from)throw new IOException("Shortcut or NR setting changed.");
         var s=Live.Read(g);
         if(Compare.Mode(s)!=from||!s.Running(g)||s.process.id!=previous.process.id||s.process.startedAt!=previous.process.startedAt||
-            s.Resolution()!=previous.Resolution()||Compare.Focus(new[]{g})!=g)return false;
+            profile==null||Compare.Profile(s,TrialOutput.Foreground(s))!=profile||!Authorized()||Compare.Focus(new[]{g})!=g)return false;
         IntPtr hwnd=GetForegroundWindow();uint pid;GetWindowThreadProcessId(hwnd,out pid);
         if(pid!=s.process.id||hwnd==IntPtr.Zero||new[]{0x10,0x11,0x12,0x5B,0x5C,0x77}.Any(Held)||hwnd!=GetForegroundWindow())return false;
         var down=new[]{new Key{type=1,code=0x77}};

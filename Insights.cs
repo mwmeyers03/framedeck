@@ -12,10 +12,11 @@ sealed class Insights {
     public double FromMs,ToMs;
     public double Gpu,Sim,Util,P90,BatchFps,HitRate,Vram;
     public int Samples,Batches,Factor;
-    public const int Target=240;
-    public double Budget {get{return 1000.0*Factor/Target;}}
+    public int Target;
+    public double Budget {get{return Target>0?1000.0*Factor/Target:0;}}
     public string Limit {
         get{
+            if(Target<=0)return "Target unverified";
             if(Gpu>Budget&&Sim>Budget)return "Mixed load";
             if(Gpu>Budget&&Util>=92)return "Likely GPU limit";
             if(Sim>Budget&&Gpu<Budget&&Util<92)return "Simulation pressure";
@@ -24,6 +25,7 @@ sealed class Insights {
         }
     }
     public string Advice(string id){
+        if(Target<=0)return "No single display target was verified for this session. Frame times and presentation rates are still available.";
         if(Limit=="Likely GPU limit")return id=="3768760"?
             "Keep Ultra shadows. Compare one step lower volumetric fog in the same scene before reducing DLSS quality.":
             "Compare a lighter effects setting in the same scene. Check rendered FPS and the 1% low together.";
@@ -50,13 +52,13 @@ sealed class Insights {
         var a=values.OrderBy(x=>x).ToArray();return a.Length==0?0:a[(int)Math.Ceiling(a.Length*q)-1];
     }
     // Never combine measurements across a focus change, stale gap or multiplier switch.
-    internal static Insights Parse(TextReader reader,DateTime start,DateTime end,DateTime origin){
-        return Parse(Lines(reader),start,end,origin);
+    internal static Insights Parse(TextReader reader,DateTime start,DateTime end,DateTime origin,int target=0){
+        return Parse(Lines(reader),start,end,origin,target);
     }
     static IEnumerable<string> Lines(TextReader r){
         string line;while((line=r.ReadLine())!=null)yield return line;
     }
-    static Insights Parse(IEnumerable<string> rows,DateTime start,DateTime end,DateTime origin){
+    static Insights Parse(IEnumerable<string> rows,DateTime start,DateTime end,DateTime origin,int target){
         var segment=new List<Point>();var batches=new List<Point>();var usable=new List<Point>();
         foreach(string line in rows){
             bool batch=line.Contains("[FLIP-METERING] window ");
@@ -92,14 +94,14 @@ sealed class Insights {
         if(usable.Count==0)return null;
         var first=usable.First();var lastAt=usable.Last().At;var windowStart=lastAt.AddSeconds(-30);
         var rates=batches.Where(x=>x.Factor==first.Factor&&x.At<=lastAt&&(x.At-windowStart).TotalSeconds>=300/x.Rate).Select(x=>x.Rate).ToArray();
-        return new Insights{End=lastAt,Samples=usable.Count,Factor=first.Factor,
+        return new Insights{Target=target,End=lastAt,Samples=usable.Count,Factor=first.Factor,
             FromMs=(windowStart-origin).TotalMilliseconds,ToMs=(lastAt-origin).TotalMilliseconds,
             Gpu=Percentile(usable.Select(x=>x.Gpu)),Sim=Percentile(usable.Select(x=>x.Sim)),
             P90=Percentile(usable.Select(x=>x.Gpu),.90),Util=Percentile(usable.Select(x=>x.Util)),
             Vram=Percentile(usable.Select(x=>x.Vram)),BatchFps=Percentile(rates),Batches=rates.Length,
-            HitRate=rates.Length==0?0:100.0*rates.Count(x=>x>=Target)/rates.Length};
+            HitRate=target<=0?-1:rates.Length==0?0:100.0*rates.Count(x=>x>=target)/rates.Length};
     }
-    public static Insights Read(Game g,Live live,bool running,CancellationToken token){
+    public static Insights Read(Game g,Live live,bool running,CancellationToken token,int target){
         DateTime start;
         if(live.process.id<=0||!DateTime.TryParse(live.process.startedAt,CultureInfo.InvariantCulture,
             DateTimeStyles.AssumeUniversal|DateTimeStyles.AdjustToUniversal,out start))return null;
@@ -119,7 +121,7 @@ sealed class Insights {
             long size=stream.Length;
             foreach(int cap in new[]{256*1024,1024*1024}){
                 int bytes=(int)Math.Min(size,cap);
-                var snapshot=Parse(SessionHistory.Block(stream,size-bytes,bytes,token),start,end,origin);
+                var snapshot=Parse(SessionHistory.Block(stream,size-bytes,bytes,token),start,end,origin,target);
                 if(snapshot!=null||bytes==size)return snapshot;
             }
             return null;

@@ -172,7 +172,7 @@ abstract class FrameDialog : Form {
 // Read a single named Windows output. The desktop adapter may be different
 // from the game's rendering GPU on a hybrid laptop or a multi-GPU desktop.
 sealed class DisplayTarget {
-    internal readonly string Device,Adapter;
+    internal readonly string Device,Adapter,Monitor;
     internal readonly int Width,Height,Hz;
     internal bool Known {get{return Device!=""&&Width>0&&Height>0&&Hz>=30&&Hz<=2000;}}
     internal int Target {get{return Known?Math.Min(600,Lossless.Nominal(Hz)):60;}}
@@ -181,8 +181,8 @@ sealed class DisplayTarget {
         return (Adapter==""?"Display":"Output via "+Adapter)+"   ·   "+Width+" × "+Height+"   ·   "+Hz+" Hz"+
             (Hz>600?"   ·   600 FPS limit":"");
     }}
-    internal DisplayTarget(string device,string adapter,int width,int height,int hz){
-        Device=device??"";Adapter=adapter??"";Width=width;Height=height;Hz=hz;
+    internal DisplayTarget(string device,string adapter,int width,int height,int hz,string monitor=null){
+        Device=device??"";Adapter=adapter??"";Width=width;Height=height;Hz=hz;Monitor=monitor??"";
     }
     internal int CaptureTarget(int requested,bool manual){return manual?requested:Target;}
     static readonly DisplayTarget Unknown=new DisplayTarget(null,null,0,0,0);
@@ -225,13 +225,40 @@ sealed class DisplayTarget {
             if((d.flags&1)!=0&&(d.flags&8)==0)yield return new KeyValuePair<string,string>(d.device,d.adapter);
         }
     }
+    // A display number can be reassigned following a dock or monitor change.
+    // A cloned output with more than one active monitor is ambiguous.
+    static string MonitorPath(string device){
+        string result="";
+        for(uint i=0;i<128;i++){
+            var d=new Output{size=Marshal.SizeOf(typeof(Output))};
+            if(!EnumDisplayDevices(device,i,ref d,1))return result;
+            if((d.flags&1)==0)continue;
+            if(result!=""||String.IsNullOrWhiteSpace(d.id))return "";
+            result=d.id;
+        }
+        return "";
+    }
     static DisplayTarget Read(Screen screen,bool identify){
         if(screen==null||String.IsNullOrEmpty(screen.DeviceName))return Unknown;
         var mode=new Mode{size=220};
         string device=screen.DeviceName;
         if(!EnumDisplaySettings(device,-1,ref mode))return new DisplayTarget(device,null,0,0,0);
         string adapter=identify?MatchAdapter(device,Outputs()):"";
-        return new DisplayTarget(device,adapter,mode.width,mode.height,mode.frequency);
+        return new DisplayTarget(device,adapter,mode.width,mode.height,mode.frequency,identify?MonitorPath(device):null);
+    }
+    internal static DisplayTarget Attached(string device){
+        try{return Read(Screen.AllScreens.SingleOrDefault(s=>String.Equals(s.DeviceName,device,StringComparison.OrdinalIgnoreCase)),true);}
+        catch{return Unknown;}
+    }
+    internal static DisplayTarget GameWindow(int processId){
+        try{
+            using(var p=Process.GetProcessById(processId)){
+                IntPtr window=p.MainWindowHandle;uint pid;
+                if(window==IntPtr.Zero||GetWindowThreadProcessId(window,out pid)==0||pid!=processId||
+                   MonitorFromWindow(window,0)==IntPtr.Zero)return Unknown;
+                return Read(Screen.FromHandle(window),true);
+            }
+        }catch{return Unknown;}
     }
     internal static DisplayTarget Primary(bool identify=true){
         try{return Read(Screen.PrimaryScreen,identify);}catch{return Unknown;}

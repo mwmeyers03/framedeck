@@ -18,7 +18,7 @@ static class Neural {
     const string Opt="FrameDeck / Neural setup 310.9.16 / Quiet start / RTX 30 preset K";
     static string Pref(string home){return Path.Combine(home,"neural-auto.txt");}
     public static bool Enabled(string home){
-        try{return File.Exists(Pref(home))&&File.ReadAllText(Pref(home))==Opt;}catch{return false;}
+        try{return Quality.ReadOption(Pref(home))==Opt;}catch{return false;}
     }
     public static void Enroll(string home,bool value){
         Directory.CreateDirectory(home);Game.CheckPath(home);

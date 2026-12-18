@@ -67,7 +67,7 @@ partial class Deck {
                     for(int i=0;i<4;i++)metrics.ColumnDefinitions.Add(new ColumnDefinition());
                     Stat(metrics,0,"Rendered FPS",result.Rendered.ToString("F1"),White);
                     Stat(metrics,1,"Presented FPS",result.Presented<0?"—":result.Presented.ToString("F0"),Purple);
-                    Stat(metrics,2,"Batches ≥ 240",result.TargetPercent<0?"—":result.TargetPercent.ToString("F0")+"%",result.TargetPercent>=90?Green:White);
+                    Stat(metrics,2,result.Target>0?"Batches ≥ "+result.Target:"Target unverified",result.TargetPercent<0?"—":result.TargetPercent.ToString("F0")+"%",result.TargetPercent>=90?Green:White);
                     Stat(metrics,3,"Frames ≥ 50 ms",result.Hitches.ToString("N0"),result.Hitches>0?Amber:White);
                     Divider(facts,14);
                     string conclusion="",hint="";
@@ -82,7 +82,7 @@ partial class Deck {
                     Put(facts,CopyBlock(conclusion,hint));Gap(facts,7);
                     string metricsLine=String.Join("   ·   ",new[]{
                         result.GpuMedian>0?"GPU "+result.GpuMedian.ToString("F1")+" ms":null,
-                        result.Dominant!=null?result.Dominant.Budget.ToString("F2")+" ms at "+result.Dominant.Factor+"×":null,
+                        result.Dominant!=null&&result.Target>0?result.Dominant.Budget.ToString("F2")+" ms at "+result.Dominant.Factor+"×":null,
                         result.SimMedian>=0?"Simulation "+result.SimMedian.ToString("F1")+" ms":null,
                         result.LoadMedian>=0?result.LoadMedian.ToString("F0")+"% GPU load":null,
                         result.Batches>0?result.Batches+" batches":null}.Where(t=>t!=null));

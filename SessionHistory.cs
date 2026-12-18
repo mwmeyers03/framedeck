@@ -12,6 +12,7 @@ sealed class SessionHistory {
     public string[] Events,WorstEvents;
     public bool Partial;
     public double Seconds,Rendered,Estimated,Presented=-1,TargetPercent=-1;
+    public int Target;
     public double GpuMedian=-1,SimMedian=-1,LoadMedian=-1;
     public int Batches,Hitches,PacerOverlaps,CommonFactor;
     public Insights Dominant;
@@ -58,7 +59,7 @@ sealed class SessionHistory {
         using(var b=new FileStream(csv.FullName,FileMode.Open,FileAccess.Read,share)){
             long la=a.Length,lb=b.Length;
             var result=Parse(owner,Lines(a,la,LogCap,HeaderCap,cancel),Lines(b,lb,TimingCap,0,cancel),
-                la>LogCap||lb>TimingCap,cancel);
+                la>LogCap||lb>TimingCap,cancel,g.ReportTarget(session,session.Running(g)));
             cancel.ThrowIfCancellationRequested();
             if(a.Length<la||b.Length<lb)throw new IOException(Mismatch);
             Verify(g,dir,owner,start);
@@ -170,7 +171,7 @@ sealed class SessionHistory {
         return frame.Time>=0&&frame.Time<1e12&&frame.Ms>0&&frame.Ms<=5000;
     }
     // Times below are seconds relative to process start, including across midnight.
-    internal static SessionHistory Parse(Live.Owner owner,IEnumerable<string> log,IEnumerable<string> csv,bool partial,CancellationToken token){
+    internal static SessionHistory Parse(Live.Owner owner,IEnumerable<string> log,IEnumerable<string> csv,bool partial,CancellationToken token,int target=0){
         token.ThrowIfCancellationRequested();
         DateTime start=Start(owner);
         var points=new List<Point>();var batches=new List<Batch>();var timeouts=new List<double>();
@@ -246,7 +247,7 @@ sealed class SessionHistory {
                 if(hi>lo)valid.Add(new Span(lo,a.Factor){End=hi});
             }
         }
-        return Summarize(start,partial,frames,points,batches,timeouts,valid,token);
+        return Summarize(start,partial,frames,points,batches,timeouts,valid,token,target);
     }
     static bool Inside(List<Span> spans,ref int i,double from,double through,int m){
         while(i<spans.Count&&spans[i].End<through)i++;
@@ -273,8 +274,8 @@ sealed class SessionHistory {
         }
     }
     static SessionHistory Summarize(DateTime start,bool partial,Frames frames,List<Point> points,List<Batch> batches,
-                                    List<double> timeouts,List<Span> spans,CancellationToken token){
-        var result=new SessionHistory{Partial=partial};
+                                      List<double> timeouts,List<Span> spans,CancellationToken token,int target){
+        var result=new SessionHistory{Partial=partial,Target=target};
         var byFactor=new int[7];
         var util=new List<double>();var gpu=new List<double>();var sim=new List<double>();
         int i=0,n=0;
@@ -327,7 +328,7 @@ sealed class SessionHistory {
         result.Batches=rates.Count;
         if(rates.Count>0){
             result.Presented=Median(rates);
-            result.TargetPercent=100.0*rates.Count(x=>x>=240)/rates.Count;
+            if(target>0)result.TargetPercent=100.0*rates.Count(x=>x>=target)/rates.Count;
         }
         int factor=Array.IndexOf(byFactor,byFactor.Max());
         if(factor>=2&&byFactor[factor]>=30){
@@ -336,7 +337,7 @@ sealed class SessionHistory {
                 var focus=new List<Point>();i=0;
                 foreach(var p in points)if(p.Factor==factor&&p.Gpu>0&&p.Util>=0&&p.Sim>=0&&Inside(spans,ref i,p.Time,p.Time,p.Factor))focus.Add(p);
                 if(focus.Count>=30){
-                    result.Dominant=new Insights{Factor=factor,Gpu=Median(focus.Select(x=>x.Gpu).ToList()),Sim=Median(focus.Select(x=>x.Sim).ToList()),
+                    result.Dominant=new Insights{Target=target,Factor=factor,Gpu=Median(focus.Select(x=>x.Gpu).ToList()),Sim=Median(focus.Select(x=>x.Sim).ToList()),
                         Util=Median(focus.Select(x=>x.Util).ToList()),Batches=result.CommonFactor==factor?result.Batches:0,HitRate=result.TargetPercent};
                 }
             }
@@ -344,7 +345,7 @@ sealed class SessionHistory {
         result.Headline=(partial?"Partial · ":"")+Metric(result.Seconds/60," min")+" sampled   ·   "+Metric(result.Rendered," rendered FPS")+
             "   ·   "+result.Hitches+" at 50 ms or longer";
         result.Detail=rates.Count==0?"No matching presentation batches. Estimated output "+Metric(result.Estimated," FPS"):
-            Metric(result.Presented," median presented FPS")+"   ·   "+Metric(result.TargetPercent,"%")+" of "+rates.Count+" batches reached 240 FPS";
+            Metric(result.Presented," median presented FPS")+"   ·   "+(target>0?Metric(result.TargetPercent,"%")+" of "+rates.Count+" batches reached "+target+" FPS":"Target unverified");
         result.Evidence="Medians   ·   "+Metric(result.LoadMedian,"% GPU load")+"   ·   GPU "+Metric(result.GpuMedian," ms")+"   ·   Simulation "+Metric(result.SimMedian," ms")+
             "\nHitches near a pacer timeout (±50 ms)   ·   "+result.PacerOverlaps+" of "+result.Hitches;
         return result;

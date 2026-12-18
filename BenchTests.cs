@@ -42,7 +42,7 @@ class BenchTests {
                     neuralRendering=new Live.Feature{state=initial?"active":"off"}};
                 int sends=0,passes=0;
                 bool mode=initial;
-                var c=new Compare(g){DisplayRate=()=>144};
+                var c=new Compare(g){OutputFixture=x=>TrialOutputTests.Output(x,144)};
                 c.Fixture=delegate{passes++;return Sample(4,144,mode?(fits?14:24):13);};
                 c.Send=delegate(Live live,bool from){Check(mode==from,"toggle direction");sends++;return true;};
                 DateTime now=DateTime.UtcNow;
@@ -54,13 +54,13 @@ class BenchTests {
                 if(fits==initial){mode=initial;tick(84);}
                 Check(passes==2&&sends==(fits==initial?2:1)&&AutoNR.Pending(g)==null,"two passes and verify final state");
                 Check(c.Result.StartsWith(fits?"NR ON":"NR OFF"),"winner");
-                var reload=new Compare(g){Fixture=c.Fixture,Send=c.Send,DisplayRate=()=>144};
+                var reload=new Compare(g){Fixture=c.Fixture,Send=c.Send,OutputFixture=c.OutputFixture};
                 s.process.id++;
                 for(int i=90;i<=144;i+=2)reload.Advance(s,now.AddSeconds(i),mode);
                 Check(passes==2&&reload.Result==c.Result,"no repeat at next launch");
-                Check(reload.Matches(s),"saved comparison at 144 Hz");
-                reload.DisplayRate=()=>239;Check(!reload.Matches(s),"new monitor");
-                reload.DisplayRate=()=>144;reload.Reset();mode=initial;c=reload;
+                Check(reload.Matches(s,TrialOutputTests.Output(s,144)),"saved comparison at 144 Hz");
+                Check(!reload.Matches(s,TrialOutputTests.Output(s,239))&&!reload.Matches(s,null),"new or unknown monitor");
+                reload.OutputFixture=x=>TrialOutputTests.Output(x,144);reload.Reset();mode=initial;c=reload;
                 for(int i=150;i<=220;i+=2)tick(i);
                 Check(sends==(fits==initial?3:2)&&AutoNR.Pending(g)==initial&&c.Progress.Contains("did not confirm"),"no blind retries");
                 AutoNR.Clear(g);
@@ -164,7 +164,7 @@ class BenchTests {
         var s=new Live{api="d3d12",process=new Live.Owner{id=42,startedAt="now"},
             superResolution=new Live.Feature{output=new[]{2560,1440},render=new[]{1485,835},preset="K",dll="310.7.128",state="active"},
             neuralRendering=new Live.Feature{state="off"},frameGeneration=new Live.Feature{mode="dynamic",state="active"}};
-        var p=Quality.Begin(s,"k/game","k/balanced");
+        var p=Quality.Begin(s,"k/game","k/balanced",TrialOutputTests.Output(s,240));
         p.Run="42|now";
         var miss=Sample(4,240,17);miss.GpuBusy=99;miss.HotThread=51;miss.Vram=92;
         var rows=new[]{miss,miss,miss};
@@ -176,11 +176,11 @@ class BenchTests {
         Check(rescue.ScheduleRecovery(new TrialResult{Render=12})&&rescue.StopAfterReturn&&rescue.Queued=="k/game"&&!Quality.MaySwap(rescue),"severe DLSS exit-only recovery");
         rescue.Validate();
         Check(baseline.Limit=="GPU likely"&&p.Queued=="m/game"&&p.Target=="m/balanced","single variable trial");
-        Check(!Quality.Matches(p,s)&&Quality.MaySwap(p),"verify live model");
+        Check(!Quality.Matches(p,s,TrialOutputTests.Output(s,240))&&Quality.MaySwap(p),"verify live model");
         s.superResolution.preset="M";
-        Check(Quality.Matches(p,s),"confirmed live model");
-        s.process.id=43;Check(!Quality.Matches(p,s),"wrong process");s.process.id=42;
-        s.neuralRendering.state="active";Check(!Quality.Matches(p,s),"NR changed");s.neuralRendering.state="off";
+        Check(Quality.Matches(p,s,TrialOutputTests.Output(s,240)),"confirmed live model");
+        s.process.id=43;Check(!Quality.Matches(p,s,TrialOutputTests.Output(s,240)),"wrong process");s.process.id=42;
+        s.neuralRendering.state="active";Check(!Quality.Matches(p,s,TrialOutputTests.Output(s,240)),"NR changed");s.neuralRendering.state="off";
         p.ModelsChanged=3;Check(!Quality.MaySwap(p),"reserve rollback");
         p.Current=p.Queued;
         var slower=Sample(4,240,20);slower.GpuBusy=99;slower.HotThread=40;
@@ -188,8 +188,8 @@ class BenchTests {
         Check(p.Queued=="k/game"&&p.AfterReturn=="k/performance"&&Quality.MaySwap(p),"restore before scale");
         p.Current="k/game";p.Queued=p.AfterReturn;p.AfterReturn=null;p.ModelsChanged=4;
         s.superResolution.preset="K";
-        Check(!Quality.Matches(p,s)&&Quality.MaySwap(p),"reject unchanged scale");
-        s.superResolution.render=new[]{1280,720};Check(Quality.Matches(p,s),"both dimensions verified");
+        Check(!Quality.Matches(p,s,TrialOutputTests.Output(s,240))&&Quality.MaySwap(p),"reject unchanged scale");
+        s.superResolution.render=new[]{1280,720};Check(Quality.Matches(p,s,TrialOutputTests.Output(s,240)),"both dimensions verified");
         p.BlockLive=true;Check(!Quality.MaySwap(p),"no repeat after timeout");
         p.Current="k/performance";p.Rows.Add(QualityRow.From("k/performance",p.Current,rows));p.Optimize();
         Check(p.Best().Actual=="k/balanced","preserve detail on tie");
@@ -264,7 +264,10 @@ class BenchTests {
             lines.Add(stamp+"[FLIP-METERING] window api=D3D12 factor=4x presents=300 meanMs="+(i%2==1?"4.00":"5.00"));
         }
         string log=String.Join("\n",lines);
-        Func<string,Insights> parse=(value)=>Insights.Parse(new StringReader(value),start,start.AddSeconds(50),start);
+        Func<string,Insights> parse=(value)=>Insights.Parse(new StringReader(value),start,start.AddSeconds(50),start,240);
+        var unknown=Insights.Parse(new StringReader(log),start,start.AddSeconds(50),start);
+        var lower=Insights.Parse(new StringReader(log),start,start.AddSeconds(50),start,165);
+        Check(unknown.HitRate<0&&unknown.Limit=="Target unverified"&&lower.HitRate==100&&lower.Limit=="Near target","target-aware diagnosis");
         var report=parse(log);
         Check(report!=null&&report.Limit=="Likely GPU limit"&&report.Factor==4&&report.Batches>=25&&report.Vram==80&&
             Math.Abs(report.HitRate-50)<3&&report.ToMs-report.FromMs==30000,"focused meters and batch coverage");
@@ -298,7 +301,7 @@ class BenchTests {
     }
     public static void Main(string[] args){
         if(args.Length==1&&(args[0]=="--status"||args[0]=="--exit-if-idle")){Deck.Main();return;}
-        HardwareTests.Run();DisplayTests.Run();LongshotTests.Run();GamePlayTests.Run();
+        HardwareTests.Run();DisplayTests.Run();TrialOutputTests.Run();LongshotTests.Run();GamePlayTests.Run();
         Hardware.Current=Hardware.Classify("NVIDIA GeForce RTX 3080");
         MonitorHealthTests.Run();
         RecompTests.Run();ScalingTests.Run();global::RendererTests.Run();LauncherIndexTests.Run();DiscoveryTests.Run();InsightTests();SessionHistoryTests.Run();DashboardTests();

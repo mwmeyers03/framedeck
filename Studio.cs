@@ -146,7 +146,8 @@ partial class Deck {
         if(!IsDisposed&&!Disposing)body.IsEnabled=globalBody.IsEnabled=!pending;
     }
     bool RefreshHardwareIfChanged(Hardware before){
-        if(before.Family==Hardware.Current.Family&&before.Name==Hardware.Current.Name)return false;
+        if(before.Family==Hardware.Current.Family&&before.Name==Hardware.Current.Name&&before.DriverKey==Hardware.Current.DriverKey)return false;
+        foreach(var g in games)g.ForgetTuningOutput();
         RefreshEnrollment();
         indexed=null;
         if(!busy&&!diskStopped&&view!=null&&Visible){

@@ -20,9 +20,10 @@ partial class Game {
     public string Activity="",External="",Decision="",NeuralStatus="";
     Compare comparison;
     Quality tuning;
+    internal void ForgetTuningOutput(){if(tuning!=null)tuning.ForgetOutput();}
     public void PauseTuning(string reason=null){
         if(tuning==null)return;
-        tuning.Pause();
+        if(reason==null)tuning.Pause();else tuning.ForgetOutput();
         if(reason!=null)tuning.Progress=reason;
     }
     public Quality Tuning {get{return tuning??(tuning=new Quality(this));}}

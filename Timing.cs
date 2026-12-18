@@ -18,10 +18,11 @@ public class TrialResult {
     // Distribute a frame across the one-second boundaries it spans. This prevents
     // boundary rounding from classifying a constant 60 × 4 stream as alternating
     // 59/61 source FPS. Credit only the multiplier observed for that frame.
+    internal static double RequiredBase(int hz){return Math.Max(Math.Min(60,hz),hz/4.0);}
     static double TargetCoverage(List<double> values,int mode,int hz,IList<int> factors){
         double elapsed=0,source=0,output=0;
         int bins=0,met=0;
-        double floor=Math.Max(Math.Min(60,hz),hz/4.0);
+        double floor=RequiredBase(hz);
         for(int i=0;i<values.Count;i++){
             double dt=values[i],remaining=dt;
             int m=factors==null?mode:factors[i];

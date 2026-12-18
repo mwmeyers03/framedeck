@@ -154,7 +154,7 @@ static class GameGraphics {
     internal GraphicsStep Step {get{return Steps.Last();}}
     internal bool Active {get{return Phase=="Queued"||Phase=="Testing"||Phase=="Revert"||Phase=="Restore";}}
     internal static bool Improve(QualityRow before,QualityRow after){
-        if(before==null||after==null||after.Actual!=before.Actual||after.Request!=before.Request||
+        if(before==null||after==null||after.Goal!=before.Goal||after.Actual!=before.Actual||after.Request!=before.Request||
            before.HasCoverage&&(!after.HasCoverage||after.Coverage<before.Coverage-5)||
            after.Low<before.Low*.95||after.Tail>before.Tail*1.08||after.Stalls>before.Stalls+.3||
            after.Real<before.Real*.98||after.Output<before.Output*.98)return false;
@@ -179,8 +179,9 @@ sealed partial class Quality {
     static string GraphicsPref {get{return Path.Combine(RuntimeSet.Home,"native-graphics.txt");}}
     internal static bool GraphicsEnabled {get;private set;}
     static void LoadGraphics(){
-        GraphicsEnabled=File.Exists(GraphicsPref)&&new FileInfo(GraphicsPref).Length<256&&File.ReadAllText(GraphicsPref)==GraphicsConsent;
+        GraphicsEnabled=ReadOption(GraphicsPref)==GraphicsConsent;
     }
+    internal static bool MayChangeGraphics(){return GraphicsEnabled&&ReadOption(GraphicsPref)==GraphicsConsent;}
     internal static void EnableGraphics(bool yes){
         LoadGraphics();
         if(yes&&!GraphicsEnabled){
@@ -199,15 +200,16 @@ sealed partial class Quality {
             return "Waiting for a measured CPU or GPU limit below target.";
         }
     }
-    internal bool CanTestMenu {get{return !Held&&Enabled&&GraphicsEnabled&&BusyGraphics&&Trial.Phase=="Queued"&&!plan.Pending&&
+    internal bool CanTestMenu {get{return Observed(DateTime.UtcNow)&&GraphicsEnabled&&BusyGraphics&&Trial.Phase=="Queued"&&!plan.Pending&&
         !GameGraphics.Protected(g.AppId,Trial.Step.Name,Trial.Step.Original);}}
     internal void TestMenu(GraphicsStep selected){
-        if(!CanTestMenu||Trial.Step!=selected||!Neural.Enrolled||!AutoNR.Enabled||!Neural.Managed(g)||
+        if(!CanTestMenu||!MayChangeGraphics()||Trial.Step!=selected||!Neural.Enrolled||!AutoNR.Enabled||!Neural.Managed(g)||
             !Neural.Eligible(g)||AutoNR.Pending(g)!=null||!g.Comparison.Selected.HasValue||g.Comparison.InProgress)
             throw new IOException("This graphics trial is unavailable.");
         var s=Live.Read(g);
         var config=Neural.Settings(g);
         if(s==null||!s.Running(g)||Compare.Mode(s)!=g.Comparison.Selected||Compare.Mode(s)!=AutoNR.Saved(config)||
+            !CanApply(DateTime.UtcNow)||!witness.Same(TrialOutput.From(Hardware.Current,DisplayTarget.GameWindow(s.process.id),s))||
             Context(s)!=plan.Context||plan.Current!=QualityPlan.Pair(config)||Lossless.Active(g)||
             !Trial.MatchesEdit(GameGraphics.Signature(GameGraphics.Read(g.AppId)),plan.Current,QualityPlan.Detect(s.superResolution)))
             throw new IOException("Could not verify the exact menu edit and live profile. No change made.");
@@ -216,7 +218,7 @@ sealed partial class Quality {
         Clear();Save();
     }
     internal bool PlanGraphics(){
-        if(!GraphicsEnabled||plan==null||plan.Pending||Held||Trial!=null||!GameGraphics.Supported(g.AppId))return false;
+        if(!GraphicsEnabled||plan==null||plan.Pending||Held||Trial!=null||!GameGraphics.Supported(g.AppId)||!MayChangeGraphics())return false;
         var best=plan.Best();
         if(best==null||best.Pass||!best.Measured||!best.HasCoverage||best.Request!=plan.Current||best.Actual!=plan.Expected||
            best.Limit!="GPU likely"&&best.Limit!="CPU likely")return false;
@@ -245,7 +247,7 @@ sealed partial class Quality {
         plan.Rows.Clear();plan.Rows.Add(result);plan.Ignored.Clear();
         plan.Queued=plan.AfterReturn=null;
         if(result.Pass){
-            plan.Final=true;plan.Verified=actual;plan.Reason="240 target met with "+step.Label;
+            plan.Final=true;plan.Verified=actual;plan.Reason=plan.Goal+" target met with "+step.Label;
         }else plan.Optimize();
         t.Phase="Kept";t.Note=step.Label+"   /   "+result.Output.ToString("F1")+" estimated FPS";
         if(!result.Pass)t.Queue(g.AppId,result,GameGraphics.Read(g.AppId));
@@ -282,6 +284,7 @@ sealed partial class Quality {
         if(sig!=step.Before&&sig!=step.After){StopGraphics("Other settings changed. Manual choices preserved.");return true;}
         if(t.Phase=="Revert"){
             if(sig==step.After)GameGraphics.Apply(g,step,true);
+            witness=null;
             step.Applied=step.Started=false;
             t.Phase="Restored";t.Note=step.Label+"   /   Original value restored.";
             if(t.Severe){
@@ -292,6 +295,7 @@ sealed partial class Quality {
             Save();return true;
         }
         if(t.Phase=="Queued"){
+            if(!ExitMatches()||!MayChangeGraphics())return true;
             if(GameGraphics.Protected(g.AppId,step.Name,step.Original)){
                 StopGraphics("Old shadow trial cancelled. Retest to keep Ultra and try fog first.");return true;
             }
@@ -300,6 +304,7 @@ sealed partial class Quality {
                 step.Started=true;Save();
                 GameGraphics.Apply(g,step,false);
             }
+            witness=null;
             step.Applied=true;t.Phase="Testing";t.Note=step.Label+"   /   Waiting for matched gameplay.";
             Clear();Save();
         }
@@ -309,6 +314,7 @@ sealed partial class Quality {
         if(MonitorOnly)throw new IOException("Turn off monitoring-only mode before restoring graphics.");
         var t=Trial;
         if(t==null)return;
+        if(plan.Pending||plan.StopAfterReturn)throw new IOException("An outstanding DLSS change needs Restore & pause.");
         Safe();
         t.Phase="Restore";Save();
         foreach(var step in t.Steps.AsEnumerable().Reverse()){

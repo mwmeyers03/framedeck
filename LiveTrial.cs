@@ -10,8 +10,9 @@ sealed partial class Quality {
     static string LivePref {get{return Path.Combine(RuntimeSet.Home,"live-sr.txt");}}
     internal static bool LiveEnabled {get;private set;}
     internal static void LoadLive(){
-        LiveEnabled=File.Exists(LivePref)&&new FileInfo(LivePref).Length<256&&File.ReadAllText(LivePref)==LiveConsent;
+        LiveEnabled=ReadOption(LivePref)==LiveConsent;
     }
+    internal static bool MayWriteLive(){return LiveEnabled&&ReadOption(LivePref)==LiveConsent;}
     internal static void EnableLive(bool yes){
         LoadLive();
         if(yes&&!LiveEnabled){
@@ -25,8 +26,8 @@ sealed partial class Quality {
     Compare.TimingCursor liveOffset;
     int matches;
     static string Key(Live s){return s.process.id+"|"+s.process.startedAt;}
-    internal static bool Matches(QualityPlan p,Live s){
-        return s!=null&&s.process!=null&&p.Queued!=null&&Key(s)==p.Run&&Compare.Mode(s).HasValue&&
+    internal static bool Matches(QualityPlan p,Live s,TrialOutput output){
+        return s!=null&&s.process!=null&&p.BoundTo(output)&&p.Queued!=null&&Key(s)==p.Run&&output.Run==p.Run&&Compare.Mode(s).HasValue&&
             QualityPlan.Detect(s.superResolution)==p.Target&&Context(s)==p.Context;
     }
     // Freeze the trial on any manual change. Never replay settings from a saved file.
@@ -42,6 +43,8 @@ sealed partial class Quality {
             var check=Live.Read(g);
             if(check==null||!check.Running(g)||Key(check)!=Key(s)||Compare.Focus(new[]{g})==null||
                Compare.Mode(check)!=g.Comparison.Selected||QualityPlan.Detect(check.superResolution)!=QualityPlan.Detect(s.superResolution)||
+               !Allowed(plan.Hz)||!plan.BoundTo(TrialOutput.Foreground(check))||ReadConsent()!=(Follow?FollowConsent:Consent)||
+               (to!=plan.Current&&(!MayWriteLive()||!AutoNR.Authorized()))||
                Context(check)!=plan.Context||Neural.Settings(g)!=input)throw new IOException("Waiting for steady foreground gameplay.");
             File.Replace(part,file,g.At("FrameDeck-DLSS-"+Guid.NewGuid().ToString("N")+".bak"));
         }finally{if(File.Exists(part))File.Delete(part);}
@@ -68,15 +71,15 @@ sealed partial class Quality {
     internal static bool ReadyForSwap(TrialResult recent){
         return recent!=null&&recent.MinFactor>=2&&recent.Render>=25;
     }
-    string TryLive(Live s,string input,string actual,DateTime now){
-        if(!LiveEnabled&&!plan.Pending)return null;
+    string TryLive(Live s,TrialOutput output,string input,string actual,DateTime now){
+        if(!plan.Pending&&!MayWriteLive())return null;
         string run=Key(s),pair=QualityPlan.Pair(input);
         if(plan.Pending){
             if(pair!=plan.Queued&&pair!=plan.Current){
                 plan.Pending=false;Hold("External change preserved. Trial stopped.");return null;
             }
             if(CancelRevertedRequest(pair))return null;
-            if(Matches(plan,s)&&LiveEnabled){
+            if(Matches(plan,s,output)&&LiveEnabled){
                 if(++matches<2)return null;
                 string verified=plan.Target;
                 Accept();
@@ -114,7 +117,7 @@ sealed partial class Quality {
         }
         lastSeen=now;
         if(liveOffset==null||now-ready<TimeSpan.FromSeconds(12)||meter.GPU<0&&meter.Thread<0)return null;
-        if(!ReadyForSwap(Compare.Read(g,240,s.Resolution(),liveOffset,true))){
+        if(!ReadyForSwap(Compare.Read(g,plan.Goal,s.Resolution(),liveOffset,true))){
             ready=DateTime.MinValue;
             Progress="Waiting for stable gameplay with frame generation active.";return null;
         }
@@ -122,6 +125,7 @@ sealed partial class Quality {
         plan.Pending=true;plan.Swaps++;
         if(plan.Target.Split('/')[0]!=plan.Expected.Split('/')[0])plan.ModelsChanged++;
         matches=0;requested=now;Save();
+        witness=null;
         LiveWrite(input,plan.Current,plan.Queued,s);
         Progress="Checking model and actual render size in Encore…";
         return null;
