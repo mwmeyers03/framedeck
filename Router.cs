@@ -91,13 +91,16 @@ static class Router {
         }
     }
     static Lossless Read(){return File.Exists(Lossless.FileName)?new Lossless(Lossless.FileName):null;}
-    static void SaveExternal(Game g,string exe,int target,Lossless expected=null){
+    static void SaveExternal(string home,Game g,string exe,int target,Lossless expected=null){
         var ls=expected??Read();
         if(ls==null)throw new IOException("Open Lossless Scaling once to create settings.");
         if(ls.SharedBlocked)throw new IOException("Review the shared games profile in Lossless Scaling first.");
         if(ls.Custom(g)||ls.StaleShared(g)||expected==null&&ls.OwnedPath(g)!=null)
             throw new IOException("The saved filters changed. Review the game profile before continuing.");
-        ls.Edit(g,exe,ls.PreferredTarget(g,target),false,true);ls.Save();g.ReadProfile(Read());
+        ls.Edit(g,exe,ls.PreferredTarget(g,target),false,true);
+        if(expected==null)ls.Save();
+        else AutoInstall.SaveManual(home,g,ls,exe,false,ls.Save);
+        g.ReadProfile(Read());
     }
     static void ToEncore(Game g,string zip,bool upgrade){
         Hardware.RequireLegacy();
@@ -175,13 +178,13 @@ static class Router {
                 if(fallback){
                     if(!String.Equals(exe,g.Exe,StringComparison.OrdinalIgnoreCase)||Lossless.NewConflict(g,exe))
                         throw new IOException("The game changed. Review the installation before using LSFG.");
-                    SaveExternal(g,exe,rate,settings);
+                    SaveExternal(home,g,exe,rate,settings);
                 }
             }catch(Exception ex){
                 if(!fallback||backup==null)throw;
                 // If external settings or the game changed, redeploying a DLL
                 // could stack generators. Keep it off and identify the backup.
-                throw new IOException("Encore was removed. The switch to LSFG could not be confirmed. Auto setup is paused.\n"+
+                throw new IOException("Encore was removed. The switch to LSFG could not be confirmed. Check the saved profile before playing.\n"+
                     ex.Message+"\n\nEncore backup\n"+backup,ex);
             }
             g.Decision="Manual choice preserved.";
@@ -222,7 +225,7 @@ static class Router {
                     if(!preference.Matches(home)){warnings.Add("Auto setup changed. Scan again.");break;}
                     if(p.Item2==Route.Adaptive){
                         if(background)InstallWatch.CheckExternal(g);
-                        SaveExternal(g,RenderExe(g),rate);
+                        SaveExternal(home,g,RenderExe(g),rate);
                         g.Decision="Auto Scale enabled.";
                     }else ToEncore(g,zip,p.Item2==Route.Upgrade);
                     count++;

@@ -305,7 +305,7 @@ partial class Deck {
     internal static string VerifyStart(Game g,Game helper,string exe,string home,ScalingLink link){
         if(Hardware.Current.AvoidExternal(g))return Hardware.Current.Guide(g);
         if(exe==null||!InstallWatch.Allowed(home,helper)||!SteamInstall.Regular(exe))return "Check the Steam installation of Lossless Scaling and its drive.";
-        if(!AutoInstall.Full(home)||!InstallWatch.Allowed(home,g)||AutoInstall.Held(home,g)||g.TuningPaused)
+        if(!AutoInstall.Full(home)||!InstallWatch.Allowed(home,g)||!AutoInstall.AllowsFocus(home,g,link)||g.TuningPaused)
             return "Automatic setup is paused or this game is outside the watched drives.";
         helper.Install.RequireCurrent(helper);
         g.Install.RequireCurrent(g);
@@ -353,7 +353,7 @@ partial class Deck {
             // No game module access or file edits. Lossless Scaling alone
             // resolves the window against the exact full path in its settings.
             if(ScalingApp.Pending||Lossless.Running("LosslessScaling")||!AdaptiveCoverage.Active(Home,steamWatch)||
-                !(hint.QueuedForScaling!=null?steamWatch.Drives.Any(d=>Catalog.Under(hint.Root,d)):InstallWatch.Allowed(Home,hint))||AutoInstall.Held(Home,hint)||hint.TuningPaused||
+                !(hint.QueuedForScaling!=null?steamWatch.Drives.Any(d=>Catalog.Under(hint.Root,d)):InstallWatch.Allowed(Home,hint))||!AutoInstall.AllowsFocus(Home,hint,link)||hint.TuningPaused||
                 profileWrite!=File.GetLastWriteTimeUtc(Lossless.FileName))return;
             string confirmKey;Game confirmHint;
             Compare.ExternalFocus(games,out confirmKey,out confirmHint);
@@ -380,7 +380,7 @@ partial class Deck {
                 if(e.Error!=null){session.Wait(DateTime.UtcNow,"Waiting to recheck. "+e.Error.Message);return;}
                 if(e.Result!=null){session.Wait(DateTime.UtcNow,(string)e.Result);return;}
                 string confirm;
-                if(profileWrite!=File.GetLastWriteTimeUtc(Lossless.FileName)||!ScalingEnabled||!AutoInstall.Full(home)||!InstallWatch.Allowed(home,g)||AutoInstall.Held(home,g)||g.TuningPaused||
+                if(profileWrite!=File.GetLastWriteTimeUtc(Lossless.FileName)||!ScalingEnabled||!AutoInstall.Full(home)||!InstallWatch.Allowed(home,g)||!AutoInstall.AllowsFocus(home,g,link)||g.TuningPaused||
                     Compare.ExternalFocus(inventory,out confirm)!=g||confirm!=key)return;
                 if(Lossless.Running("LosslessScaling")){
                     if(HelperRunning(exe))session.Observe(DateTime.UtcNow,true);

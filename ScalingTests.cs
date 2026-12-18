@@ -199,6 +199,7 @@ static class ScalingTests {
             var doc=new XDocument(new XElement("Settings",list));
             Func<bool> ready=delegate{doc.Save(file);g.ReadProfile(new Lossless(file));return g.Scaling!=null&&g.Scaling.Ready;};
             Check(ready()&&g.Exe==null&&g.Scaling.File==exe&&g.Scaling.Target==240,"Steam manifest without learned EXE");
+            ScalingChoiceTests.Run(home,g,file,exe);
             var first=g.Scaling;
             DiscoveryTests.Manifest(manifest,"16","6");
             File.WriteAllText(manifest,File.ReadAllText(manifest).Replace("}","\"TargetBuildID\" \"17\"\n}"));

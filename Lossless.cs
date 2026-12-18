@@ -13,6 +13,7 @@ partial class Lossless {
     readonly string path;
     readonly byte[] initial;
     string previous;byte[] written;
+    internal bool Saved {get{return previous!=null;}}
     public bool Custom(Game g){
         var owned=Own(g);
         return Auto(defaults)||profiles.Elements("Profile").Skip(1).Any(x=>(Match(x,g)||Value(x,"Title")==Title(g))&&(x!=owned||!Auto(x)||Value(x,"FrameGeneration")!="LSFG3"||Value(x,"LSFG3Mode1")!="ADAPTIVE"||Value(x,"Path").Contains(";")));
@@ -432,12 +433,11 @@ class Fallback:FlowDialog {
                 if(!deleting&&old>1){Package.Change(game,old,1,false);changed=true;}
                 if(!deleting&&manual)ls.EditSelected(game,exe,rate);
                 else ls.Edit(game,exe,rate,deleting);
-                ls.Save();
+                AutoInstall.SaveManual(RuntimeSet.Home,game,ls,exe,deleting,ls.Save);
             }catch{
-                if(changed)Package.Change(game,1,old,true);
+                if(changed&&!ls.Saved)Package.Change(game,1,old,true);
                 throw;
             }
-            if(deleting||game.Launcher!=null&&!manual)AutoInstall.Hold(RuntimeSet.Home,game,deleting);
             game.Inspect();game.ReadProfile(new Lossless(Lossless.FileName));permission.IsChecked=false;Reload();
             Feedback((deleting?"Profile removed":"Profile saved")+" with backup. Reopen Lossless Scaling to load the change.",Mint);
         }catch(Exception ex){Feedback(ex.Message,Gold);}

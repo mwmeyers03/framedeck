@@ -50,17 +50,25 @@ static class AdaptiveCoverage {
         if(g.LoaderName(dir,true,out helper)!=null||g.UnresolvedLoader&&!helper)return null;
         return exe;
     }
+    internal static bool Scope(string home,InstallWatch watch,Game g,Lossless ls){
+        if(watch==null||ls==null||g.Install==null&&g.QueuedForScaling==null||g.Root==null||g.BrowseOnly||
+            g.Deferred||g.Launcher!=null&&!watch.Other||!watch.Drives.Any(d=>Catalog.Under(g.Root,d))||
+            String.IsNullOrEmpty(g.AppId)||!g.AppId.All(Char.IsDigit)||g.TuningPaused)return false;
+        return !AutoInstall.Held(home,g)||AutoInstall.AllowsScaling(home,g,ls.OwnedPath(g));
+    }
     internal static int Apply(string home,InstallWatch watch,IEnumerable<Game> selected,List<Game> inventory,List<string> notes,bool background=false){
         if(!Active(home,watch)||!File.Exists(Lossless.FileName))return 0;
         var ls=new Lossless(Lossless.FileName);
         var todo=new Dictionary<Game,string>();
         foreach(var g in selected){
-            if(g.Install==null&&g.QueuedForScaling==null||g.Root==null||g.BrowseOnly||g.Deferred||g.Launcher!=null&&!watch.Other||
-                !watch.Drives.Any(d=>Catalog.Under(g.Root,d)))continue;
-            if(String.IsNullOrEmpty(g.AppId)||!g.AppId.All(Char.IsDigit))continue;
-            g.AutoScaleScope=!AutoInstall.Held(home,g)&&!g.TuningPaused;
+            bool previous=g.AutoScaleScope;
+            g.AutoScaleScope=Scope(home,watch,g,ls);
+            if(!g.AutoScaleScope){
+                if(previous)g.ReadProfile(ls);
+                continue;
+            }
             if(g.External!=""||ls.OwnedPath(g)!=null){
-                if(g.Scaling==null||!g.Scaling.Ready)g.ReadProfile(ls);
+                if(!previous||g.Scaling==null||!g.Scaling.Ready)g.ReadProfile(ls);
                 continue;
             }
             var file=Candidate(home,g,Hardware.Current,ls);

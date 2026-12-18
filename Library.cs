@@ -172,7 +172,7 @@ partial class Deck : Form {
             (fallback?"Switch to LSFG Adaptive. Lossless Scaling may restart. Turn off in-game FG.":"Leave generation off.")+
             "\n\nAuto setup will respect this choice. Close the game first.";
         if(!Confirm(g,note))return;
-        Execute(g,delegate{Router.Restore(g,Home,fallback);return fallback?"LSFG Adaptive configured. Open Lossless Scaling and use borderless mode. Auto setup stays paused to preserve this choice.":"Original files restored. This title is paused for Auto setup.";});
+        Execute(g,delegate{Router.Restore(g,Home,fallback);return fallback?"LSFG Adaptive configured. Use borderless mode. FrameDeck will keep LSFG for this game. Check the overlay during play.":"Original files restored. This title is paused for Auto setup.";});
     }
     void RemoveEncore(bool restore){
         var g=Selected;
@@ -406,7 +406,10 @@ partial class Deck : Form {
     void RefreshGame(Game g){
         if(busy||!games.Contains(g))return;
         try{
-            g.Inspect(true);SnapshotMod(g);g.ReadProfile(File.Exists(Lossless.FileName)?new Lossless(Lossless.FileName):null);
+            g.Inspect(true);SnapshotMod(g);
+            var ls=File.Exists(Lossless.FileName)?new Lossless(Lossless.FileName):null;
+            g.AutoScaleScope=AdaptiveCoverage.Active(Home,steamWatch)&&AdaptiveCoverage.Scope(Home,steamWatch,g,ls);
+            g.ReadProfile(ls);
         }catch(Exception ex){if(Game.DiskFault(ex)){HaltMonitoring();return;}Notify(ex.Message);}
         indexed=null;Filter();
     }
@@ -664,7 +667,7 @@ partial class Deck : Form {
 
 
 // Local opt-in. Never use a cached, mixed-mode, unreviewed, or already installed title.
-static class AutoInstall {
+static partial class AutoInstall {
     const string ExternalConsent="FrameDeck / external profiles only / v1";
     const string DynamicConsent="FrameDeck / RTX Encore 2.7.0 / automatic Dynamic";
     const string Consent="FrameDeck / SM86 0.4.2 / automatic 2x";
@@ -726,17 +729,6 @@ static class AutoInstall {
         if(dynamicMode||full)Encore.CheckZip(zip);else Package.CheckArchive(zip);
         Store(home,new[]{full?Router.Consent:dynamicMode?DynamicConsent:Consent,zip});
     }
-    static string HoldPath(string home,Game g){
-        if(String.IsNullOrEmpty(g.AppId)||!System.Text.RegularExpressions.Regex.IsMatch(g.AppId,@"^\d+$"))throw new IOException("Unknown Steam ID.");
-        return Path.Combine(home,"skip-"+g.AppId+".txt");
-    }
-    public static bool Held(string home,Game g){return File.Exists(HoldPath(home,g));}
-    public static void Hold(string home,Game g,bool hold){
-        if(String.IsNullOrEmpty(g.AppId))return;
-        string path=HoldPath(home,g);
-        if(hold){Directory.CreateDirectory(home);File.WriteAllText(path,"Removed manually. Use Install to include this title again.");}
-        else if(File.Exists(path))File.Delete(path);
-    }
     public static int Run(string home,List<Game> games,List<string> warnings){
         if(games.Any(g=>g.BrowseOnly))games=games.Where(g=>!g.BrowseOnly).ToList();
         var preference=Load(home);
@@ -756,7 +748,7 @@ static class AutoInstall {
             if(!g.Ready||g.Deferred||Package.Managed(g)||!g.Info.Eligible||g.Blocked||g.Incomplete||!g.FoundFG)continue;
             try{
                 if(!preference.Matches(home)){warnings.Add("Auto setup changed. Scan again.");break;}
-                if(File.Exists(HoldPath(home,g))){g.Reason="Auto-install paused after manual removal. Use Install to add this title again.";continue;}
+                if(Held(home,g)){g.Reason="Manual choice preserved. Automatic mod installation is paused.";continue;}
                 if(g.TuningPaused){g.Reason="Tuning paused. No automatic setup changes.";continue;}
                 if(!File.Exists(zip)){warnings.Add("Auto paused. Choose the trusted ZIP again.");break;}
                 if(Lossless.Active(g)){g.Reason="Auto-install paused for Lossless Scaling Auto Scale.";continue;}

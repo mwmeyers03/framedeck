@@ -88,9 +88,10 @@ partial class Deck {
         if(steamWatch==null||polling||busy||diskStopped||lastGame!=null)return;
         string path;
         var g=rendererWatch.Poll(games,steamWatch,Home,out path);
-        if(g==null||!AutoInstall.Full(Home)||!InstallWatch.Allowed(Home,g)||AutoInstall.Held(Home,g)||g.TuningPaused)return;
+        if(g==null||!AutoInstall.Full(Home)||!InstallWatch.Allowed(Home,g)||!AutoInstall.AllowsObservation(Home,g,path)||g.TuningPaused)return;
         if(g.External!=""&&!String.Equals(path,g.Scaling==null?null:g.Scaling.File,StringComparison.OrdinalIgnoreCase))return;
         g.Install.RequireCurrent(g);
+        if(!AutoInstall.CurrentObservation(Home,g,path,File.Exists(Lossless.FileName)?new Lossless(Lossless.FileName):null))return;
         g.RememberRenderer(path);
         bool needsSetup=g.External=="";
         if(needsSetup)steamWatch.Done.Remove(g.Install.Key);

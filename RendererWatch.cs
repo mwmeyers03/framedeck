@@ -178,7 +178,7 @@ sealed class RendererWatch : IDisposable {
                 if(finished.Contains(session)){Dispose();return null;}
                 if(current!=session){
                     Dispose();
-                    if(!InstallWatch.Allowed(home,g)||AutoInstall.Held(home,g)||g.TuningPaused||!g.CandidateRenderer(exe))return null;
+                    if(!InstallWatch.Allowed(home,g)||!AutoInstall.AllowsObservation(home,g,exe)||g.TuningPaused||!g.CandidateRenderer(exe))return null;
                     current=session;
                 }
                 var load=counter.Read(pid);
