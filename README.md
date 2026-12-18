@@ -12,6 +12,15 @@ Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
 
+## Version 36 · One shared games profile
+
+**Auto LSFG for all games** combines matching FrameDeck profiles under **FrameDeck - Games**. It keeps Default unchanged. Lossless Scaling uses [multiple filters in a single profile](https://steamcommunity.com/app/993090/discussions/0/598522105087160797/) to recognize the individual game executables. An unrestricted wildcard would also [match desktop windows](https://steamcommunity.com/app/993090/discussions/0/3825298731246614350/).
+
+- Change the shared FPS target in Lossless Scaling to adjust the group. A different target saved for one game in FrameDeck creates an exception. Removing a game in FrameDeck keeps the rest of the group and pauses automatic setup for the removed title.
+- FrameDeck checks the expanded list of rules before replacing the settings file. It keeps a dated backup. Custom rules, disabled filters and conflicting settings stay separate.
+- A queued Steam update or an input proxy such as dinput8.dll can still use an existing Auto Scale rule when the exact game executable is present. The external app can reopen on focus. This grants no additional permission to change a game, install a loader or launch a pending build.
+- Use [windowed or borderless mode](https://store.steampowered.com/app/993090/) and keep other generation off. A saved rule or an open app cannot prove that LSFG is generating frames.
+
 ## Version 35 · Lossless Scaling settings
 
 FrameDeck lets Lossless Scaling write and replace its settings file while checking profiles. It delays background profile refresh during startup and immediately after a save. If a file is empty or changes during a read, FrameDeck discards that snapshot.

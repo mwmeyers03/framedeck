@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0"
 set "target=/target:winexe /win32icon:FrameDeck.ico /out:FrameDeck.exe"
 if /i "%~1"=="test" set "target=/target:exe /main:BenchTests /out:FrameDeck.Tests.exe BenchTests.cs SessionHistoryTests.cs DiscoveryTests.cs LauncherIndexTests.cs RendererTests.cs ScalingTests.cs RecompTests.cs MonitorHealthTests.cs HardwareTests.cs DisplayTests.cs TrialOutputTests.cs LongshotTests.cs GamePlayTests.cs CaptureTests.cs GameArtTests.cs LauncherPlayTests.cs FrameReportTests.cs"
-"%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /optimize+ /platform:x64 /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll %target% FrameDeck.cs Catalog.cs Library.cs Timing.cs Benchmark.cs Lossless.cs Encore.cs RuntimeSet.cs Router.cs Live.cs Neural.cs Compare.cs AutoNR.cs Quality.cs LoadMeter.cs LiveTrial.cs Graphics.cs Renderers.cs /r:System.Runtime.Serialization.dll /r:System.Xml.Linq.dll /r:System.Management.dll /r:System.Xaml.dll /r:"%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\WPF\WindowsBase.dll" /r:"%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\WPF\PresentationCore.dll" /r:"%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\WPF\PresentationFramework.dll" /r:"%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\WPF\WindowsFormsIntegration.dll" /resource:Studio.xaml,Studio.xaml Studio.cs Design.cs FlowDialog.cs GameArt.cs SetupView.cs FrameReport.cs Dashboard.cs Insights.cs SessionHistory.cs HistoryView.cs Discovery.cs InstallWatch.cs AutoWatch.cs Desktop.cs EpicLibrary.cs LauncherIndex.cs OtherStores.cs RendererWatch.cs WindowRestore.cs Scaling.cs AdaptiveCoverage.cs Recomp.cs Astral.cs RecompSession.cs MonitorHealth.cs Hardware.cs TrialOutput.cs Longshot.cs GamePlay.cs LaunchPadApps.cs
+"%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /optimize+ /platform:x64 /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll %target% FrameDeck.cs Catalog.cs Library.cs Timing.cs Benchmark.cs Lossless.cs Encore.cs RuntimeSet.cs Router.cs Live.cs Neural.cs Compare.cs AutoNR.cs Quality.cs LoadMeter.cs LiveTrial.cs Graphics.cs Renderers.cs /r:System.Runtime.Serialization.dll /r:System.Xml.Linq.dll /r:System.Management.dll /r:System.Xaml.dll /r:"%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\WPF\WindowsBase.dll" /r:"%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\WPF\PresentationCore.dll" /r:"%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\WPF\PresentationFramework.dll" /r:"%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\WPF\WindowsFormsIntegration.dll" /resource:Studio.xaml,Studio.xaml Studio.cs Design.cs FlowDialog.cs GameArt.cs SetupView.cs FrameReport.cs Dashboard.cs Insights.cs SessionHistory.cs HistoryView.cs Discovery.cs InstallWatch.cs AutoWatch.cs Desktop.cs EpicLibrary.cs LauncherIndex.cs OtherStores.cs RendererWatch.cs WindowRestore.cs Scaling.cs SharedScaling.cs AdaptiveCoverage.cs Recomp.cs Astral.cs RecompSession.cs MonitorHealth.cs Hardware.cs TrialOutput.cs Longshot.cs GamePlay.cs LaunchPadApps.cs
 if errorlevel 1 (
   echo Build failed. Check that Windows includes .NET Framework 4.x.
   echo Check the compiler errors above.
@@ -11,6 +11,7 @@ if errorlevel 1 (
 )
 if /i "%~1"=="test" (
   FrameDeck.Tests.exe
+  if not errorlevel 0 exit /b 1
   if errorlevel 1 exit /b 1
   exit /b 0
 )

@@ -55,7 +55,7 @@ static class AdaptiveCoverage {
         var ls=new Lossless(Lossless.FileName);
         var todo=new Dictionary<Game,string>();
         foreach(var g in selected){
-            if(g.Install==null||g.Root==null||g.BrowseOnly||g.Deferred||g.Launcher!=null&&!watch.Other||
+            if(g.Install==null&&g.QueuedForScaling==null||g.Root==null||g.BrowseOnly||g.Deferred||g.Launcher!=null&&!watch.Other||
                 !watch.Drives.Any(d=>Catalog.Under(g.Root,d)))continue;
             if(String.IsNullOrEmpty(g.AppId)||!g.AppId.All(Char.IsDigit))continue;
             g.AutoScaleScope=!AutoInstall.Held(home,g)&&!g.TuningPaused;
@@ -66,14 +66,17 @@ static class AdaptiveCoverage {
             var file=Candidate(home,g,Hardware.Current,ls);
             if(file!=null)todo.Add(g,file);
         }
-        if(todo.Count==0)return 0;
         var display=DisplayTarget.Primary(false);
+        bool compact=!background&&display.Known&&ls.GroupIdentical(selected,display.Target)>0;
+        if(todo.Count==0&&!compact)return 0;
         if(!display.Known||ScalingApp.Pending||InstallWatch.ActiveGame(inventory.Concat(todo.Keys))||Lossless.ActiveProfileRunning())
             throw new IOException("Waiting for the display, games and Lossless Scaling to settle.");
         var stores=todo.Keys.Any(g=>g.Launcher!=null)?OtherStores.Read(Deck.DefaultRoot(),watch.Drives):new List<SteamInstall>();
         using(var session=new Router.Session()){
             session.Pause();
             ls=new Lossless(Lossless.FileName);
+            int grouped=compact?ls.GroupIdentical(selected,display.Target):0;
+            int target=ls.SharedTarget(display.Target);
             var added=new List<Game>();
             foreach(var pair in todo){
                 var g=pair.Key;
@@ -82,24 +85,25 @@ static class AdaptiveCoverage {
                     else if(stores.Count(e=>e.Id==g.AppId)!=1||!stores.Any(e=>e.Key==g.Install.Key&&String.Equals(e.Root,g.Root,StringComparison.OrdinalIgnoreCase)))
                         throw new IOException("Launcher record changed.");
                     if(Candidate(home,g,Hardware.Current,ls)!=pair.Value)continue;
-                    ls.EditSelected(g,pair.Value,display.Target);
+                    ls.EditSelected(g,pair.Value,target);
                     added.Add(g);
                 }catch(Exception ex){
                     if(Game.DiskFault(ex)||background)throw;
                     notes.Add(g.Name+" · "+ex.Message);
                 }
             }
-            if(added.Count==0)return 0;
+            if(added.Count==0&&grouped==0)return 0;
             if(!Active(home,watch)||InstallWatch.ActiveGame(inventory.Concat(added)))throw new IOException("Game or watch settings changed. Retrying later.");
             ls.Save();
             var check=new Lossless(Lossless.FileName);
             foreach(var g in added){
-                if(check.OwnedTarget(g)!=display.Target||check.OwnedPath(g)!=todo[g]||!check.Enabled(g))
+                if(check.OwnedTarget(g)!=target||check.OwnedPath(g)!=todo[g]||!check.Enabled(g))
                     throw new IOException("Could not verify the new Auto Scale profile.");
                 g.ReadProfile(check);
                 g.Decision="LSFG Adaptive configured.";
             }
-            notes.Add("Adaptive "+display.Target+" FPS set for "+added.Count+" game"+(added.Count==1?"":"s")+".");
+            if(grouped>0)notes.Add("Combined "+grouped+" identical rules into the shared games profile.");
+            if(added.Count>0)notes.Add("Adaptive "+target+" FPS set for "+added.Count+" game"+(added.Count==1?"":"s")+".");
             return added.Count;
         }
     }

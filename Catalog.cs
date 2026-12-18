@@ -203,6 +203,8 @@ static class Catalog {
                         if(byRoot.TryGetValue(root,out previous)){previous.Ambiguous=g.Ambiguous=true;}
                         byId[id]=g;byRoot[root]=g;
                         g.SteamBase=allowCache?steam:null;g.Install=SteamInstall.Read(manifest);
+                        if(g.Install==null&&fields.ContainsKey("StateFlags")&&fields["StateFlags"]=="6")
+                            g.QueuedForScaling=SteamInstall.Read(manifest,true);
                     }catch(Exception ex){if(Game.DiskFault(ex))throw;}
                 }
             }

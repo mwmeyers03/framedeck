@@ -312,7 +312,7 @@ partial class Deck {
             var link=g.Scaling;
             var last=Latest(g);
             var file=System.IO.Path.GetFileName(link.File);
-            line.Text=(link.Target==0?"SAVED PROFILE":"ADAPTIVE   /   "+link.Target+" FPS TARGET")+(file==null?"":"     ·     "+file);
+            line.Text=(link.Target==0?"SAVED PROFILE":(link.Shared?"SHARED   /   ":"ADAPTIVE   /   ")+link.Target+" FPS TARGET")+(file==null?"":"     ·     "+file);
             line.ToolTip=link.File;
             bool enabled=!Hardware.Current.AvoidExternal(g)&&!g.RecompCrash&&steamWatch!=null&&(g.Launcher==null||steamWatch.Other)&&ScalingEnabled&&AutoInstall.Full(Home)&&
                 !String.IsNullOrEmpty(g.AppId)&&g.AppId.All(Char.IsDigit)&&!AutoInstall.Held(Home,g)&&!g.TuningPaused;
@@ -803,7 +803,7 @@ partial class Deck {
         SettingRow(controls,"Watch non-Steam games",WatchingStores?"Check RecompLauncher, GOG, Epic, Ubisoft, Xbox and supported game folders for updates.":"Requires Auto setup and Steam monitoring. You can also find games manually in Launchers.",WatchingStores,ToggleStores);
         if(!diskStopped)try{
             bool coverage=AdaptiveCoverage.Enabled(Home);
-            SettingRow(controls,"Auto LSFG for all games",setup.Full&&steamWatch!=null?"Open Lossless Scaling at startup and fill missing Adaptive profiles, including online games. Uses your display target. Existing rules stay in place.":"Requires Auto setup and Watch Steam installs.",coverage,ToggleCoverage);
+            SettingRow(controls,"Auto LSFG for all games",setup.Full&&steamWatch!=null?"Open Lossless Scaling at startup and share one Adaptive profile across matching games, including online titles. Custom settings stay separate.":"Requires Auto setup and Watch Steam installs.",coverage,ToggleCoverage);
             if(!coverage||steamWatch==null)SettingRow(controls,"Open Lossless Scaling with FrameDeck","Ask Steam to open the app once on startup, even without a game profile. Existing Auto Scale rules still apply.",ScalingApp.Enabled(Home),ToggleScalingStartup);
         }catch(Exception ex){
             if(Game.DiskFault(ex))HaltMonitoring();

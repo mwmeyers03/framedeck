@@ -7,6 +7,7 @@ using System.Windows.Media;
 partial class Deck {
     const int SetupTab=4;
     internal static string LoaderHelp(Game g){
+        if(g.HasInputProxy&&g.Scaling!=null&&g.Scaling.ExternalOnly)return "Existing dinput8.dll left in place. Auto Scale runs externally. Keep any other frame generator off.";
         if(g.HasInputProxy)return "A local dinput8.dll can handle input or load other mods. Its name alone cannot identify what it loads. FrameDeck leaves it in place and avoids adding a second loader automatically. Check existing mods before enabling external scaling.";
         if(g.UnresolvedLoader)return "An existing loader may already provide frame generation. Check the game’s mods before adding another generator.";
         return "";
@@ -73,7 +74,7 @@ partial class Deck {
             SetupRow(options,"Switch to external scaling","Back up and remove Encore before using Lossless Scaling. Close the game first.","Switch to LSFG",()=>RestoreRuntime(true));
         }else if(!g.HasEncore&&lsfg.Enabled&&!g.ReviewLaunch&&!g.RecompCrash&&!restore&&
             (g.External!=""||g.CanSelectExternal||managed&&g.CanChange||g.Info.Eligible&&!g.BrowseOnly&&!g.Incomplete)){
-            SetupRow(options,"Lossless Scaling",g.External!=""?"Review the saved target, change the profile or remove it.":
+            SetupRow(options,"Lossless Scaling",g.Scaling!=null&&g.Scaling.Shared?"Uses the shared games profile. Changing the target here affects only this game.":g.External!=""?"Review the saved target, change the profile or remove it.":
                 "Use Adaptive in windowed or borderless mode. A target is a goal. Disable any other frame generator first.",
                 g.External!=""?"Manage profile":"Set up LSFG",()=>OpenLossless(null,null),options.Children.Count==0);
         }

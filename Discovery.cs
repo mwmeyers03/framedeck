@@ -22,7 +22,10 @@ sealed class SteamInstall {
         return f.Exists&&(f.Attributes&(FileAttributes.ReparsePoint|FileAttributes.Offline|FileAttributes.System))==0;
     }
     static readonly Regex Field=new Regex("^\"([a-zA-Z0-9_]+)\"\\s+\"([^\"]*)\"$");
-    internal static SteamInstall Read(string path){
+    internal static SteamInstall Read(string path){return Read(path,false);}
+    // Queued updates only qualify for matching a previously saved external
+    // profile. Never return them as an install candidate or a launch record.
+    internal static SteamInstall Read(string path,bool queued){
         var dir=Directory.GetParent(path);
         if(dir==null||!dir.Name.Equals("steamapps",StringComparison.OrdinalIgnoreCase)||!Regular(path))return null;
         Game.CheckPath(dir.FullName);
@@ -49,9 +52,10 @@ sealed class SteamInstall {
             Path.GetFileName(path)!="appmanifest_"+id+".acf"||!fields.TryGetValue("name",out title)||String.IsNullOrWhiteSpace(title)||
             !fields.TryGetValue("installdir",out folder)||folder.Length==0||folder.Trim()!=folder||folder.EndsWith(".")||
             folder.IndexOfAny(Path.GetInvalidFileNameChars())>=0||!fields.TryGetValue("buildid",out build)||
-            !Regex.IsMatch(build,@"^[1-9][0-9]*$")||!fields.TryGetValue("StateFlags",out flags)||flags!="4"||
+            !Regex.IsMatch(build,@"^[1-9][0-9]*$")||!fields.TryGetValue("StateFlags",out flags)||flags!=(queued?"6":"4")||
             fields.TryGetValue("UpdateResult",out change)&&change!="0"||
-            fields.TryGetValue("TargetBuildID",out change)&&change!="0"&&change!=build)return null;
+            !queued&&fields.TryGetValue("TargetBuildID",out change)&&change!="0"&&change!=build)return null;
+        if(queued&&(!fields.TryGetValue("TargetBuildID",out change)||!Regex.IsMatch(change,@"^[1-9][0-9]*$")||change==build))return null;
         var root=Path.Combine(dir.FullName,"common",folder);
         if(!Directory.Exists(root))return null;
         Game.CheckPath(root);
@@ -117,7 +121,7 @@ static class NvidiaFile {
     }
 }
 partial class Game {
-    internal SteamInstall Install;
+    internal SteamInstall Install,QueuedForScaling;
     internal bool Watched,UnresolvedLoader;
     internal void RecoverMarker(){
         if(markers.Count==0)return;
@@ -165,7 +169,7 @@ partial class Game {
     }
     void Collect(string name,string path){
         if(name=="dinput8.dll")HasInputProxy=true;
-        if(Install!=null&&name.EndsWith(".exe")&&SteamInstall.Regular(path))binaries.Add(path);
+        if((Install!=null||QueuedForScaling!=null)&&name.EndsWith(".exe")&&SteamInstall.Regular(path))binaries.Add(path);
         if(name=="nvngx_dlssg.dll")fgFiles.Add(path);
         if(name=="sl.dlss_g.dll")slFiles.Add(path);
         if(name=="nvngx_dlss.dll")srFiles.Add(path);

@@ -69,14 +69,19 @@ partial class Lossless {
         if(info.Length>4194304||(info.Attributes&FileAttributes.ReparsePoint)!=0)throw new IOException("Unexpected Lossless Scaling settings file.");
         initial=Snapshot(path);
         using(var data=new MemoryStream(initial))
-        using(var reader=XmlReader.Create(data,new XmlReaderSettings{DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null,MaxCharactersInDocument=4194304}))
+        using(var reader=XmlReader.Create(data,new XmlReaderSettings{DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null,IgnoreWhitespace=true,MaxCharactersInDocument=4194304}))
             doc=XDocument.Load(reader);
         profiles=doc.Root.Element("GameProfiles");defaults=profiles==null?null:profiles.Elements("Profile").FirstOrDefault();
         if(doc.Root.Name!="Settings"||defaults==null||Value(defaults,"Path")!="")throw new IOException("Unsupported Lossless Scaling profiles.");
+        ExpandShared();
     }
     public string Shortcut {get{return (Value(doc.Root,"HotkeyModifierKeys").Replace(" "," + ")+" + "+Value(doc.Root,"Hotkey")).Trim(' ','+');}}
     static string Title(Game g){return "FrameDeck "+(g.Desktop?"Desktop":g.Launcher!=null?g.Platform:g.AppId)+" - "+g.Name;}
-    XElement Own(Game g){return profiles.Elements("Profile").Skip(1).FirstOrDefault(x=>Value(x,"Title")==Title(g)&&Match(x,g));}
+    XElement Own(Game g){
+        return profiles.Elements("Profile").Skip(1).FirstOrDefault(x=>
+            Value(x,"Title")==Title(g)&&Match(x,g)||!sharedBlocked&&Shared(x)&&g.Root!=null&&
+            Catalog.Under(Value(x,"Path"),g.Root)&&(g.ScannedBinary(Value(x,"Path"))!=null||Equal(g.Exe,Value(x,"Path"))));
+    }
     internal string LauncherName(Game g){
         if(g.Launcher==null||g.Platform!="Epic"||g.Launcher.Id!=null||g.Exe==null)return g.Name;
         string prefix="FrameDeck Epic - ";
@@ -133,7 +138,7 @@ partial class Lossless {
         if(matched.Count>1)return "Multiple filters match. Check the profiles in Lossless Scaling.";
         var p=matched.FirstOrDefault()??defaults;
         bool adaptive=Value(p,"FrameGeneration")=="LSFG3"&&Value(p,"LSFG3Mode1")=="ADAPTIVE";
-        return (p==defaults?"Default profile":"Game profile")+"   ·   "+(adaptive?"LSFG 3 Adaptive   ·   "+Value(p,"LSFG3Target")+" FPS":"Check mode in Lossless Scaling")+"   ·   Auto Scale "+(Auto(p)?"on":"off");
+        return (p==defaults?"Default profile":Shared(p)?"Shared games profile":"Game profile")+"   ·   "+(adaptive?"LSFG 3 Adaptive   ·   "+Value(p,"LSFG3Target")+" FPS":"Check mode in Lossless Scaling")+"   ·   Auto Scale "+(Auto(p)?"on":"off");
     }
     internal static bool ActiveProfileRunning(){
         if(!File.Exists(FileName)||!Running("LosslessScaling"))return false;
@@ -191,7 +196,8 @@ partial class Lossless {
             throw new IOException("Existing Lossless Scaling filter or global Auto Scale detected. Manage it in Lossless Scaling.");
         foreach(string key in new[]{"Title","FrameGeneration","LSFG3Mode1","LSFG3Target","AutoScale","ScalingType"})
             if(defaults.Element(key)==null)throw new IOException("Unsupported LSFG profile version.");
-        XElement profile=new XElement(old??defaults);
+        var shared=SharedTemplate();
+        XElement profile=new XElement(old??(g.Desktop?null:shared)??defaults);
         profile.SetElementValue("Title",Title(g));
         if(profile.Element("Path")==null)profile.Element("Title").AddAfterSelf(new XElement("Path",exe));
         else profile.SetElementValue("Path",exe);
@@ -200,7 +206,10 @@ partial class Lossless {
         profile.SetElementValue("FrameGeneration","LSFG3");
         profile.SetElementValue("LSFG3Mode1","ADAPTIVE");
         profile.SetElementValue("LSFG3Target",target);
-        profile.SetElementValue("DrawFps",true);
+        if(shared==null||g.Desktop||old!=null&&!Shared(old))profile.SetElementValue("DrawFps",true);
+        if(!g.Desktop&&!sharedBlocked&&ExactFile(exe)&&
+            (shared!=null&&SameSettings(shared,profile)||shared==null&&old==null&&g.AutoScaleScope))
+            profile.SetElementValue("Title",SharedTitle);
         if(old==null)profiles.Add(profile);else old.ReplaceWith(profile);
     }
     public void Save(){
@@ -208,11 +217,10 @@ partial class Lossless {
         if(Running("LosslessScaling"))throw new IOException("Exit Lossless Scaling from its tray icon first, then try again.");
         string temp=path+"."+Guid.NewGuid().ToString("N");
         try{
-            byte[] intended;
-            using(var buffer=new MemoryStream()){doc.Save(buffer);intended=buffer.ToArray();}
+            byte[] intended=SerializeSettings();
             using(var output=new FileStream(temp,FileMode.CreateNew))output.Write(intended,0,intended.Length);
             var check=new Lossless(temp);
-            if(!intended.SequenceEqual(check.initial)||!initial.SequenceEqual(Snapshot(path))||Running("LosslessScaling"))
+            if(!intended.SequenceEqual(check.initial)||!MatchesRules(check)||!initial.SequenceEqual(Snapshot(path))||Running("LosslessScaling"))
                 throw new IOException("Settings changed. Reopen this panel.");
             string backup=path+".FrameDeck-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N").Substring(0,5)+".bak";
             written=intended;File.Replace(temp,path,backup);previous=backup;
@@ -313,7 +321,9 @@ class Fallback:FlowDialog {
             renderer.Text=selected??"Select the game window’s executable, not the launcher.";
             guide.Text="Use borderless or windowed mode. Disable other frame generation. Open Lossless Scaling and focus the game. "+
                 (ls.Shortcut.Length>0?"Toggle with "+ls.Shortcut+". ":"")+"Check output in its overlay.";
+            if(ls.IsShared(game))guide.Text+=" Changing the FPS target or removing this game leaves other games unchanged.";
             if(owned!=null){remove.Visibility=System.Windows.Visibility.Visible;remove.IsEnabled=true;}
+            if(game.QueuedForScaling!=null){remove.IsEnabled=false;Feedback("Steam update queued. The saved Auto Scale rule still applies. Editing resumes after the update.",Gold);return;}
             if(game.HasEncore){Feedback("Remove Encore in the library first. FrameDeck keeps a backup.",Gold);return;}
             if(ls.Custom(game)){remove.IsEnabled=false;Feedback("Existing custom profile or global Auto Scale detected. Review it in Lossless Scaling.",Gold);return;}
             bool allowed=manual?game.CanSelectExternal&&game.GenerationClear()&&!RuntimeSet.Active(game):
@@ -343,7 +353,7 @@ class Fallback:FlowDialog {
             if(!deleting&&manual&&permission.IsChecked!=true)return;
             int rate=deleting?0:ReadTarget(target);
             if(!Confirm(this,deleting?"Remove profile":"Save Adaptive profile",deleting?
-                "Remove this Auto Scale profile and pause automatic setup for this game?":
+                "Remove this game from Auto Scale and pause its automatic setup? Other games keep their settings.":
                 "Target "+rate+" FPS for "+game.Name+" whenever Lossless Scaling is running and this game has focus? "+
                 (manual?"Only the external profile changes. It persists across sessions.":"Any active managed SM86 mode will be switched off.")+
                 " Keep other generation off. A backup of the scaling settings will be saved.\n\n"+exe,deleting?"Remove":"Save profile"))return;

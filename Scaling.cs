@@ -51,7 +51,7 @@ static class ScalingApp {
 sealed class ScalingLink {
     internal string File,Issue="",Stamp;
     internal int Target;
-    internal bool NeedsProof,ManualOnly,ExternalOnly;
+    internal bool NeedsProof,ManualOnly,ExternalOnly,Shared;
     internal bool Matched {get{return Ready||ExternalOnly;}}
     internal bool Ready {get{return !ExternalOnly&&Issue==""&&!NeedsProof&&File!=null;}}
     internal ScalingLink Block(string why){Issue=why;return this;}
@@ -98,8 +98,9 @@ partial class Lossless {
     }
     internal ScalingLink InspectLink(Game g){
         var s=new ScalingLink();
-        if(g.Deferred||g.Root==null||g.Install==null||g.Ambiguous||g.Incomplete||g.Info.Id!=g.AppId||
-            g.Install.Id!=g.AppId||!Equal(g.Root,g.Install.Root)||(!Equal(g.Info.Type,"Game")&&!Equal(g.Info.Type,"Demo")))
+        var identity=g.Install??(g.AutoScaleScope?g.QueuedForScaling:null);
+        if(g.Deferred||g.Root==null||identity==null||g.Ambiguous||g.Incomplete||g.Info.Id!=g.AppId||
+            identity.Id!=g.AppId||!Equal(g.Root,identity.Root)||(!Equal(g.Info.Type,"Game")&&!Equal(g.Info.Type,"Demo")))
             return s.Block("Waiting for one complete, verified game installation. Check for a pending update.");
         if(g.HasEncore||g.Current!=0||g.OtherGenerator||g.ListedManaged)
             return s.Block("Another generator or mod is present. Keep only one frame generator enabled.");
@@ -107,6 +108,7 @@ partial class Lossless {
         if(own==null&&profiles.Elements("Profile").Skip(1).Any(p=>Value(p,"Title")==Title(g)))
             return s.Block("The saved profile points outside this installation. Review its path in Lossless Scaling.");
         if(own==null)return s.Block("This profile is managed in Lossless Scaling. FrameDeck will leave it alone.");
+        s.Shared=Shared(own);
         string raw=Value(own,"Path");
         if(!Auto(own)||!OwnedTarget(g).HasValue||raw.Contains(";"))return s.Block("Review Auto Scale, Adaptive mode and the FPS target in Lossless Scaling.");
         s.File=g.ScannedBinary(raw);
@@ -118,11 +120,14 @@ partial class Lossless {
             string dir=Path.GetDirectoryName(s.File);
             Game.CheckPath(dir);
             if(!SteamInstall.Regular(s.File))return s.Block("The game EXE changed. Check the installation.");
-            if(g.AutoScaleScope&&(g.Blocked||g.Info.Protected)&&g.CanSelectExternal&&g.GenerationClear()&&
+            bool queued=g.Install==null&&g.QueuedForScaling!=null;
+            if(g.AutoScaleScope&&(queued||g.Blocked||g.Info.Protected||g.HasInputProxy&&SteamInstall.Regular(Path.Combine(dir,"dinput8.dll")))&&
+                (queued||g.CanSelectExternal)&&!g.ReviewLaunch&&g.GenerationClear()&&
                 !NewConflict(g,s.File,false)&&g.RendererOptions().Contains(s.File,StringComparer.OrdinalIgnoreCase)){
                 s.ExternalOnly=true;
                 return s;
             }
+            if(queued)return s.Block("Update queued. Waiting for the installed game window.");
             if(g.Blocked||g.Info.Protected){
                 s.ManualOnly=true;
                 return s.Block("External profile saved. Check publisher rules before opening Lossless Scaling. Automatic external setup is off or needs review.");
@@ -188,7 +193,7 @@ partial class Deck {
         DateTime stamp=File.GetLastWriteTimeUtc(Lossless.FileName);
         if(profileWrite==stamp||stamp>DateTime.UtcNow.AddSeconds(-2)&&stamp<=DateTime.UtcNow)return;
         var inventory=games;
-        var current=inventory.Where(g=>!g.Deferred&&g.Install!=null).ToArray();
+        var current=inventory.Where(g=>!g.Deferred&&(g.Install!=null||g.QueuedForScaling!=null)).ToArray();
         var original=current.Select(g=>g.Scaling).ToArray();
         var labels=new string[current.Length];
         var links=new ScalingLink[current.Length];
@@ -216,7 +221,7 @@ partial class Deck {
             for(int i=0;i<current.Length;i++){
                 var g=current[i];var before=original[i];var after=links[i];
                 if(g.External==labels[i]&&(before==after||before!=null&&after!=null&&before.Issue==after.Issue&&
-                    before.ExternalOnly==after.ExternalOnly&&before.ManualOnly==after.ManualOnly&&before.NeedsProof==after.NeedsProof&&before.Stamp==after.Stamp&&before.File==after.File&&before.Target==after.Target))continue;
+                    before.Shared==after.Shared&&before.ExternalOnly==after.ExternalOnly&&before.ManualOnly==after.ManualOnly&&before.NeedsProof==after.NeedsProof&&before.Stamp==after.Stamp&&before.File==after.File&&before.Target==after.Target))continue;
                 g.External=labels[i];g.Scaling=after;changed=true;
             }
             if(changed){
@@ -257,7 +262,7 @@ partial class Deck {
     void ToggleCoverage(){
         bool enable=!AdaptiveCoverage.Enabled(Home);
         if(enable&&(!AutoInstall.Full(Home)||steamWatch==null)){Notify("Enable Auto setup and Watch Steam installs first.");return;}
-        if(enable&&!Ask("Create missing Adaptive profiles for watched games, including online titles, and open Lossless Scaling with FrameDeck? Existing profiles stay in place. Lossless Scaling may restart while games are closed. Check publisher rules and leave other frame generation off.","Enable Auto Scale"))return;
+        if(enable&&!Ask("Combine identical FrameDeck rules into one games profile, include new games and online titles, and open Lossless Scaling with FrameDeck? Custom rules stay separate. Lossless Scaling may restart while games are closed. Check publisher rules and leave other frame generation off.","Enable Auto Scale"))return;
         AdaptiveCoverage.Set(Home,enable);
         scalingRetry=DateTime.MaxValue;
         scalingStartup=enable;
@@ -347,7 +352,7 @@ partial class Deck {
             // No game module access or file edits. Lossless Scaling alone
             // resolves the window against the exact full path in its settings.
             if(ScalingApp.Pending||Lossless.Running("LosslessScaling")||!AdaptiveCoverage.Active(Home,steamWatch)||
-                !InstallWatch.Allowed(Home,hint)||AutoInstall.Held(Home,hint)||hint.TuningPaused||
+                !(hint.QueuedForScaling!=null?steamWatch.Drives.Any(d=>Catalog.Under(hint.Root,d)):InstallWatch.Allowed(Home,hint))||AutoInstall.Held(Home,hint)||hint.TuningPaused||
                 profileWrite!=File.GetLastWriteTimeUtc(Lossless.FileName))return;
             string confirmKey;Game confirmHint;
             Compare.ExternalFocus(games,out confirmKey,out confirmHint);

@@ -56,6 +56,38 @@ static class ScalingTests {
             Info=new SteamInfo{Id="99009",Type="Game",Protected=true},BrowseOnly=true};
         second.Inspect(true);ls.EditSelected(second,next,240);
         Check(ls.OwnedTarget(second)==240&&ls.OwnedPath(second)==next,"same filename in separate titles");
+        var standalone=new Lossless(settings);
+        standalone.EditSelected(g,file,240);standalone.EditSelected(second,next,240);
+        g.AutoScaleScope=second.AutoScaleScope=true;second.BrowseOnly=false;
+        Check(standalone.GroupIdentical(new[]{g,second},240)==2,"combine matching legacy profiles");
+        string sharedFile=Path.Combine(home,"combined.xml");
+        File.WriteAllBytes(sharedFile,standalone.SerializeSettings());
+        var disk=XDocument.Load(sharedFile);
+        Check(disk.Descendants("Profile").Count()==2&&disk.Descendants("Path").Single().Value==file+";"+next&&
+            disk.Descendants("AutoScale").First().Value=="false","one exact list and unchanged default");
+        var grouped=new Lossless(sharedFile);
+        Check(standalone.MatchesRules(grouped)&&grouped.SharedTarget(120)==240,"lossless round trip and shared target");
+        Check(grouped.IsShared(g)&&grouped.IsShared(second)&&!grouped.Custom(g)&&!grouped.Custom(second)&&
+            grouped.OwnedPath(g)==file&&grouped.OwnedPath(second)==next,"per-game ownership after reload");
+        grouped.EditSelected(second,next,144);
+        File.WriteAllBytes(sharedFile,grouped.SerializeSettings());grouped=new Lossless(sharedFile);
+        Check(grouped.IsShared(g)&&!grouped.IsShared(second)&&grouped.OwnedTarget(second)==144&&grouped.OwnedTarget(g)==240,
+            "changing a target splits one member");
+        grouped.EditSelected(second,next,240);
+        File.WriteAllBytes(sharedFile,grouped.SerializeSettings());grouped=new Lossless(sharedFile);
+        Check(grouped.IsShared(second),"rejoin matching profile");
+        grouped.Edit(second,next,0,true);
+        File.WriteAllBytes(sharedFile,grouped.SerializeSettings());grouped=new Lossless(sharedFile);
+        Check(!grouped.Enabled(second)&&grouped.IsShared(g)&&grouped.OwnedPath(g)==file,"remove only one rule");
+        grouped.EditSelected(second,next,240);
+        File.WriteAllBytes(sharedFile,grouped.SerializeSettings());
+        Check(XDocument.Load(sharedFile).Descendants("Profile").Count()==2,"new rule joins shared filter");
+        var invalidGroup=XDocument.Load(sharedFile);
+        invalidGroup.Descendants("Path").Single().Value+=";*";
+        invalidGroup.Save(sharedFile);
+        Check(new Lossless(sharedFile).Custom(g)&&!new Lossless(sharedFile).IsShared(g),"mixed filters preserved");
+        g.AutoScaleScope=second.AutoScaleScope=false;second.BrowseOnly=true;
+        Console.WriteLine("PASS shared profile round trip, exact filters, target overrides, rejoin and per-game removal");
         ls.Edit(second,next,0,true);
         Check(ls.OwnedPath(second)==null,"remove one profile");
         Check(ls.OwnedPath(g)==file&&ls.OwnedTarget(g)==240&&ls.Enabled(g),"adaptive exact path");
@@ -150,6 +182,16 @@ static class ScalingTests {
             Func<bool> ready=delegate{doc.Save(file);g.ReadProfile(new Lossless(file));return g.Scaling!=null&&g.Scaling.Ready;};
             Check(ready()&&g.Exe==null&&g.Scaling.File==exe&&g.Scaling.Target==240,"Steam manifest without learned EXE");
             var first=g.Scaling;
+            DiscoveryTests.Manifest(manifest,"16","6");
+            File.WriteAllText(manifest,File.ReadAllText(manifest).Replace("}","\"TargetBuildID\" \"17\"\n}"));
+            var queued=SteamInstall.Read(manifest,true);
+            Check(queued!=null&&SteamInstall.Read(manifest)==null,"queued update is never a completed install");
+            g.Install=null;g.QueuedForScaling=queued;g.AutoScaleScope=true;
+            g.Inspect(true);g.ReadProfile(new Lossless(file));
+            Check(g.Scaling.ExternalOnly&&!g.Scaling.Ready&&!g.CanSelectExternal&&Compare.AppHint(new[]{g},"Future.exe")==g,"queued game can reuse saved Auto Scale only");
+            g.Install=entry;g.QueuedForScaling=null;g.AutoScaleScope=false;
+            DiscoveryTests.Manifest(manifest,"16");g.Inspect(true);Check(ready(),"ready after update");
+            Console.WriteLine("PASS queued Steam update reuses existing external profile without authorizing changes");
             Check(Compare.MatchScaling(new[]{g},exe.ToUpperInvariant())==g&&Compare.MatchScaling(new[]{g,g},exe)==null&&
                 Compare.MatchScaling(new[]{g},Path.Combine(home,"Future.exe"))==null,"full path and unambiguous game");
             var dup=new XElement(profile);dup.SetElementValue("Path","Future.exe");list.Add(dup);
@@ -164,6 +206,9 @@ static class ScalingTests {
             profile.SetElementValue("Path",Path.Combine(home,"Old","Future.exe"));Check(!ready()&&g.ReviewScaling&&new Lossless(file).Custom(g),"moved installation");
             profile.SetElementValue("Path",exe);
             g.Info.LaunchFiles[0]="Start.exe";Check(!ready()&&g.Scaling.NeedsProof,"launcher needs foreground proof");
+            g.AutoScaleScope=true;
+            Check(Compare.AppHint(new[]{g},"Future.exe")==g&&!g.Scaling.Ready,"saved launcher hint does not grant renderer proof");
+            g.AutoScaleScope=false;
             g.Info.LaunchFiles[0]="Future.exe";
             g.Info.Protected=true;Check(!ready(),"protected");g.Info.Protected=false;
             g.OtherGenerator=true;Check(!ready(),"competing generator");g.OtherGenerator=false;

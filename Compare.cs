@@ -19,11 +19,11 @@ sealed class Compare {
     // A name is only a hint to open the standalone Steam app. It is never
     // evidence of a renderer, gameplay, or permission to open a game process.
     internal static Game AppHint(IEnumerable<Game> games,string name){
-        var matches=games.Where(g=>g.Scaling!=null&&g.Scaling.Matched&&
+        var matches=games.Where(g=>g.Scaling!=null&&(g.Scaling.Matched||g.Scaling.NeedsProof&&g.Scaling.Issue=="")&&
             String.Equals(Path.GetFileName(g.Scaling.File),name,StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
         if(matches.Length!=1)return null;
         var g0=matches[0];
-        return g0.AutoScaleScope&&g0.Scaling.ExternalOnly&&!g0.BrowseOnly&&!g0.Deferred&&!g0.RecompCrash?g0:null;
+        return g0.AutoScaleScope&&(g0.Scaling.ExternalOnly||g0.Scaling.NeedsProof)&&!g0.BrowseOnly&&!g0.Deferred&&!g0.RecompCrash?g0:null;
     }
     public static Game ExternalFocus(IEnumerable<Game> games,out string key){
         Game hint;
