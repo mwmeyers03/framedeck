@@ -35,6 +35,7 @@ partial class Game {
     public bool OtherGenerator;
     public void ReadProfile(Lossless ls){
         External=ls==null?"":ls.ProfileLabel(this);
+        Scaling=External==""||Deferred?null:ls.InspectLink(this);
     }
     public int Rank { get { return Ready?0:HasEncore||Package.Managed(this)?1:FoundFG?2:FoundSR?3:Deferred?5:4; } }
     public override string ToString(){return Name+"    ·    "+(ListedManaged?"Installed":Ready?"Mod candidate":Info.Mode)+(Deferred?"    ·    "+Library.Substring(0,2):"");}
@@ -55,6 +56,10 @@ partial class Game {
         }
         return false;
     }
+    internal static bool ProtectionMarker(string n){
+        return n.Contains("easyanticheat")||n.Contains("easy_anti_cheat")||n.Contains("battleye")||n.Contains("anticheat")||n.Contains("anti-cheat")||n=="start_protected_game.exe"||n.StartsWith("beservice")||n.Contains("gameguard")||n=="vgk.sys"||n=="faceitclient.exe"||n=="equ8"||n=="xigncode"||n=="mhyprot2.sys"||
+            n.Contains("easy-anti-cheat")||n.Contains("anti_cheat")||n.StartsWith("xigncode")||n.StartsWith("nprotect")||n.StartsWith("vgk.")||n.StartsWith("denuvoanticheat");
+    }
     void Probe(){
         StartProbe();Shipping.Clear();OtherGenerator=false;
         FoundFG=FoundSR=Incomplete=Blocked=false;
@@ -68,8 +73,7 @@ partial class Game {
                 foreach(var item in new DirectoryInfo(path).EnumerateFileSystemInfos()){
                     string file=item.FullName;
                     string n=Path.GetFileName(file).ToLowerInvariant();
-                    if(n.Contains("easyanticheat")||n.Contains("easy_anti_cheat")||n.Contains("battleye")||n.Contains("anticheat")||n.Contains("anti-cheat")||n=="start_protected_game.exe"||n.StartsWith("beservice")||n.Contains("gameguard")||n=="vgk.sys"||n=="faceitclient.exe"||n=="equ8"||n=="xigncode"||n=="mhyprot2.sys")Blocked=true;
-                    if(n.Contains("easy-anti-cheat")||n.Contains("anti_cheat")||n.StartsWith("xigncode")||n.StartsWith("nprotect")||n.StartsWith("vgk.")||n.StartsWith("denuvoanticheat"))Blocked=true;
+                    if(ProtectionMarker(n))Blocked=true;
                     Collect(n,file);
                     if(n=="lsfg.dll"||n=="dlssg_to_fsr3.dll"||n=="optiscaler.dll"||n=="optiscaler.ini"||n=="dlssg_sm86.ini"||n=="rtx-encore.jsonc"||n=="dlssg_to_fsr3.ini")OtherGenerator=true;
                     if(n.EndsWith("-win64-shipping.exe")&&!n.Contains("server")&&(item.Attributes&(FileAttributes.Directory|FileAttributes.ReparsePoint))==0)Shipping.Add(file);

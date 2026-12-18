@@ -20,8 +20,8 @@ partial class Game {
     internal string ModeLabel {get{return Launcher==null?Info.Mode:Blocked?"Protected":Incomplete?"Incomplete scan":Info.Eligible?"Offline likely":External!=""||ExternalTarget?"External only":"Renderer unverified";}}
     public string CardName {get{return Name;}}
     public string Initial {get{return String.IsNullOrWhiteSpace(Name)?"?":Name.Substring(0,1).ToUpperInvariant();}}
-    public string CardStatus {get{return (Deferred?"Cached  ·  ":"")+(External!=""?External.Replace(" Adaptive",""):Deferred?"Library":Deck.Badge(this))+"  ·  "+Path.GetPathRoot(Library??Root??"").TrimEnd('\\').ToUpperInvariant();}}
-    public string Dot {get{return Deferred?"#777F94":HasEncore&&(Blocked||Incomplete)?"#FFBD82":HasEncore||External!=""||CanChange?"#63E6BB":Ready||EncoreReady?"#BAACFF":Blocked?"#FFBD82":"#828A9D";}}
+    public string CardStatus {get{return (Deferred?"Cached  ·  ":"")+(ReviewScaling?"Check LSFG":External!=""?External.Replace(" Adaptive",""):Deferred?"Library":Deck.Badge(this))+"  ·  "+Path.GetPathRoot(Library??Root??"").TrimEnd('\\').ToUpperInvariant();}}
+    public string Dot {get{return Deferred?"#777F94":ReviewScaling||HasEncore&&(Blocked||Incomplete)?"#FFBD82":HasEncore||External!=""||CanChange?"#63E6BB":Ready||EncoreReady?"#BAACFF":Blocked?"#FFBD82":"#828A9D";}}
     public ImageSource Artwork {get{return Launcher!=null?null:Cover.Read(AppId,false);}}
 }
 
@@ -266,7 +266,7 @@ partial class Deck {
         public Listing(Game g){
             Game=g;
             string badge=Badge(g);
-            Library=new SearchKey(g.Name+" "+Drive(g)+" "+g.ModeLabel+" "+badge+" "+g.Features+" "+g.Platform+" "+g.AppId);
+            Library=new SearchKey(g.Name+" "+Drive(g)+" "+g.ModeLabel+" "+badge+" "+(g.Scaling!=null?Path.GetFileName(g.Scaling.File):"")+" "+g.Features+" "+g.Platform+" "+g.AppId);
             Quick=new SearchKey(g.Name+"   ·   "+badge);
         }
     }
@@ -333,6 +333,7 @@ partial class Deck {
         }
         items.Add(Tuple.Create(new SearchKey("Launchers   ·   GTA, Lichii & Eden"),(Action)(()=>Navigate(1))));
         items.Add(Tuple.Create(new SearchKey("Settings   ·   Game watch, Steam, Epic, GOG, Xbox & DLSS"),(Action)(()=>Navigate(2))));
+        items.Add(Tuple.Create(new SearchKey("Check LSFG   ·   Review startup issues"),(Action)ShowScaling));
         items.Add(Tuple.Create(new SearchKey("LSFG   ·   Add or remove desktop app EXE"),(Action)PickDesktop));
         items.Add(Tuple.Create(new SearchKey("Library   ·   All games"),(Action)(()=>{Navigate(0);ClearSearch();})));
         if(indexed!=games)Reindex();
@@ -370,6 +371,10 @@ partial class Deck {
         };
         refresh();input.Focus();
     }
+    void ShowScaling(){
+        if(busy)return;
+        Navigate(0);filter=11;filling=true;search.Clear();filling=false;Filter();
+    }
     void ClearSearch(){if(busy)return;filter=0;filling=true;search.Clear();filling=false;Filter();}
     void ShowGame(Game game,int tab){
         if(busy||game==null||!games.Contains(game))return;
@@ -380,6 +385,8 @@ partial class Deck {
     }
     Game RunningGame(){
         if(busy||diskStopped)return null;
+        var recent=games.Where(x=>Latest(x)!=null&&DateTime.UtcNow-Latest(x).Seen<TimeSpan.FromSeconds(12)).OrderByDescending(x=>Latest(x).Seen).FirstOrDefault();
+        if(recent!=null)return recent;
         foreach(var g in games.Where(x=>x.HasEncore&&!x.Deferred&&!x.Incomplete&&!x.Blocked)){
             try{var s=Live.Read(g);if(s!=null&&s.Running(g))return g;}catch(Exception e){if(Game.DiskFault(e)){HaltMonitoring();break;}}
         }
@@ -390,7 +397,7 @@ partial class Deck {
         var current=RunningGame();
         if(current!=null&&current!=Selected)ShowGame(current,0);else UpdateDashboard();
     }
-    readonly string[] filterNames={"All games","Mod installed","Ready to install","DLSS detected","Blocked","Cached only","LSFG profiles","Encore installed","Configured","Encore ready","Non-Steam games"};
+    readonly string[] filterNames={"All games","Mod installed","Ready to install","DLSS detected","Blocked","Cached only","LSFG profiles","Encore installed","Configured","Encore ready","Non-Steam games","Check LSFG"};
     System.Windows.Controls.Primitives.Popup openMenu;
     void ActionsMenu(Button anchor,IEnumerable<Tuple<string,Action>> choices){
         var panel=Stack();panel.Resources=view.Resources;panel.SetValue(TextBlock.FontFamilyProperty,new Media.FontFamily("Segoe UI"));
@@ -443,7 +450,7 @@ partial class Deck {
             foreach(var item in listings){
                 var g=item.Game;
                 bool installed=g.ListedManaged||g.HasEncore;
-                if(f==1&&!installed||f==2&&(!g.Ready&&!g.EncoreReady||g.External!="")||f==3&&!g.FoundSR&&!g.FoundFG||f==4&&(!g.FoundFG||g.Ready||g.EncoreReady||installed)||f==5&&!g.Deferred||f==6&&g.External==""||f==7&&!g.HasEncore||f==8&&!installed&&g.External==""||f==9&&!g.EncoreReady||f==10&&g.Launcher==null)continue;
+                if(f==1&&!installed||f==2&&(!g.Ready&&!g.EncoreReady||g.External!="")||f==3&&!g.FoundSR&&!g.FoundFG||f==4&&(!g.FoundFG||g.Ready||g.EncoreReady||installed)||f==5&&!g.Deferred||f==6&&g.External==""||f==7&&!g.HasEncore||f==8&&!installed&&g.External==""||f==9&&!g.EncoreReady||f==10&&g.Launcher==null||f==11&&!g.ReviewScaling)continue;
                 if(item.Library.Matches(terms))results.Add(g);
             }
             var match=results.FirstOrDefault(x=>x==prev||SameGame(x,preferred));

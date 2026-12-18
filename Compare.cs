@@ -11,15 +11,24 @@ using System.Text;
 sealed class Compare {
     [DllImport("user32.dll")]static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint id);
-    public static Game ExternalFocus(IEnumerable<Game> games,out uint pid){
-        GetWindowThreadProcessId(GetForegroundWindow(),out pid);
+    internal static Game MatchScaling(IEnumerable<Game> games,string path){
+        var matches=games.Where(g=>g.Scaling!=null&&g.Scaling.Ready&&
+            String.Equals(g.Scaling.File,path,StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+        return matches.Length==1?matches[0]:null;
+    }
+    public static Game ExternalFocus(IEnumerable<Game> games,out string key){
+        key=null;uint pid;var window=GetForegroundWindow();
+        GetWindowThreadProcessId(window,out pid);
         if(pid==0)return null;
         try{
             using(var p=Process.GetProcessById((int)pid)){
                 string name=p.ProcessName+".exe";
-                return games.FirstOrDefault(g=>(g.Launcher!=null||g.Learned)&&g.External!=""&&g.ExternalTarget&&
-                    String.Equals(Path.GetFileName(g.Exe),name,StringComparison.OrdinalIgnoreCase)&&
-                    String.Equals(g.Exe,p.MainModule.FileName,StringComparison.OrdinalIgnoreCase));
+                if(!games.Any(g=>g.Scaling!=null&&g.Scaling.Ready&&
+                    String.Equals(Path.GetFileName(g.Scaling.File),name,StringComparison.OrdinalIgnoreCase)))return null;
+                var game=MatchScaling(games,p.MainModule.FileName);
+                if(game==null||p.HasExited||GetForegroundWindow()!=window)return null;
+                key=pid+"|"+p.StartTime.ToUniversalTime().Ticks;
+                return game;
             }
         }catch(InvalidOperationException){}catch(ArgumentException){}catch(System.ComponentModel.Win32Exception){}
         return null;

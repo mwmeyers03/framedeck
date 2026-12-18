@@ -167,10 +167,10 @@ sealed class RendererWatch : IDisposable {
         try{
             using(var process=Process.GetProcessById(pid)){
                 string name=process.ProcessName+".exe";
-                var matches=games.Where(x=>x.CanObserve&&(x.Launcher==null||watch.Other)&&(x.External==""||x.Learned)&&x.CouldRun(name)).ToList();
+                var matches=games.Where(x=>x.CanObserve&&(x.Launcher==null||watch.Other)&&(x.External==""||x.Scaling!=null&&x.Scaling.NeedsProof&&!x.ReviewScaling)&&x.CouldRun(name)).ToList();
                 if(matches.Count==0){Dispose();return null;}
                 string exe=process.MainModule.FileName;
-                var exact=matches.Where(x=>x.HasBinary(exe)).ToArray();
+                var exact=matches.Where(x=>x.HasBinary(exe)&&(x.External==""||x.Scaling!=null&&String.Equals(exe,x.Scaling.File,StringComparison.OrdinalIgnoreCase))).ToArray();
                 if(exact.Length!=1){Dispose();return null;}
                 var g=exact[0];
                 string session=pid+"|"+process.StartTime.ToUniversalTime().Ticks+"|"+window+"|"+g.Install.Key;

@@ -173,6 +173,10 @@ partial class Deck {
             bool searched=filter!=0||!String.IsNullOrWhiteSpace(search.Text);
             Put(info,Txt(busy?"Checking your library":searched?"No matches":"Add your games",25,White,true));Gap(info,8);
             Put(info,Txt(busy?"Reading local game profiles…":searched?"Try a shorter name or clear the active filters.":"Choose your local game drives to begin. You can also add a custom folder.",14,Muted));
+            if(filter==11&&!busy&&search.Text==""){
+                info.Children.Clear();Gap(info,40);Put(info,Heading("No LSFG startup issues listed","\uE73E"));Gap(info);
+                Put(info,Txt("Only scanned games with a saved LSFG profile are checked.",14,Muted));
+            }
             if(!busy){Gap(info,18);var action=Put(info,Btn(searched?"Clear search and filters":"Select drives",null,()=>{if(searched)ClearSearch();else ChooseDrives();},true));action.HorizontalAlignment=HorizontalAlignment.Left;}
             info.HorizontalAlignment=HorizontalAlignment.Center;Put(body,info);return;
         }
@@ -230,6 +234,7 @@ partial class Deck {
             if(actions.Children.Count>0)actions.Margin=new Thickness(0,18,0,0);
         }
         Gap(below,18);
+        if(encore&&g.ReviewScaling){Put(below,Box(CopyBlock("Check Lossless Scaling before playing",g.Scaling.Issue+" Review Auto Scale in Lossless Scaling.")));Gap(below);}
         if(!encore||busy){Basic(g);return;}
         try{
             if(section==3)HistoryPage(g);else if(section==2)TuningPage(g);else Overview(g,section==1);
@@ -257,10 +262,47 @@ partial class Deck {
         }
         options.Add(Entry("Manage libraries",ChooseDrives));ActionsMenu(button,options);
     }
+    void ScalingPanel(Game g,StackPanel panel){
+        var line=Txt("",13,Purple,true);
+        var state=Txt("",15,White,true);
+        var hint=Txt("",13,Muted);
+        var slot=Stack();
+        Put(slot,line);Gap(slot,7);Put(slot,state);Gap(slot,6);Put(slot,hint);
+        Put(panel,Box(slot,16,InkBrush("#141720"),10));Gap(panel,14);
+        updatePage=delegate{
+            if(Selected!=g||g.Scaling==null)return;
+            var link=g.Scaling;
+            var last=Latest(g);
+            var file=System.IO.Path.GetFileName(link.File);
+            line.Text=(link.Target==0?"SAVED PROFILE":"ADAPTIVE   /   "+link.Target+" FPS TARGET")+(file==null?"":"     ·     "+file);
+            line.ToolTip=link.File;
+            bool enabled=steamWatch!=null&&(g.Launcher==null||steamWatch.Other)&&ScalingEnabled&&AutoInstall.Full(Home)&&
+                !String.IsNullOrEmpty(g.AppId)&&g.AppId.All(Char.IsDigit)&&!AutoInstall.Held(Home,g)&&!g.TuningPaused;
+            Game helper;
+            string exe=HelperFile(games,out helper);
+            if(enabled)enabled=exe!=null&&steamWatch.Drives.Any(d=>Catalog.Under(g.Root,d))&&steamWatch.Drives.Any(d=>Catalog.Under(helper.Root,d));
+            bool running=HelperRunning(exe);
+            bool recent=last!=null&&(DateTime.UtcNow-last.Seen).TotalSeconds<6;
+            bool warning=g.ReviewScaling||exe==null||last!=null&&last.Failed&&!running;
+            state.Foreground=warning?Amber:running?Green:White;
+            state.Text=g.ReviewScaling?"Automatic start skipped":exe==null?"Lossless Scaling installation unverified":
+                running?"Lossless Scaling is running":!enabled?"Automatic start is off":link.NeedsProof?"Waiting for gameplay":
+                last==null?"Ready to start with the game":last.Running?"Lossless Scaling has closed":
+                last.Failed?"Steam launch unconfirmed":last.Consumed?"Start requested from Steam":last.Next>DateTime.UtcNow?"Waiting to retry":"Checking startup";
+            hint.Text=g.ReviewScaling?link.Issue:exe==null?"Check the Steam installation and your selected drives.":
+                last!=null?(recent?"Game matched":"Last match at "+last.Seen.ToLocalTime().ToString("HH:mm"))+"   ·   "+
+                    (running?"Check the overlay for generated frames.":!enabled?"Open Lossless Scaling manually.":last.Running?"Reopen manually to use it again this session.":last.Message):
+                !enabled?"Open Lossless Scaling manually or check Settings and Game watch.":
+                link.NeedsProof?"Keep the game in focus so FrameDeck can verify 3D activity from the saved EXE.":
+                running?"Waiting for the matching game window.":"FrameDeck will ask Steam to open Lossless Scaling once when this EXE gets focus.";
+        };
+        updatePage();
+    }
     void Basic(Game g){
         var panel=Stack();Put(below,Box(panel,23));
         Put(panel,Heading(g.Desktop?"Desktop profile":g.Deferred?"Cached game":g.External!=""?"Lossless Scaling":g.Ready||g.EncoreReady||Package.Managed(g)?"Frame generation":"Compatibility","\uE946"));
         Gap(panel,14);
+        if(g.Scaling!=null&&!busy)ScalingPanel(g,panel);
         Put(panel,Txt(g.Desktop?"External LSFG profile. Select the same executable again to remove it.":g.Deferred?"This library is listed in Steam. Game files have not been checked on "+Drive(g)+" and installation is disabled.":Clean(reason.Text),14,Muted));
         if(!g.Deferred&&activity.Text!=""&&g.External==""){
             Gap(panel,8);Put(panel,Txt(Clean(activity.Text),13,Purple));
@@ -271,8 +313,8 @@ partial class Deck {
             Gap(panel,12);Put(panel,CopyBlock("Waiting for gameplay","Play with the game in focus. FrameDeck checks sustained 3D activity and can set up LSFG after you exit."));
         }
         if(!g.Deferred&&g.External!=""&&!g.HasEncore){
-            string why=g.Learned?"The renderer was identified separately from the launcher. External scaling leaves the game files unchanged.":g.Info.Protected||g.Blocked?"Protected game. In-game mods are blocked.":g.Platform=="Xbox"?"Xbox identifies the game executable. FrameDeck uses an external profile and leaves the package untouched.":g.Info.Multiplayer?"Steam lists multiplayer features. Encore stays off even if you play solo.":g.Info.NeedsNetwork?"Steam lists an internet requirement. Encore stays off.":!g.FoundFG?g.FoundSR?"DLSS upscaling is present without native frame generation.":"No native DLSS Frame Generation plugin found.":g.EncoreReady?"Compatible plugins found. Your external profile is active.":g.Reason;
-            if(why!=""){Gap(panel,12);Put(panel,CopyBlock("Why this setup",why));}
+            string why=g.Learned?"The renderer was identified separately from the launcher. External scaling leaves the game files unchanged.":g.Info.Protected||g.Blocked?"Protected game. In-game mods are blocked.":g.Platform=="Xbox"?"Xbox identifies the game executable. FrameDeck uses an external profile and leaves the package untouched.":g.Info.Multiplayer?"Steam lists multiplayer features. Encore stays off even if you play solo.":g.Info.NeedsNetwork?"Steam lists an internet requirement. Encore stays off.":!g.FoundFG?g.FoundSR?"DLSS upscaling is present without native frame generation.":"No native DLSS Frame Generation plugin found.":g.EncoreReady?"Compatible plugins found. An external profile is saved.":g.Reason;
+            if(why!=""&&!g.Learned){Gap(panel,12);Put(panel,CopyBlock("Why this setup",why));}
         }
         if(!g.Deferred&&factor.Visible&&factor.Enabled){
             Divider(panel,18);Put(panel,Txt("Generation mode",14,White,true));Gap(panel,10);
@@ -537,7 +579,13 @@ partial class Deck {
         bool auto=AutoInstall.Read(Home)!=null;
         SettingRow(controls,"Auto setup",auto&&!AutoInstall.Full(Home)?"Legacy mode is enabled. Select On to upgrade or turn it off.":"Select a compatible frame generator when scanning your libraries.",auto,()=>ToggleAuto(null,null),true);
         SettingRow(controls,"Watch Steam installs",WatchDescription(),steamWatch!=null,ToggleWatch);
-        SettingRow(controls,"Watch non-Steam games","Check GOG, Epic, Ubisoft, Xbox and supported game folders. Set up eligible games and open Lossless Scaling through Steam when needed.",steamWatch!=null&&steamWatch.Other,ToggleStores);
+        SettingRow(controls,"Watch non-Steam games","Check GOG, Epic, Ubisoft, Xbox and supported game folders. Set up eligible games automatically.",steamWatch!=null&&steamWatch.Other,ToggleStores);
+        SettingRow(controls,"Start Lossless Scaling with games","Ask Steam to open it once per game session for verified LSFG profiles. Requires Auto setup and Game watch.",ScalingEnabled,ToggleScaling);
+        int review=games.Count(x=>x.ReviewScaling);
+        if(review>0){
+            var check=Btn("Check LSFG   ·   "+review,"\uE946",ShowScaling);
+            check.HorizontalAlignment=HorizontalAlignment.Left;check.Margin=new Thickness(0,10,0,0);Put(controls,check);
+        }
         SettingRow(controls,"Neural Rendering tests","Compare on and off during gameplay, then save the better result.",Neural.Enrolled&&AutoNR.Enabled,()=>ToggleNeural(null,null));
         SettingRow(controls,"Auto DLSS","Find the highest tested quality that reaches 240 FPS. Requires Neural Rendering tests.",Quality.Enabled,()=>{
             if(!Quality.Enabled&&!Ask("Enable automatic model and scale changes for managed offline Encore games?","Auto DLSS"))return;
@@ -559,7 +607,7 @@ partial class Deck {
         Put(row,Btn("NVIDIA App","\uE8A7",()=>OpenNvidia(null,null)));
         Put(row,Btn("Encore guide","\uE8A7",()=>System.Diagnostics.Process.Start("https://github.com/SilyNoMeta/rtx-encore/blob/v2.7.0/docs/SETTINGS.md")));
         foreach(Button b in row.Children)b.Margin=new Thickness(0,0,9,4);
-        Gap(globalBody);Put(globalBody,Txt("FrameDeck 16    ·    Ctrl + 1–4 for game tabs    ·    Ctrl + F to search    ·    F5 to rescan    ·    Esc to go back",12,Muted));
+        Gap(globalBody);Put(globalBody,Txt("FrameDeck 17    ·    Ctrl + 1–4 for game tabs    ·    Ctrl + F to search    ·    F5 to rescan    ·    Esc to go back",12,Muted));
     }
     readonly TextBlock[] launcherConfig=new TextBlock[2],launcherReading=new TextBlock[2];
     void LauncherPage(){

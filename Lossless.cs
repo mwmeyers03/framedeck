@@ -7,14 +7,14 @@ using System.Windows.Forms;
 using System.Xml;
 using System.Xml.Linq;
 
-class Lossless {
+partial class Lossless {
     public static readonly string FileName=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Lossless Scaling","settings.xml");
     readonly string path;
     readonly byte[] initial;
     string previous;byte[] written;
     public bool Custom(Game g){
         var owned=Own(g);
-        return Auto(defaults)||profiles.Elements("Profile").Skip(1).Any(x=>Match(x,g)&&(x!=owned||!Auto(x)||Value(x,"FrameGeneration")!="LSFG3"||Value(x,"LSFG3Mode1")!="ADAPTIVE"||Value(x,"Path").Contains(";")));
+        return Auto(defaults)||profiles.Elements("Profile").Skip(1).Any(x=>(Match(x,g)||Value(x,"Title")==Title(g))&&(x!=owned||!Auto(x)||Value(x,"FrameGeneration")!="LSFG3"||Value(x,"LSFG3Mode1")!="ADAPTIVE"||Value(x,"Path").Contains(";")));
     }
     public void RevertLastSave(){
         if(previous==null||Running("LosslessScaling")||!written.SequenceEqual(File.ReadAllBytes(path))||!initial.SequenceEqual(File.ReadAllBytes(previous)))
@@ -64,15 +64,6 @@ class Lossless {
             .Select(p=>Value(p,"Title")).Where(t=>t.StartsWith(prefix,StringComparison.Ordinal)&&t.Length>prefix.Length&&t.Length<180).ToArray();
         return names.Length==1?names[0].Substring(prefix.Length):g.Name;
     }
-    internal bool CanStart(Game g){
-        if(g.Launcher==null&&!g.Learned||g.Exe==null||!g.ExternalTarget||g.HasEncore||g.Blocked||g.Incomplete||
-            g.Info.Protected||g.Deferred||g.OtherGenerator||g.UnresolvedLoader||Auto(defaults))return false;
-        var matches=profiles.Elements("Profile").Skip(1).Where(p=>Match(p,g)).ToArray();
-        if(matches.Length!=1)return false;
-        var rule=matches[0];
-        return Auto(rule)&&Equal(Value(rule,"Path"),g.Exe)&&Value(rule,"FrameGeneration")=="LSFG3"&&
-            Value(rule,"LSFG3Mode1")=="ADAPTIVE"&&Value(rule,"Title").StartsWith("FrameDeck "+(g.Launcher==null?g.AppId:g.Platform)+" - ",StringComparison.Ordinal);
-    }
     public string OwnedPath(Game g){var p=Own(g);return p==null?null:Value(p,"Path");}
     internal int? OwnedTarget(Game g){
         var p=Own(g);int fps;
@@ -108,6 +99,8 @@ class Lossless {
             if(Value(p,"LSFG3Mode1")=="ADAPTIVE"&&int.TryParse(Value(p,"LSFG3Target"),out fps))return "LSFG Adaptive "+fps;
             return "LSFG 3";
         }
+        if(!g.Deferred&&g.Install!=null&&profiles.Elements("Profile").Skip(1).Any(p=>Auto(p)&&Value(p,"FrameGeneration")=="LSFG3"&&Value(p,"Title")==Title(g)))
+            return "LSFG path changed";
         return "";
     }
     public bool Enabled(Game g){return Auto(defaults)||profiles.Elements("Profile").Any(p=>Match(p,g)&&Auto(p));}
@@ -261,7 +254,7 @@ class Fallback:FrameDialog {
                 }
             }
             if(!deleting)Lossless.CheckExe(game,exe);
-            if(MessageBox.Show(this,deleting?"Remove this FrameDeck Auto Scale profile? This can allow mod installation on the next scan.":
+            if(MessageBox.Show(this,deleting?"Remove this FrameDeck Auto Scale profile and pause automatic setup for this game?":
               "Enable LSFG 3 Adaptive at "+target.Value+" FPS for this executable? This turns off managed FG for this game. Turn off all other generation in game.\n\n"+exe,
               "FrameDeck",MessageBoxButtons.OKCancel,MessageBoxIcon.Question)!=DialogResult.OK)return;
             int old=Package.Managed(game)?game.Current:0;
@@ -273,7 +266,7 @@ class Fallback:FrameDialog {
                 if(changed)Package.Change(game,1,old,true);
                 throw;
             }
-            if(game.Launcher!=null)AutoInstall.Hold(RuntimeSet.Home,game,deleting);
+            if(deleting||game.Launcher!=null)AutoInstall.Hold(RuntimeSet.Home,game,deleting);
             game.Inspect();game.ReadProfile(new Lossless(Lossless.FileName));Reload();
             Feedback((deleting?"Profile removed":"Profile saved")+" with backup. Reopen Lossless Scaling to load the change.",Mint);
         }catch(Exception ex){Feedback(ex.Message,Gold);}

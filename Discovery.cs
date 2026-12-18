@@ -108,10 +108,11 @@ partial class Game {
         Dir=path;Exe=null;Discovered=EncoreReady=false;
         DiscoveryNote="Encore marker found but the launch path changed. Verify game files before playing.";
     }
-    internal bool HasLoader(string dir){
-        if(dir==null)return false;
+    internal bool HasLoader(string dir){return LoaderName(dir)!=null;}
+    internal string LoaderName(string dir){
+        if(dir==null)return null;
         return new[]{"version.dll","winmm.dll","dbghelp.dll","dinput8.dll","dxgi.dll","d3d12.dll","dsound.dll","dwmapi.dll","winhttp.dll","ue4ss","rtx-encore.dll","RTX-Unlocker.json","RTX-Unlocker.jsonc","DLSSG-Transfusion.json"}
-            .Any(f=>Exists(Path.Combine(dir,f)))||Directory.EnumerateFiles(dir,"*.asi").Any();
+            .FirstOrDefault(f=>Exists(Path.Combine(dir,f)))??Directory.EnumerateFiles(dir,"*.asi").Select(Path.GetFileName).FirstOrDefault();
     }
     internal string SteamBase;
     internal bool Discovered,EncoreReady,Ambiguous,Inferred;

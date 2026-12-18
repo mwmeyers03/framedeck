@@ -105,7 +105,7 @@ partial class Deck : Form {
         lastGame=active;
         try{PollSteam();}catch(Exception ex){WatchError(ex);}
         if(active==null){
-            if(steamWatch!=null)try{TrackRenderer();EnsureLossless();}catch(Exception ex){if(Game.DiskFault(ex))HaltMonitoring();else Notify(ex.Message);}
+            if(steamWatch!=null||Visible)try{RefreshScaling();if(steamWatch!=null&&!readingProfiles){TrackRenderer();EnsureLossless();}}catch(Exception ex){if(Game.DiskFault(ex))HaltMonitoring();else Notify(ex.Message);}
             return;
         }
         try{
@@ -207,6 +207,7 @@ partial class Deck : Form {
         var menu=new ContextMenuStrip{BackColor=PanelColor,ForeColor=Color.White,ShowImageMargin=false,Font=new Font("Segoe UI",10),Renderer=new TrayTheme()};
         menu.Items.Add("Open FrameDeck",null,delegate{RestoreDeck();});
         menu.Items.Add("Game watch & settings",null,delegate{RestoreDeck();Navigate(2);});
+        menu.Items.Add("Check LSFG",null,delegate{RestoreDeck();ShowScaling();});
         menu.Items.Add("GTA + Lichii FG",null,ShowLaunchers);
         menu.Items.Add("Session report",null,delegate{OpenTrayTab(3);});
         menu.Items.Add("Auto tune results",null,delegate{OpenTrayTab(2);});
@@ -298,6 +299,7 @@ partial class Deck : Form {
     void LoadLibrary(bool trayStartup){
         if(busy)return;
         var warnings=new List<string>();
+        profileWrite=File.GetLastWriteTimeUtc(Lossless.FileName);
         var roots=new List<string>(drives);var folders=new List<string>(extra);
         preferred=Selected;
         busy=true;CancelReads();RetireLibrary();BusyState();
@@ -340,7 +342,10 @@ partial class Deck : Form {
     }
     void RefreshGame(Game g){
         if(busy||!games.Contains(g))return;
-        g.Inspect();SnapshotMod(g);indexed=null;Filter();
+        try{
+            g.Inspect(true);SnapshotMod(g);g.ReadProfile(File.Exists(Lossless.FileName)?new Lossless(Lossless.FileName):null);
+        }catch(Exception ex){if(Game.DiskFault(ex)){HaltMonitoring();return;}Notify(ex.Message);}
+        indexed=null;Filter();
     }
     void Browse(object sender,EventArgs e){
         if(busy)return;
@@ -355,6 +360,7 @@ partial class Deck : Form {
     }
     static string Drive(Game g){return Path.GetPathRoot(g.Library??g.Root??"").TrimEnd('\\');}
     internal static string Badge(Game g){
+        if(g.ReviewScaling)return g.HasEncore?"Check Encore + LSFG":"Check LSFG";
         if(g.External!="")return g.External+(g.Deferred?" (cached)":"");
         if(g.Deferred)return "Cached";
         if(g.HasEncore)return VerifiedEncore(g)?"RTX Encore":"Check Encore";
@@ -412,7 +418,7 @@ partial class Deck : Form {
             if(!installed){
                 primary.Text="LSFG settings";primary.Enabled=lsfg.Enabled;
                 factor.Enabled=factor.Visible=choose.Visible=false;
-                if(!g.Deferred)reason.Text=g.Launcher!=null&&steamWatch!=null&&steamWatch.Other&&g.ExternalTarget?"LSFG profile configured. FrameDeck can open Lossless Scaling when you play. Use borderless or windowed mode and turn off other frame generation.":"External profile configured. Keep Lossless Scaling open, use borderless or windowed mode, and turn off other frame generation.";
+                if(!g.Deferred)reason.Text="Use windowed or borderless mode and turn off other frame generation. Check the Lossless Scaling overlay to confirm generated frames.";
                 else activity.Text="Cached profile. The executable was not rechecked.";
             }
         }

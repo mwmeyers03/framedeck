@@ -16,7 +16,7 @@ partial class Deck {
             return;
         }
         if(watchReady==null)watchReady=new System.Threading.EventWaitHandle(true,System.Threading.EventResetMode.ManualReset,
-            @"Local\FrameDeck.GameWatch16."+System.Diagnostics.Process.GetCurrentProcess().Id);
+            @"Local\FrameDeck.GameWatch17."+System.Diagnostics.Process.GetCurrentProcess().Id);
     }
     string watchStatus="",lastReport="";
     void LoadWatch(){
@@ -71,7 +71,7 @@ partial class Deck {
         string path;
         var g=rendererWatch.Poll(games,steamWatch,Home,out path);
         if(g==null||!AutoInstall.Full(Home)||!InstallWatch.Allowed(Home,g)||AutoInstall.Held(Home,g)||g.TuningPaused)return;
-        if(g.External!=""&&!String.Equals(path,g.Exe,StringComparison.OrdinalIgnoreCase))return;
+        if(g.External!=""&&!String.Equals(path,g.Scaling==null?null:g.Scaling.File,StringComparison.OrdinalIgnoreCase))return;
         g.Install.RequireCurrent(g);
         g.RememberRenderer(path);
         bool needsSetup=g.External=="";
@@ -79,23 +79,8 @@ partial class Deck {
         steamWatch.Status=g.Name+"   ·   "+Path.GetFileName(path)+" confirmed by foreground 3D activity."+(needsSetup?" Checking LSFG after exit.":"");
         steamWatch.Save(Home);watchDue=DateTime.MinValue;
         g.RendererProof="Observed foreground 3D activity";g.Exe=path;g.Dir=Path.GetDirectoryName(path);g.ExternalTarget=true;
+        if(!needsSetup)g.ReadProfile(new Lossless(Lossless.FileName));
         ReportWatch(steamWatch.Status,false);
-    }
-    readonly HashSet<uint> observed=new HashSet<uint>();
-    void EnsureLossless(){
-        uint pid;
-        var g=Compare.ExternalFocus(games,out pid);
-        if(g==null||!observed.Add(pid)||Lossless.Running("LosslessScaling")||!File.Exists(Lossless.FileName))return;
-        if(!AutoInstall.Full(Home)||!InstallWatch.Allowed(Home,g)||AutoInstall.Held(Home,g)||g.TuningPaused||!g.GenerationClear()||
-            !new Lossless(Lossless.FileName).CanStart(g))return;
-        // Never execute the game, launcher record or profile path. Let Steam start
-        // its installed LS app once, respecting a manual exit during this session.
-        if(!games.Any(x=>x.AppId=="993090"&&!x.Deferred&&x.Install!=null))return;
-        g.Install.RequireCurrent(g);
-        uint confirm;
-        if(Compare.ExternalFocus(games,out confirm)!=g||confirm!=pid||Lossless.Running("LosslessScaling"))return;
-        System.Diagnostics.Process.Start("steam://rungameid/993090");
-        Notify("Asked Steam to open Lossless Scaling for "+g.Name+".");
     }
     void PollSteam(){
         if(steamWatch==null||polling||busy||diskStopped||finder!=null||!Enabled||DateTime.UtcNow<watchDue)return;

@@ -1,0 +1,275 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+
+// A broad match is enough to warn about stacking. Only one exact managed rule
+// bound to an executable from the game scan is eligible to start the helper.
+sealed class ScalingLink {
+    internal string File,Issue="",Stamp;
+    internal int Target;
+    internal bool NeedsProof;
+    internal bool Ready {get{return Issue==""&&!NeedsProof&&File!=null;}}
+    internal ScalingLink Block(string why){Issue=why;return this;}
+    internal bool Same(ScalingLink other){
+        return other!=null&&Ready&&other.Ready&&Target==other.Target&&Stamp==other.Stamp&&
+            String.Equals(File,other.File,StringComparison.OrdinalIgnoreCase);
+    }
+}
+
+partial class Game {
+    internal ScalingLink Scaling;
+    internal bool ReviewScaling {get{return Scaling!=null&&Scaling.Issue!="";}}
+    internal string ScannedBinary(string path){
+        return binaries.FirstOrDefault(b=>SamePath(b,path)&&HasBinary(b));
+    }
+    internal bool DirectRenderer(string path){
+        if(Launcher!=null)return ExternalTarget&&SamePath(path,Exe);
+        if(Exe!=null)return SamePath(Exe,path);
+        if(Shipping.Count!=0)return Shipping.Count==1&&SamePath(Shipping[0],path);
+        return Info.LaunchFiles.Any(x=>{
+            string file=x.Replace('/','\\');
+            if(file.StartsWith(@".\"))file=file.Substring(2);
+            return SamePath(file,path.Substring(Root.Length+1));
+        });
+    }
+}
+
+partial class Lossless {
+    internal static bool NewConflict(Game g,string path){
+        foreach(var dir in new[]{g.Root,Path.GetDirectoryName(path)}.Distinct(StringComparer.OrdinalIgnoreCase)){
+            Game.CheckPath(dir);
+            foreach(string entry in Directory.EnumerateFileSystemEntries(dir)){
+                var name=Path.GetFileName(entry).ToLowerInvariant();
+                if(Game.ProtectionMarker(name))return true;
+                switch(name){
+                    case "rtx-encore.jsonc":case "dlssg_sm86.ini":case "dlssg_to_fsr3.dll":case "dlssg_to_fsr3.ini":
+                    case "optiscaler.ini":case "optiscaler.dll":case "lsfg.dll":case "framedeck-encore.txt":return true;
+                }
+            }
+        }
+        return false;
+    }
+    internal ScalingLink InspectLink(Game g){
+        var s=new ScalingLink();
+        if(g.Deferred||g.Root==null||g.Install==null||g.Ambiguous||g.Incomplete||g.Info.Id!=g.AppId||
+            g.Install.Id!=g.AppId||!Equal(g.Root,g.Install.Root)||(!Equal(g.Info.Type,"Game")&&!Equal(g.Info.Type,"Demo")))
+            return s.Block("Waiting for one complete, verified game installation. Check for a pending update.");
+        if(g.Blocked||g.Info.Protected)return s.Block("Protection detected. Review Auto Scale in Lossless Scaling before playing.");
+        if(g.HasEncore||g.Current!=0||g.OtherGenerator||g.ListedManaged)
+            return s.Block("Another generator or mod is present. Keep only one frame generator enabled.");
+        var own=Own(g);
+        if(own==null&&profiles.Elements("Profile").Skip(1).Any(p=>Value(p,"Title")==Title(g)))
+            return s.Block("The saved profile points outside this installation. Review its path in Lossless Scaling.");
+        if(own==null)return s.Block("This profile is managed in Lossless Scaling. FrameDeck will leave it alone.");
+        string raw=Value(own,"Path");
+        if(!Auto(own)||!OwnedTarget(g).HasValue||raw.Contains(";"))return s.Block("Review Auto Scale, Adaptive mode and the FPS target in Lossless Scaling.");
+        s.File=g.ScannedBinary(raw);
+        if(s.File==null)return s.Block("The saved EXE could not be verified in this installation. Check the game path.");
+        s.Target=OwnedTarget(g).Value;
+        if(Auto(defaults)||profiles.Elements("Profile").Skip(1).Any(p=>p!=own&&
+            (Match(p,g)||Value(p,"Title")==Title(g)||Value(p,"Path").Split(';').Any(v=>Equal(v.Trim(' ','*','"'),Path.GetFileName(s.File))))))
+            return s.Block("More than one filter may apply. Review duplicate profiles and default Auto Scale.");
+        try{
+            string dir=Path.GetDirectoryName(s.File);
+            Game.CheckPath(dir);
+            if(!SteamInstall.Regular(s.File))return s.Block("The game EXE changed. Check the installation.");
+            string loader=g.LoaderName(dir);
+            if(loader!=null)return s.Block("Found "+loader+" beside the game. Check whether it loads another frame generator.");
+            if(g.UnresolvedLoader)return s.Block("An additional loader needs review. Recheck the game after any mod changes.");
+            if(!g.GenerationClear()||NewConflict(g,s.File))return s.Block("Check for protection or another generator before using LSFG.");
+            if(!g.DirectRenderer(s.File)){
+                if(g.Launcher!=null||g.Exe!=null||!g.CanObserve)return s.Block("The launcher and profile do not identify the same game EXE.");
+                s.NeedsProof=true;
+            }
+            s.Stamp=g.Stamp(s.File);
+        }catch(Exception ex){
+            if(Game.DiskFault(ex))throw;
+            return s.Block("Cannot verify the game EXE. Check file access and rescan.");
+        }
+        return s;
+    }
+    internal bool CanStart(Game g){return InspectLink(g).Ready;}
+}
+
+// Session identity includes the start timestamp. A manual close stays closed
+// even when the game loses focus, is rescanned or its PID is reused later.
+sealed class ScalingSession {
+    internal string Key,Message;
+    internal DateTime Next,Requested,Seen;
+    internal bool Running,Failed;
+    internal bool Consumed {get{return Running||Requested!=default(DateTime);}}
+    internal bool Due(DateTime now){return !Consumed&&now>=Next;}
+    internal void Wait(DateTime now,string message){
+        Message=message;Next=now.AddSeconds(20);
+    }
+    internal void Sent(DateTime now){
+        Requested=now;Message="Asked Steam to start Lossless Scaling…";
+    }
+    internal void Observe(DateTime now,bool present){
+        if(present){Running=true;Message="Game matched   ·   Lossless Scaling is running";Failed=false;}
+        else if(Running)Message="Lossless Scaling closed. It will stay closed for this game session.";
+        else if(Consumed&&(now-Requested).TotalSeconds>=30){
+            Failed=true;Message="Steam launch unconfirmed. Open Lossless Scaling from LSFG settings.";
+        }
+    }
+}
+
+partial class Deck {
+    // Refresh only the profile bindings when Lossless Scaling saves preferences.
+    // Never run Auto setup or a full library scan in response to an XML edit.
+    DateTime profileWrite,nextProfileCheck;
+    bool readingProfiles;
+    void RefreshScaling(){
+        if(readingProfiles||checkingScale||polling||busy||!Enabled||finder!=null||games.Count==0||DateTime.UtcNow<nextProfileCheck)return;
+        nextProfileCheck=DateTime.UtcNow.AddSeconds(6);
+        DateTime stamp=File.GetLastWriteTimeUtc(Lossless.FileName);
+        if(profileWrite==stamp)return;
+        var inventory=games;
+        var current=inventory.Where(g=>!g.Deferred&&g.Install!=null).ToArray();
+        var original=current.Select(g=>g.Scaling).ToArray();
+        var labels=new string[current.Length];
+        var links=new ScalingLink[current.Length];
+        readingProfiles=true;
+        var worker=new BackgroundWorker();
+        worker.DoWork+=delegate{
+            var ls=File.Exists(Lossless.FileName)?new Lossless(Lossless.FileName):null;
+            for(int i=0;i<current.Length;i++){
+                var g=current[i];
+                labels[i]=ls==null?"":ls.ProfileLabel(g);
+                if(labels[i]!="")links[i]=ls.InspectLink(g);
+            }
+        };
+        worker.RunWorkerCompleted+=delegate(object sender,RunWorkerCompletedEventArgs e){
+            worker.Dispose();readingProfiles=false;
+            if(IsDisposed||diskStopped)return;
+            if(e.Error!=null){
+                if(Game.DiskFault(e.Error)){HaltMonitoring();return;}
+                nextProfileCheck=DateTime.UtcNow.AddSeconds(30);
+                Notify("Cannot refresh Lossless Scaling profiles. "+e.Error.Message);return;
+            }
+            if(busy||!Enabled||games!=inventory||!original.SequenceEqual(current.Select(g=>g.Scaling)))return;
+            profileWrite=stamp;
+            bool changed=false;
+            for(int i=0;i<current.Length;i++){
+                var g=current[i];var before=original[i];var after=links[i];
+                if(g.External==labels[i]&&(before==after||before!=null&&after!=null&&before.Issue==after.Issue&&
+                    before.NeedsProof==after.NeedsProof&&before.Stamp==after.Stamp&&before.File==after.File&&before.Target==after.Target))continue;
+                g.External=labels[i];g.Scaling=after;changed=true;
+            }
+            if(changed){
+                indexed=null;
+                if(Visible&&view!=null&&finder==null){Filter();if(page==2)SettingsPage();}
+            }
+        };
+        worker.RunWorkerAsync();
+    }
+    const string ScalingOff="disable-ls-start.txt";
+    bool ScalingEnabled {get{return !File.Exists(Path.Combine(Home,ScalingOff));}}
+    void ToggleScaling(){
+        string path=Path.Combine(Home,ScalingOff);
+        if(ScalingEnabled){
+            Directory.CreateDirectory(Home);Game.CheckPath(Home);
+            using(File.Open(path,FileMode.CreateNew,FileAccess.Write)){}
+        }else if(SteamInstall.Regular(path)){Game.CheckPath(Home);File.Delete(path);}
+    }
+    static string HelperFile(IEnumerable<Game> inventory,out Game helper){
+        var items=inventory.Where(g=>g.AppId=="993090").ToArray();
+        helper=items.Length==1?items[0]:null;
+        if(helper==null||helper.Launcher!=null||helper.Install==null||helper.Ambiguous||helper.Deferred||helper.Incomplete||
+            helper.Root==null||!helper.CouldRun("LosslessScaling.exe")||helper.Install.Id!="993090"||!String.Equals(helper.Install.Root,helper.Root,StringComparison.OrdinalIgnoreCase))return null;
+        return Path.Combine(helper.Root,"LosslessScaling.exe");
+    }
+    internal static bool HelperRunning(string exe){
+        if(exe==null)return false;
+        var list=Process.GetProcessesByName("LosslessScaling");
+        try{
+            using(var local=Process.GetCurrentProcess())
+                return list.Length==1&&list[0].SessionId==local.SessionId&&
+                    String.Equals(list[0].MainModule.FileName,exe,StringComparison.OrdinalIgnoreCase);
+        }catch(InvalidOperationException){return false;}catch(Win32Exception){return false;}
+        finally{foreach(var p in list)p.Dispose();}
+    }
+    internal static string VerifyStart(Game g,Game helper,string exe,string home,ScalingLink link){
+        if(exe==null||!InstallWatch.Allowed(home,helper)||!SteamInstall.Regular(exe))return "Check the Steam installation of Lossless Scaling and its drive.";
+        if(!AutoInstall.Full(home)||!InstallWatch.Allowed(home,g)||AutoInstall.Held(home,g)||g.TuningPaused)
+            return "Automatic setup is paused or this game is outside the watched drives.";
+        helper.Install.RequireCurrent(helper);
+        g.Install.RequireCurrent(g);
+        if(!link.Same(new Lossless(Lossless.FileName).InspectLink(g)))return "The profile or game changed. Review LSFG settings.";
+        return null;
+    }
+
+    readonly Dictionary<string,ScalingSession> scalingSessions=new Dictionary<string,ScalingSession>(StringComparer.OrdinalIgnoreCase);
+    bool checkingScale;
+    ScalingSession Latest(Game g){
+        ScalingSession session;
+        return g.Scaling!=null&&g.Scaling.File!=null&&scalingSessions.TryGetValue(g.Scaling.File,out session)?session:null;
+    }
+    void CheckRequests(){
+        var pending=scalingSessions.Values.Where(x=>x.Consumed&&!x.Running&&!x.Failed).ToArray();
+        if(pending.Length==0)return;
+        Game helper;
+        bool found=HelperRunning(HelperFile(games,out helper));
+        foreach(var session in pending){
+            session.Observe(DateTime.UtcNow,found);
+            if(session.Failed)Notify(session.Message);
+        }
+    }
+    void EnsureLossless(){
+        if(checkingScale||readingProfiles||diskStopped||busy||finder!=null||!Enabled||steamWatch==null)return;
+        CheckRequests();
+        string key;
+        var g=Compare.ExternalFocus(games,out key);
+        if(g==null)return;
+        var link=g.Scaling;
+        var session=Latest(g);
+        var now=DateTime.UtcNow;
+        if(session==null||session.Key!=key){
+            session=new ScalingSession{Key=key};scalingSessions[link.File]=session;
+        }
+        session.Seen=now;
+        Game helper;
+        string exe=HelperFile(games,out helper);
+        bool wasFailed=session.Failed;
+        session.Observe(now,HelperRunning(exe));
+        if(!wasFailed&&session.Failed)Notify(g.Name+"   ·   "+session.Message);
+        if(!session.Due(now)||!ScalingEnabled)return;
+        var inventory=games;var watch=steamWatch;
+        string home=Home;
+        session.Message="Checking the focused game and its profile…";
+        checkingScale=true;
+        var check=new BackgroundWorker();
+        check.DoWork+=delegate(object sender,DoWorkEventArgs e){
+            e.Result=VerifyStart(g,helper,exe,home,link);
+        };
+        check.RunWorkerCompleted+=delegate(object sender,RunWorkerCompletedEventArgs e){
+            check.Dispose();checkingScale=false;
+            if(IsDisposed)return;
+            if(e.Error!=null&&Game.DiskFault(e.Error)){HaltMonitoring();return;}
+            if(diskStopped||busy||inventory!=games||watch!=steamWatch||g.Scaling!=link||!Enabled||finder!=null)return;
+            try{
+                if(e.Error!=null){session.Wait(DateTime.UtcNow,"Waiting to recheck. "+e.Error.Message);return;}
+                if(e.Result!=null){session.Wait(DateTime.UtcNow,(string)e.Result);return;}
+                string confirm;
+                if(profileWrite!=File.GetLastWriteTimeUtc(Lossless.FileName)||!ScalingEnabled||!AutoInstall.Full(home)||!InstallWatch.Allowed(home,g)||AutoInstall.Held(home,g)||g.TuningPaused||
+                    Compare.ExternalFocus(inventory,out confirm)!=g||confirm!=key)return;
+                if(Lossless.Running("LosslessScaling")){
+                    if(HelperRunning(exe))session.Observe(DateTime.UtcNow,true);
+                    else session.Wait(DateTime.UtcNow,"A different Lossless Scaling instance is open. Check Steam.");
+                    return;
+                }
+                session.Sent(DateTime.UtcNow);
+                using(Process.Start("steam://rungameid/993090")){}
+                Notify(g.Name+"   ·   "+session.Message);
+            }catch(Exception ex){
+                if(Game.DiskFault(ex)){HaltMonitoring();return;}
+                if(session.Consumed)session.Failed=true;
+                session.Wait(DateTime.UtcNow,"Could not start Lossless Scaling. "+ex.Message);
+            }
+        };
+        check.RunWorkerAsync();
+    }
+}
