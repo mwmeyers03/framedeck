@@ -53,10 +53,17 @@ static class MonitorHealthTests {
         Check(WatchPulse.Status(0,16,18)=="unresponsive","stale heartbeat");
         Check(WatchPulse.Status(0,0,121)=="overdue","delayed snapshot");
         Check(WatchPulse.Status(4,0,3600)=="playing","playing");
+        Check(WatchPulse.UpdateLabel("watching",Deck.BuildNumber,UpdateState.Candidate)=="candidate"&&
+            WatchPulse.UpdateLabel("watching",Deck.BuildNumber,UpdateState.Window)=="window"&&
+            WatchPulse.UpdateLabel("watching",Deck.BuildNumber,UpdateState.Busy)=="busy","update diagnostics");
+        Check(WatchPulse.UpdateLabel("watching",0,UpdateState.Candidate)=="unknown"&&
+            WatchPulse.UpdateLabel("unresponsive",Deck.BuildNumber,UpdateState.Candidate)=="unknown"&&
+            WatchPulse.UpdateLabel("watching",Deck.BuildNumber,(UpdateState)123)=="unknown"&&
+            WatchPulse.UpdateLabel("overdue",Deck.BuildNumber,UpdateState.Candidate)=="watcher","reject expired or incompatible update snapshots");
         using(var me=Process.GetCurrentProcess())
         using(var pulse=new WatchPulse()){
             tracker.Record(DateTime.UtcNow,false);
-            pulse.Publish(tracker,true,false,false,false);
+            pulse.Publish(tracker,true,false,false,false,UpdateState.Candidate);
             Check(WatchPulse.Report(me.Id)==0,"fresh shared snapshot");
             Check(Client("--status")==0,"read active instance");
             pulse.Publish(tracker,true,true,false,false);

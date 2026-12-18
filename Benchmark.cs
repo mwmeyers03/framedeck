@@ -348,7 +348,7 @@ class Benchmark : FrameDialog {
         FinishLayout();
     }
     void Idle(){
-        start.Enabled=target.Enabled=true;
+        start.Enabled=target.Enabled=Hardware.Current.Legacy;
         stop.Enabled=play.Enabled=delayed.Enabled=skip.Enabled=false;
         Actions();Progress(0);
         state.ForeColor=Accent;
@@ -388,6 +388,7 @@ class Benchmark : FrameDialog {
     void Begin(object sender,EventArgs e){
         if(run!=null)return;
         try{
+            Hardware.RequireLegacy();
             game.Inspect();
             if(!game.CanChange)throw new IOException(game.Reason);
             var candidate=new TuneRun(game,(int)target.Value);
@@ -412,6 +413,7 @@ class Benchmark : FrameDialog {
     string Prompt(){return registered?"Press Ctrl + Alt + B in gameplay. Wait for the chime, then exit normally.":"Alt+Tab to FrameDeck, choose Capture in 8 s and return to gameplay.";}
     void Launch(object sender,EventArgs e){
         try{
+            Hardware.RequireLegacy();
             uint id;if(!uint.TryParse(game.AppId,out id)||Package.Verify(game)!=-run.Mode)throw new IOException("Settings changed. Restore the trial first.");
             game.Guard(false,true);
             Process.Start("steam://rungameid/"+id);play.Enabled=false;

@@ -11,12 +11,15 @@ enum GpuFamily { Unknown, Multiple, RTX20, RTX30, RTX40, RTX50, Radeon, Arc, Oth
 sealed class Hardware {
     internal readonly GpuFamily Family;
     internal readonly string Name;
-    internal static Hardware Current=Classify();
+    internal static volatile Hardware Current=Classify();
     Hardware(GpuFamily family,string name){Family=family;Name=name;}
     internal bool Legacy {get{return Family==GpuFamily.RTX30;}}
     internal bool Native {get{return Family==GpuFamily.RTX40||Family==GpuFamily.RTX50;}}
     internal bool Dlss {get{return Native||Legacy||Family==GpuFamily.RTX20;}}
-    internal bool Uncertain {get{return Family==GpuFamily.Unknown||Family==GpuFamily.Multiple;}}
+    internal bool Uncertain {get{return Family==GpuFamily.Unknown||Family==GpuFamily.Multiple||Family==GpuFamily.Other;}}
+    internal bool ReviewMod(Game g){
+        return !Legacy&&g!=null&&!g.Deferred&&(g.HasEncore||g.ListedManaged||g.Current!=0||g.CanChange);
+    }
     internal bool AvoidExternal(Game g){
         return Uncertain||g.FoundFG&&!Legacy;
     }
@@ -25,7 +28,7 @@ sealed class Hardware {
         if(names.Length>1)return new Hardware(GpuFamily.Multiple,"Multiple graphics adapters");
         string name=(names[0]??"").Trim();
         if(name==""||name.IndexOf("Basic Display",StringComparison.OrdinalIgnoreCase)>=0)return Classify();
-        var m=Regex.Match(name,@"^NVIDIA GeForce RTX (20|30|40|50)(50|60|70|80|90)(?:\s*(?:Ti|SUPER|Laptop GPU|Max-Q Design))*$",RegexOptions.IgnoreCase);
+        var m=Regex.Match(name,@"\ANVIDIA GeForce RTX (20|30|40|50)(50|60|70|80|90)(?: Ti)?(?: SUPER)?(?: Laptop GPU| Max-Q Design)?\z",RegexOptions.IgnoreCase);
         if(m.Success){
             var series=m.Groups[1].Value;
             return new Hardware(series=="50"?GpuFamily.RTX50:series=="40"?GpuFamily.RTX40:series=="30"?GpuFamily.RTX30:GpuFamily.RTX20,name);
@@ -33,6 +36,20 @@ sealed class Hardware {
         if(Regex.IsMatch(name,@"\bRadeon\b",RegexOptions.IgnoreCase))return new Hardware(GpuFamily.Radeon,name);
         if(Regex.IsMatch(name,@"\bIntel\b.*\bArc\b",RegexOptions.IgnoreCase))return new Hardware(GpuFamily.Arc,name);
         return new Hardware(GpuFamily.Other,name);
+    }
+    internal static bool AddAdapter(List<string> names,string name,string id,object error){
+        int code;
+        if(!Int32.TryParse(Convert.ToString(error),out code))return false;
+        if(code==22)return true;
+        if(code!=0||String.IsNullOrWhiteSpace(id)||String.IsNullOrWhiteSpace(name))return false;
+        name=name.Trim();
+        if(!id.StartsWith(@"PCI\",StringComparison.OrdinalIgnoreCase)){
+            // Remote and virtual adapters do not establish physical GPU identity.
+            return !name.StartsWith("NVIDIA ",StringComparison.OrdinalIgnoreCase);
+        }
+        if(name.StartsWith("NVIDIA ",StringComparison.OrdinalIgnoreCase)!=id.StartsWith(@"PCI\VEN_10DE&",StringComparison.OrdinalIgnoreCase))return false;
+        names.Add(name);
+        return true;
     }
     internal static void Detect(){
         var result=Classify();
@@ -42,14 +59,7 @@ sealed class Hardware {
                 using(var query=new ManagementObjectSearcher("SELECT Name,PNPDeviceID,ConfigManagerErrorCode FROM Win32_VideoController"))
                 using(var rows=query.Get()){
                     foreach(ManagementObject r in rows){
-                        string id=Convert.ToString(r["PNPDeviceID"]);
-                        if(!id.StartsWith(@"PCI\",StringComparison.OrdinalIgnoreCase))continue;
-                        int code=Convert.ToInt32(r["ConfigManagerErrorCode"]);
-                        if(code==22)continue;
-                        if(code!=0)return;
-                        string n=Convert.ToString(r["Name"]);
-                        if(n.StartsWith("NVIDIA ",StringComparison.OrdinalIgnoreCase)&&!id.StartsWith(@"PCI\VEN_10DE&",StringComparison.OrdinalIgnoreCase))return;
-                        names.Add(n);
+                        if(!AddAdapter(names,Convert.ToString(r["Name"]),Convert.ToString(r["PNPDeviceID"]),r["ConfigManagerErrorCode"]))return;
                     }
                 }
                 result=Classify(names.ToArray());
@@ -68,9 +78,9 @@ sealed class Hardware {
         if(!Current.Legacy)throw new InvalidOperationException("This mod path requires one detected GeForce RTX 30 series GPU. Existing backups can still be restored.");
     }
     internal string Guide(Game g){
+        if(ReviewMod(g))return "Play paused for this mod. FrameDeck needs a single RTX 30 GPU. Press F5 to recheck, or restore the original files before playing.";
         if(Uncertain)return "Automatic graphics changes paused. Check the GPU selected for this game in Windows Graphics settings.";
         if(g!=null&&(g.Blocked||g.Info.Protected||g.Incomplete||g.Deferred))return "Use the game's own graphics controls. Automatic changes are blocked for this entry.";
-        if(g!=null&&g.HasEncore&&!Legacy)return "An existing mod is installed. Automatic trials are paused. Review the backup and restore the original files before using native generation.";
         if(g!=null&&g.Recomp&&g.RecompMode=="native")return "Keep the game's built-in generation. Leave external generation off.";
         if(Native){
             string fg=Family==GpuFamily.RTX50?"Try native Multi Frame Generation where offered. Start at 2× and compare latency before increasing it.":"Use native DLSS Frame Generation where offered.";

@@ -8,11 +8,26 @@ using System.Runtime.InteropServices;
 
 // Only known Start menu entries, never arbitrary shortcut commands or arguments.
 static class LaunchPadApps {
+    const string HomeMenu="Switch Home Menu";
+    internal static string Arguments(string name){return name==HomeMenu?"-f -qlaunch":"";}
+    // This is an app picker, never a fallback around a failed Play verification.
+    internal static string Picker(Game game){
+        if(game==null||game.Deferred||game.Ambiguous||game.Incomplete||game.HasEncore||game.ListedManaged||
+           game.Current!=0||game.CanChange||game.RecompCrash||GamePlay.Route(game)!=null)return null;
+        switch(game.Platform){
+            case "RecompLauncher":return "RecompLauncher";
+            case "GOG":return "GOG Galaxy";
+            case "Epic":return "Epic Games";
+            case "Ubisoft":return "Ubisoft Connect";
+            default:return null;
+        }
+    }
     static readonly string[][] apps={
         new[]{"Steam","steam.exe",@"Steam\Steam"},
         new[]{"Epic Games","EpicGamesLauncher.exe","Epic Games Launcher"},
         new[]{"RecompLauncher","recomplauncher.exe","RecompLauncher"},
         new[]{"Lichii","lichii.exe","Switch Home Menu","Lichii"},
+        new[]{HomeMenu,"lichii.exe",HomeMenu},
         new[]{"Eden","eden.exe","Eden"},
         new[]{"Americas Launcher","AmericasLauncher.exe","Americas Launcher","AmericasLauncher"},
         new[]{"Playnite","Playnite.DesktopApp.exe",@"Playnite\Playnite"},
@@ -23,9 +38,10 @@ static class LaunchPadApps {
         new[]{"Rockstar","Launcher.exe",@"Rockstar Games\Rockstar Games Launcher"}
     };
     internal static bool Allowed(string name,string path,string args){
-        return !String.IsNullOrEmpty(path)&&String.IsNullOrWhiteSpace(args)&&
+        return !String.IsNullOrEmpty(path)&&(name==HomeMenu?args==Arguments(name):String.IsNullOrWhiteSpace(args))&&
             System.Text.RegularExpressions.Regex.IsMatch(path,@"\A[A-Za-z]:\\[^:\r\n""]+\z")&&
-            !path.Contains(@"\..\")&&apps.Any(a=>a[0]==name&&String.Equals(Path.GetFileName(path),a[1],StringComparison.OrdinalIgnoreCase));
+            path.Substring(3).Split('\\').All(x=>x.Length>0&&x==x.Trim()&&!x.EndsWith(".")&&x.IndexOfAny(Path.GetInvalidFileNameChars())<0)&&
+            apps.Any(a=>a[0]==name&&String.Equals(Path.GetFileName(path),a[1],StringComparison.OrdinalIgnoreCase));
     }
     static string Resolve(object shell,string name,string link){
         if(!File.Exists(link))return null;
@@ -52,17 +68,18 @@ static class LaunchPadApps {
                 string path=paths.Select(link=>Resolve(shell,app[0],link)).FirstOrDefault(p=>p!=null);
                 if(path!=null)result[app[0]]=path;
             }
-        }catch(COMException){}
+        }catch(COMException){}catch(UnauthorizedAccessException){}
         finally{if(shell!=null)Marshal.ReleaseComObject(shell);}
         return result;
     }
     internal static void Open(KeyValuePair<string,string> app){
         string file=app.Value,current;
-        if(!Allowed(app.Key,file,"")||!Find().TryGetValue(app.Key,out current)||!String.Equals(file,current,StringComparison.OrdinalIgnoreCase))
+        string args=Arguments(app.Key);
+        if(!Allowed(app.Key,file,args)||!Find().TryGetValue(app.Key,out current)||!String.Equals(file,current,StringComparison.OrdinalIgnoreCase))
             throw new IOException("The shortcut changed. Reopen Launchers to refresh.");
         if(new DriveInfo(Path.GetPathRoot(file)).DriveType!=DriveType.Fixed)throw new IOException("Only local installed launchers are supported.");
         Game.CheckPath(Path.GetDirectoryName(file));
         if(!SteamInstall.Regular(file))throw new IOException("Launcher unavailable. Check its installation.");
-        using(var p=Process.Start(new ProcessStartInfo(file){WorkingDirectory=Path.GetDirectoryName(file),UseShellExecute=false})){}
+        using(var p=Process.Start(new ProcessStartInfo(file,args){WorkingDirectory=Path.GetDirectoryName(file),UseShellExecute=false})){}
     }
 }

@@ -46,7 +46,9 @@ static class Router {
         if(g.OtherGenerator)return Decide(g,Route.Skip,"Another frame generator is already present.");
         var gpu=Hardware.Current;
         if(gpu.AvoidExternal(g))return Decide(g,Route.Keep,gpu.Guide(g));
-        bool mods=gpu.Legacy&&!AutoInstall.ExternalOnly(home);
+        var preference=AutoInstall.Load(home);
+        if(preference.Invalid)return Decide(g,Route.Keep,"Check Auto setup in Settings.");
+        bool mods=gpu.Legacy&&!preference.External;
         if(mods&&g.EncoreReady){
             if(g.Watched&&g.Info.Eligible&&InstallWatch.Allowed(home,g))
                 return Decide(g,Route.Encore,"Launcher record and signed NVIDIA plugins match.");
@@ -132,6 +134,8 @@ static class Router {
         }
     }
     public static int Run(string home,string zip,List<Game> games,List<string> warnings,bool background=false){
+        var preference=AutoInstall.Load(home);
+        if(!preference.Full||preference.Zip!=zip){warnings.Add("Auto setup changed. Scan again.");return 0;}
         var ls=Read();
         var plans=new List<Tuple<Game,Route>>();
         foreach(var g in games){
@@ -150,6 +154,7 @@ static class Router {
                 if(games.Any(g=>!g.Deferred&&g.External!=""&&ls!=null&&ls.OwnedPath(g)!=null&&Lossless.Running(Path.GetFileNameWithoutExtension(ls.OwnedPath(g))))){
                     warnings.Add("An LSFG game is running. Rescan after exit.");return 0;
                 }
+                if(!preference.Matches(home)){warnings.Add("Auto setup changed. Scan again.");return 0;}
                 try{session.Pause();}
                 catch(Exception ex){warnings.Add(ex.Message);return 0;}
             }
@@ -160,6 +165,7 @@ static class Router {
                     if(background)InstallWatch.Recheck(home,g);
                     var current=Read();
                     if(Choose(home,g,current)!=p.Item2)continue;
+                    if(!preference.Matches(home)){warnings.Add("Auto setup changed. Scan again.");break;}
                     if(p.Item2==Route.Adaptive){
                         if(background)InstallWatch.CheckExternal(g);
                         SaveExternal(g,RenderExe(g),rate);

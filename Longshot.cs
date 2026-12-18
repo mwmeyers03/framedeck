@@ -77,27 +77,46 @@ sealed class Longshot {
             keys.ContainsKey("dlss")&&Regex.IsMatch(keys["dlss"],"^\"nvidia-(dlaa|quality|balanced|performance|ultra-performance)\"$");
     }
     internal static string LauncherPath {get{return Path.Combine(Local,@"Programs\LongshotLauncher\LongshotLauncher.exe");}}
+    internal static string NormalArguments(bool window,bool needsReview){
+        return window||needsReview?"":"--play";
+    }
+    internal static bool CanOfferPlay(){
+        try{
+            if(Queued()||Running())return false;
+            var game=new Longshot();
+            game.Identity();
+            return game.Managed?Hardware.Current.Legacy:!Game.Exists(game.At(Proxy));
+        }catch(IOException){return false;}catch(UnauthorizedAccessException){return false;}
+    }
     internal static string Launch(bool window){
         Require(!Queued(),"A Longshot change is still pending.");
         Require(window||!Running(),"Longshot is already running.");
         string reason=null;
-        if(HasLayer&&Hardware.Current.Legacy){
-            try{
-                new Longshot().Play4x(false,window);
-                return window?"Opening Longshot Launcher with 4× support. Press Play there.":"Launching with 4× support. Check output during gameplay.";
-            }catch(IOException ex){
-                if(Game.DiskFault(ex))throw;
-                reason=ex.Message;
+        try{
+            var game=new Longshot();
+            if(game.Managed){
+                Require(Hardware.Current.Legacy,"Review the installed mod after the GPU change.");
+                if(HasLayer){
+                    game.Play4x(false,window);
+                    return window?"Opening Longshot Launcher with 4× support. Press Play there.":"Launching with 4× support. Check output during gameplay.";
+                }
+                game.Installed();
+            }else{
+                Game.CheckPath(game.dir);
+                Require(!Game.Exists(game.At(Proxy)),"Unverified Longshot loader. Review the game files.");
             }
+        }catch(IOException ex){
+            if(Game.DiskFault(ex))throw;
+            reason=ex.Message;
         }
         // Keep the normal launcher usable after an update, without passing the Vulkan environment.
         Game.CheckPath(Path.GetDirectoryName(LauncherPath));
         Require(SteamInstall.Regular(LauncherPath),"Longshot Launcher not found.");
         Require(window||!Running(),"Longshot is already running.");
         Require(!Queued(),"A Longshot change is still pending.");
-        using(var p=Process.Start(new ProcessStartInfo(LauncherPath,window?"":"--play"){UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(LauncherPath)}))
+        using(var p=Process.Start(new ProcessStartInfo(LauncherPath,NormalArguments(window,reason!=null)){UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(LauncherPath)}))
             Require(p!=null,"Could not start Longshot Launcher.");
-        return reason==null?"Opening Longshot normally.":"Opening without the Vulkan fix. "+reason;
+        return reason==null?"Opening Longshot normally.":"Launcher only. "+reason;
     }
     internal void Play4x(bool checkOnly,bool launcherWindow=false){
         Installed();
@@ -149,7 +168,8 @@ sealed class Longshot {
             Require(!keys.ContainsKey("frame_rate_cap")&&!keys.ContainsKey("frame_generation_target")&&!keys.ContainsKey("dlss_fg_through"),"Custom timing or backend found. Preserving it.");
             Require(keys.ContainsKey(Fg)&&keys[Fg]=="\"auto\""&&keys.ContainsKey(By)&&keys[By]=="\"built-in-fg\""&&!keys.ContainsKey(Multiplier),"Existing generation preference preserved.");
         }
-        if(original!=null&&(!keys.ContainsKey(Fg)||keys[Fg]!="\"fixed\""||!keys.ContainsKey(By)||keys[By]!="\"dlss-fg\""||
+        if(original!=null&&(!keys.ContainsKey(Fg)||keys[Fg]!="\"fixed\""||
+            (keys.ContainsKey(By)?keys[By]!="\"dlss-fg\"":!FixedDlss(text))||
             !keys.ContainsKey(Multiplier)||keys[Multiplier]!="4"))return text; // user edit or crash reset
         string[] set=original==null?new[]{Fg+" = \"fixed\"",By+" = \"dlss-fg\"",Multiplier+" = 4"}:
             original.Split('\n').SkipWhile(x=>x.Trim()!=section).Skip(1).TakeWhile(x=>!x.TrimStart().StartsWith("[")).Where(x=>Fields.Any(k=>Regex.IsMatch(x,@"^\s*"+k+@"\s*="))).Select(x=>x.TrimEnd('\r')).ToArray();
@@ -293,8 +313,9 @@ sealed class Longshot {
         else lines.RemoveAt(through); // The installed build's default is Streamline.
         return String.Join("\n",lines.ToArray());
     }
-    void Installed(){
-        Identity();Hardware.RequireLegacy();
+    void Installed(bool restoring=false){
+        Identity();
+        if(!restoring)Hardware.RequireLegacy();
         Require(Managed&&SteamInstall.Regular(Saved("installed.txt")),"No installed trial.");
         Require(Read(Saved("receipt.txt"))==RuntimeSet.Hash(Saved("original.toml"))+" "+RuntimeSet.Hash(Saved("trial.toml")),"Unexpected backup.");
         MatchFile(At(Proxy),Mod);
@@ -306,7 +327,7 @@ sealed class Longshot {
         return undo?Overlay:CpuPacing;
     }
     internal void Pacing(bool checkOnly,bool undo){
-        Installed();
+        Installed(undo);
         var path=At(Pref);string current=Read(path),target=PacingText(current,undo);
         string original=Saved("before-pacing.ini");
         if(undo||Game.Exists(original))Require(Read(original)==Overlay,"Original pacing backup missing or changed.");
@@ -400,6 +421,7 @@ sealed class Longshot {
         Identity();
         string text=Read(settings);
         Open=Running();
+        if(Managed&&!Hardware.Current.Legacy)return "Review the installed RTX 30 mod before playing. Press F5 to refresh GPU detection or restore the backup.";
         HasNgxOverride=Regex.IsMatch(text,"(?m)^dlss_fg_through = \"ngx\"\\s*$");
         string state=Managed?File.Exists(Saved("installed.txt"))&&SteamInstall.Regular(At(Proxy))?"DLSS FG mod installed":"Incomplete trial · restore backup":Hardware.Current.Family==GpuFamily.RTX50?"Native DLSS FG candidate":"Longshot 4.1";
         bool fixed4=Regex.IsMatch(text,"(?m)^frame_generation = \"fixed\"\\s*$")&&Regex.IsMatch(text,@"(?m)^frame_generation_multiplier = 4\s*$");

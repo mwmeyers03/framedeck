@@ -92,12 +92,23 @@ static class RendererFG {
         }
         return current;
     }
+    internal static string BlockReason(bool gta,Hardware gpu){
+        if(gpu.Uncertain)return "Check the graphics adapter and press F5 before configuring frame generation.";
+        if(gta&&!gpu.Legacy&&gpu.Family!=GpuFamily.RTX50)return "This 4× profile requires the RTX 30 mod or a compatible RTX 50 GPU.";
+        return null;
+    }
+    internal static bool SupportsFour(Status s){
+        return s!=null&&s.appliedFrameGenerationOn&&s.activeFrameGeneration=="dlss"&&s.actualFramesPresented>=2&&
+            s.wrapperNativeMaximumMultiplier>=4&&s.safeMaximumMultiplier>=4&&s.ampereOutputReuseLatches==0&&s.mode=="follow";
+    }
     internal static void Check(bool gta){
+        string block=BlockReason(gta,Hardware.Current);
+        if(block!=null)throw new IOException(block);
         if(gta){
             if(!File.Exists(Path.Combine(Release,"vodka.exe"))||!File.Exists(Path.Combine(Release,@"mfg\MFGUnlocker.dll"))||
                !File.Exists(Path.Combine(Release,@"streamline\sl.dlss_g.dll")))throw new IOException("Missing VODKA runtime files.");
             var s=ReadStatus(StatusPath);
-            if(!s.appliedFrameGenerationOn||s.activeFrameGeneration!="dlss"||s.actualFramesPresented<2||s.wrapperNativeMaximumMultiplier<4||s.mode!="follow")
+            if(!SupportsFour(s))
                 throw new IOException("Need a working DLSS FG session in Follow mode with 4× capability.");
         }else{
             if(!File.Exists(Path.Combine(Lichii,@"lossless\Lossless.dll")))throw new IOException("Lichii has no LSFG runtime.");

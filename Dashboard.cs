@@ -181,14 +181,14 @@ partial class Deck {
             info.HorizontalAlignment=HorizontalAlignment.Center;Put(body,info);return;
         }
         try{
-            if(!g.HasEncore||g.Incomplete||g.Blocked)section=0;
+            if(!UsableEncore(g))section=0;
             heroSlot=Put(body,Stack());below=Put(body,Stack());Section(section,false);
         }catch(Exception ex){Notify(ex.Message);}
     }
     void Section(int tab,bool scroll=true){
         var g=Selected;if(g==null||g!=profile||heroSlot==null)return;
         if(diskStopped)return;
-        if(tab!=0&&(!g.HasEncore||g.Deferred||g.Incomplete||g.Blocked))return;
+        if(tab!=0&&!UsableEncore(g))return;
         CancelHistory();section=tab;updatePage=null;heroSlot.Children.Clear();below.Children.Clear();
         if(scroll)Get<ScrollViewer>("sheet").ScrollToTop();
         var hero=new Grid();
@@ -222,7 +222,7 @@ partial class Deck {
         gear=Btn("","\uE712",()=>Manage(g,gear),false,false,"Manage game");
         gear.Background=InkBrush("#D61D202D");gear.HorizontalAlignment=HorizontalAlignment.Right;gear.VerticalAlignment=VerticalAlignment.Top;gear.Margin=new Thickness(0,18,17,0);
         gear.IsEnabled=!busy;Put(hero,gear);
-        bool encore=g.HasEncore&&!g.Blocked&&!g.Deferred&&!g.Incomplete;
+        bool encore=UsableEncore(g);
         var actions=Put(heroCopy,new WrapPanel());
         AddPlayButton(actions,g);
         if(encore){
@@ -246,6 +246,8 @@ partial class Deck {
         }else if(!busy){
             bool mods=Package.Managed(g);
             if(benchmark.Enabled&&mods)Put(actions,Btn(benchmark.Text,"\uE9D9",()=>RunBenchmark(null,null),true));
+            else if(!g.HasEncore&&RuntimeSet.Active(g))Put(actions,Btn("Restore originals",null,()=>RestoreRuntime(false),true));
+            else if(Hardware.Current.ReviewMod(g)&&remove.Enabled)Put(actions,Btn("Remove mod…",null,()=>Remove(null,null),true));
             else if(!factor.Enabled&&primary.Enabled)Put(actions,Btn(primary.Text,"\uE713",()=>Apply(null,null),true));
             else if(lsfg.Enabled&&!factor.Enabled&&!g.HasEncore)Put(actions,Btn("LSFG options","\uE713",()=>OpenLossless(null,null)));
             if(actions.Children.Count>0)actions.Margin=new Thickness(0,18,0,0);
@@ -656,12 +658,12 @@ partial class Deck {
         var output=DisplayTarget.Primary(false);
         Put(controls,Txt(gpu.Name+(output.Known?"    ·    "+output.Width+" × "+output.Height+"    ·    "+output.Hz+" Hz":""),16,Purple,true));
         Gap(controls,6);Put(controls,Txt(gpu.Guide(null),13,Muted));Divider(controls);
-        bool auto=AutoInstall.Enabled(Home);
-        SettingRow(controls,"Auto setup",auto&&!AutoInstall.Full(Home)?"Legacy mode is enabled. Select On to upgrade or turn it off.":gpu.Legacy&&!AutoInstall.ExternalOnly(Home)?"Select a compatible frame generator when scanning your libraries.":"External profiles only. Leave game files unchanged. No mod download required.",auto,()=>ToggleAuto(null,null),true);
+        var setup=AutoInstall.Load(Home);
+        SettingRow(controls,"Auto setup",setup.Invalid?"Saved preference unreadable or outdated. Enable Auto setup to review and replace it.":setup.Enabled&&!setup.Full?"Legacy mode is enabled. Select On to upgrade or turn it off.":gpu.Legacy&&!setup.External?"Select a compatible frame generator when scanning your libraries.":"External profiles only. Leave game files unchanged. No mod download required.",setup.Enabled,()=>ToggleAuto(null,null),true);
         SettingRow(controls,"Watch Steam installs",WatchDescription(),steamWatch!=null,ToggleWatch);
         SettingRow(controls,"Watch non-Steam games","Watch RecompLauncher, GOG, Epic, Ubisoft, Xbox and supported game folders.",steamWatch!=null&&steamWatch.Other,ToggleStores);
         SettingRow(controls,"Start Lossless Scaling with games","Ask Steam to open it once per game session for verified LSFG profiles. Requires Auto setup and Game watch.",ScalingEnabled,ToggleScaling);
-        if(gpu.Legacy&&!AutoInstall.ExternalOnly(Home)){
+        if(gpu.Legacy&&setup.AllowNeural){
         SettingRow(controls,"Neural Rendering tests","Compare on and off during gameplay, then save the better result.",Neural.Enrolled&&AutoNR.Enabled,()=>ToggleNeural(null,null));
         SettingRow(controls,"Auto DLSS","Find the highest tested quality that reaches 240 FPS. Requires Neural Rendering tests.",Quality.Enabled,()=>{
             if(!Quality.Enabled&&!Ask("Enable automatic model and scale changes for managed offline Encore games?","Auto DLSS"))return;
@@ -684,7 +686,7 @@ partial class Deck {
         Put(row,Btn("NVIDIA App","\uE8A7",()=>OpenNvidia(null,null)));
         Put(row,Btn("Encore guide","\uE8A7",()=>System.Diagnostics.Process.Start("https://github.com/SilyNoMeta/rtx-encore/blob/v2.7.0/docs/SETTINGS.md")));
         foreach(Button b in row.Children)b.Margin=new Thickness(0,0,9,4);
-        Gap(globalBody);Put(globalBody,Txt("FrameDeck 26    ·    Ctrl + 1–4 for game tabs    ·    Ctrl + F to search    ·    F5 to rescan    ·    Esc to go back",12,Muted));
+        Gap(globalBody);Put(globalBody,Txt("FrameDeck "+BuildNumber+"    ·    Ctrl + 1–4 for game tabs    ·    Ctrl + F to search    ·    F5 to rescan    ·    Esc to go back",12,Muted));
     }
     readonly TextBlock[] launcherConfig=new TextBlock[2],launcherReading=new TextBlock[2];
     TextBlock longshotStatus;
@@ -695,7 +697,7 @@ partial class Deck {
         var p=Stack();Put(globalBody,Box(p,22));Gap(globalBody);
         Put(p,Heading("Longshot","\uE7FC"));Gap(p,10);
         longshotStatus=Put(p,Txt("Checking the default profile…",14,Purple));
-        Gap(p,8);Put(p,Txt(Longshot.HasLayer?"Press Play here or use your configured Longshot Launcher. Close Insert to resume DLSS FG. For 240 FPS from 60 base, use V-Sync Off in Display. This can cause tearing.":"The game may request 4× while the mod applies 2×. Check output with Insert closed.",13,Muted));
+        Gap(p,8);Put(p,Txt(!Hardware.Current.Legacy?"Use Open Launcher to manage game versions. Restore any RTX 30 trial before switching to native graphics.":Longshot.HasLayer?"Close Insert to resume DLSS FG. For 240 FPS from 60 base, use V-Sync Off in Display. This can cause tearing.":"The game may request 4× while the mod applies 2×. Check output with Insert closed.",13,Muted));
         Gap(p,12);
         var actions=Put(p,new WrapPanel());
         longshotPlay=Put(actions,Btn("Play Longshot","\uE768",()=>RunLongshot(false),true));
@@ -703,14 +705,18 @@ partial class Deck {
         var openLauncher=Put(actions,Btn("Open Launcher",null,()=>RunLongshot(true)));
         openLauncher.Margin=new Thickness(0,0,9,0);
         longshotRepair=Put(actions,Btn("Restore Streamline",null,()=>{
+            if(busy||checkingLaunch||diskStopped)return;
             if(Ask("Back up this profile and switch the NGX trial back to Streamline with fixed 4× requested? The runtime can limit output.","Restore Streamline")){
-                new Longshot().Repair(false);
-                Notify("Streamline restored. Check actual output after launching.");
-                UpdateLaunchers();
+                WithFreshGpu(delegate{
+                    new Longshot().Repair(false);
+                    Notify("Streamline restored. Check actual output after launching.");
+                    UpdateLaunchers();
+                });
             }
         },true));
         longshotRepair.Margin=new Thickness(0,0,9,0);
         longshotAction=Put(actions,Btn("Restore backup",null,()=>{
+            if(busy||checkingLaunch||diskStopped)return;
             if(Longshot.Queued()){
                 if(Ask("Cancel the queued Longshot change?","Longshot"))Longshot.Queued(true);
             }else{
@@ -725,25 +731,37 @@ partial class Deck {
     }
     void RunLongshot(bool window){
         if(DateTime.UtcNow-lastLaunch<TimeSpan.FromSeconds(3)||busy||diskStopped)return;
-        lastLaunch=DateTime.UtcNow;
-        Notify(Longshot.Launch(window));
+        WithFreshGpu(delegate{
+            lastLaunch=DateTime.UtcNow;
+            Notify(Longshot.Launch(window));
+        });
+    }
+    Dictionary<string,string> launcherApps;
+    Dictionary<string,string> LauncherApps(){
+        if(launcherApps==null)launcherApps=LaunchPadApps.Find();
+        return launcherApps;
+    }
+    void OpenApp(KeyValuePair<string,string> item){
+        if(DateTime.UtcNow-lastLaunch<TimeSpan.FromSeconds(2)||diskStopped||busy||checkingLaunch)return;
+        try{LaunchPadApps.Open(item);lastLaunch=DateTime.UtcNow;Notify("Opening "+item.Key+"…");}
+        catch(Exception ex){
+            launcherApps=null;
+            if(Game.DiskFault(ex))HaltMonitoring();else Notify(ex.Message);
+        }
     }
     void LaunchPad(){
         if(diskStopped)return;
         var wrap=new WrapPanel();
-        foreach(var app in LaunchPadApps.Find()){
+        launcherApps=null;
+        foreach(var app in LauncherApps()){
             var item=app;
-            var b=Put(wrap,Btn(item.Key,"\uE8A7",()=>{
-                if(DateTime.UtcNow-lastLaunch<TimeSpan.FromSeconds(2)||diskStopped||busy)return;
-                try{LaunchPadApps.Open(item);lastLaunch=DateTime.UtcNow;Notify("Opening "+item.Key+"…");}
-                catch(Exception ex){if(Game.DiskFault(ex))HaltMonitoring();else Notify(ex.Message);}
-            },false,false,item.Value));
+            var b=Put(wrap,Btn(item.Key,"\uE8A7",()=>OpenApp(item),false,false,item.Value));
             b.Margin=new Thickness(0,0,9,9);
         }
         if(wrap.Children.Count>0){Put(globalBody,wrap);Gap(globalBody,10);}
     }
     void LauncherPage(){
-        GlobalTitle("Launchers","Open an app here, or choose a game in Library and press Play.");
+        GlobalTitle("Launchers","Choose an app here or press Ctrl+K and type Open followed by its name.");
         LaunchPad();
         LongshotControls();
         foreach(bool gta in new[]{true,false}){
@@ -756,17 +774,21 @@ partial class Deck {
             Divider(p,17);
             launcherConfig[i]=Fact(p,"Configuration","Reading…");Gap(p,12);launcherReading[i]=Fact(p,"Renderer report","Waiting…",Purple);
             launcherConfig[i].MaxWidth=launcherReading[i].MaxWidth=470;
+            string block=RendererFG.BlockReason(gta,Hardware.Current);
+            if(block!=null){Gap(p,10);Put(p,Txt(block,13,Amber));}
             Gap(p,18);
             var buttons=Put(p,new WrapPanel());
             foreach(bool restore in new[]{false,true}){
                 var b=Put(buttons,Btn(restore?"Restore backup":"Configure FG",restore?"\uE7A7":"\uE713",()=>{
+                    if(busy||checkingLaunch||diskStopped)return;
                     bool shared=!gta&&RendererFG.Shared;
                     string msg=(restore?"Restore the previous frame generation settings?":gta?"Request DLSS FG at 4× with a 60 FPS base cap?":"Request integrated LSFG targeting 240 FPS?")+
                         (shared?" Lichii shares this configuration with Eden. Both will change.":"");
                     if(!Ask(msg,"Launcher settings"))return;
-                    Notify(RendererFG.Apply(gta,restore));LauncherPage();
+                    Action apply=delegate{Notify(RendererFG.Apply(gta,restore));LauncherPage();};
+                    if(restore)apply();else WithFreshGpu(apply);
                 },!restore));
-                b.IsEnabled=!busy&&(!restore||File.Exists(RendererFG.Backup(gta)));b.Margin=new Thickness(0,0,9,0);
+                b.IsEnabled=!busy&&(restore?File.Exists(RendererFG.Backup(gta)):block==null);b.Margin=new Thickness(0,0,9,0);
             }
             Gap(globalBody,16);
         }
@@ -778,9 +800,9 @@ partial class Deck {
             try{
                 var game=new Longshot();bool pending=Longshot.Queued();
                 longshotStatus.Text=pending?"Change queued    ·    Waiting for Longshot to exit":game.Status();
-                ShowPart(longshotRepair,!pending&&game.Managed&&game.HasNgxOverride);
+                ShowPart(longshotRepair,!pending&&Hardware.Current.Legacy&&game.Managed&&game.HasNgxOverride);
                 ShowPart(longshotPlay,File.Exists(Longshot.LauncherPath));
-                longshotPlay.IsEnabled=!busy&&!pending&&!game.Open;
+                longshotPlay.IsEnabled=!busy&&!pending&&!game.Open&&(!game.Managed||Hardware.Current.Legacy);
                 longshotRepair.IsEnabled=!busy&&!game.Open;
                 ((TextBlock)((StackPanel)longshotAction.Content).Children[0]).Text=pending?"Cancel change":"Restore backup";
                 AutomationProperties.SetName(longshotAction,pending?"Cancel change":"Restore backup");
@@ -788,8 +810,8 @@ partial class Deck {
                 longshotAction.IsEnabled=!busy&&(pending||!game.Open);
             }catch(Exception ex){
                 if(Game.DiskFault(ex))throw;
-                longshotStatus.Text=ex.Message+"  ·  Normal launch available";ShowPart(longshotAction,false);ShowPart(longshotRepair,false);
-                ShowPart(longshotPlay,File.Exists(Longshot.LauncherPath));longshotPlay.IsEnabled=!busy&&!Longshot.Queued();
+                longshotStatus.Text=ex.Message+"  ·  Open Launcher to review the installation.";ShowPart(longshotAction,false);ShowPart(longshotRepair,false);
+                ShowPart(longshotPlay,false);
             }
         }
         for(int i=0;i<2;i++){

@@ -113,20 +113,29 @@ sealed class IdleRequest : IDisposable {
     }
 }
 
+enum UpdateState { Unknown, Window, Busy, Gameplay, Watcher, Candidate }
+
 partial class Deck {
+    internal const int BuildNumber=27;
     MonitorHealth health=new MonitorHealth();
     IdleRequest idleListener;
     WatchPulse pulse;
     void PublishPulse(){
         if(pulse==null)return;
-        try{pulse.Publish(health,steamWatch!=null,diskStopped,lastGame!=null,busy||polling);}
+        try{pulse.Publish(health,steamWatch!=null,diskStopped,lastGame!=null,busy||polling,UpdateReadiness());}
         catch(Exception){pulse.Dispose();pulse=null;}
     }
-    bool IdleForUpdate(){
-        return !IsDisposed&&!Disposing&&!Visible&&Enabled&&!busy&&!polling&&!readingProfiles&&!readingRecomp&&
-            !checkingScale&&!diskStopped&&finder==null&&OwnedForms.Length==0&&(openMenu==null||!openMenu.IsOpen)&&
-            lastGame==null&&inventoryLoaded&&games.Count>0&&steamWatch!=null&&watchReady!=null&&!health.Overdue(DateTime.UtcNow)&&!health.Deferred;
+    // A candidate still needs the process checks below immediately before exit.
+    UpdateState UpdateReadiness(){
+        if(IsDisposed||Disposing)return UpdateState.Unknown;
+        if(Visible||!Enabled||finder!=null||OwnedForms.Length!=0||openMenu!=null&&openMenu.IsOpen)return UpdateState.Window;
+        if(busy||polling||readingProfiles||readingRecomp||checkingScale||checkingLaunch)return UpdateState.Busy;
+        if(lastGame!=null||health.Deferred)return UpdateState.Gameplay;
+        if(diskStopped||!inventoryLoaded||games.Count==0||steamWatch==null||watchReady==null||health.Failed||
+            health.Checks==0||health.Overdue(DateTime.UtcNow))return UpdateState.Watcher;
+        return UpdateState.Candidate;
     }
+    bool IdleForUpdate(){return UpdateReadiness()==UpdateState.Candidate;}
     void TryIdleExit(){
         try{
             if(!IdleForUpdate()||InstallWatch.ActiveGame(games)||Lossless.ActiveProfileRunning()||
@@ -149,12 +158,13 @@ sealed class WatchPulse : IDisposable {
         try{data=map.CreateViewAccessor();}
         catch{map.Dispose();throw;}
     }
-    internal void Publish(MonitorHealth health,bool enabled,bool stopped,bool playing,bool scanning){
+    internal void Publish(MonitorHealth health,bool enabled,bool stopped,bool playing,bool scanning,UpdateState update=UpdateState.Unknown){
         DateTime now=DateTime.UtcNow;
         data.Write(0,++sequence);Thread.MemoryBarrier();
         data.Write(8,now.Ticks);data.Write(16,health.Last.Ticks);
         data.Write(24,health.Checks);data.Write(28,health.Gaps);
         data.Write(32,stopped?1:!enabled?2:health.Failed?3:playing&&health.Deferred?4:scanning?5:0);
+        data.Write(36,Deck.BuildNumber);data.Write(40,(int)update);
         Thread.MemoryBarrier();data.Write(0,++sequence);
     }
     internal static string Status(int state,long pulseAge,long checkAge){
@@ -167,6 +177,11 @@ sealed class WatchPulse : IDisposable {
         if(state==5)return "scanning";
         return checkAge<0?"starting":"watching";
     }
+    internal static string UpdateLabel(string status,int build,UpdateState update){
+        if(build!=Deck.BuildNumber||status=="unresponsive"||!Enum.IsDefined(typeof(UpdateState),update))return "unknown";
+        if(update==UpdateState.Candidate&&status!="watching")return "watcher";
+        return update.ToString().ToLowerInvariant();
+    }
     internal static int Report(int pid){
         using(var m=MemoryMappedFile.OpenExisting(Name(pid),MemoryMappedFileRights.Read))
         using(var view=m.CreateViewAccessor(0,64,MemoryMappedFileAccess.Read)){
@@ -176,12 +191,14 @@ sealed class WatchPulse : IDisposable {
                 Thread.MemoryBarrier();
                 long time=view.ReadInt64(8),last=view.ReadInt64(16);
                 int count=view.ReadInt32(24),gaps=view.ReadInt32(28),state=view.ReadInt32(32);
+                int build=view.ReadInt32(36),update=view.ReadInt32(40);
                 Thread.MemoryBarrier();
                 if(seq!=view.ReadInt32(0))continue;
                 long now=DateTime.UtcNow.Ticks;
                 long age=(now-time)/TimeSpan.TicksPerSecond,elapsed=last==0?-1:(now-last)/TimeSpan.TicksPerSecond;
                 string status=Status(state,age,elapsed);
-                Console.WriteLine("status="+status+" heartbeat_seconds="+age+" check_seconds="+elapsed+" checks="+count+" gaps="+gaps);
+                Console.WriteLine("status="+status+" heartbeat_seconds="+age+" check_seconds="+elapsed+" checks="+count+" gaps="+gaps+
+                    " build="+build+" update="+UpdateLabel(status,build,(UpdateState)update));
                 return status=="watching"||status=="playing"||status=="scanning"&&count>0?0:1;
             }
         }

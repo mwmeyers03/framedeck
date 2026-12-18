@@ -8,6 +8,14 @@ static class LongshotTests {
         catch(IOException){}
     }
     internal static void Run(){
+        const string menu="Switch Home Menu",lichii=@"C:\Games\Lichii.exe";
+        Check(LaunchPadApps.Allowed(menu,lichii,"-f -qlaunch")&&LaunchPadApps.Arguments(menu)=="-f -qlaunch"&&
+            LaunchPadApps.Arguments("Lichii")==""&&!LaunchPadApps.Allowed("Lichii",lichii,"-f -qlaunch")&&
+            !LaunchPadApps.Allowed(menu,@"C:\Games\eden.exe","-f -qlaunch"),"dedicated Lichii menu action");
+        foreach(string args in new[]{"","-f","-qlaunch -f","-f -qlaunch test","-f -qlaunch\n","-f -qlaunch & exit","-f -qlaunch \"file\""})
+            Check(!LaunchPadApps.Allowed(menu,lichii,args),"reject other menu commands");
+        Check(Longshot.NormalArguments(false,false)=="--play"&&Longshot.NormalArguments(false,true)==""&&
+            Longshot.NormalArguments(true,false)==""&&Longshot.NormalArguments(true,true)=="","review never auto-plays");
         Check(LaunchPadApps.Allowed("Steam",@"C:\Games\Steam.exe","")&&!LaunchPadApps.Allowed("Steam",@"C:\Games\Steam.exe","--test")&&
             !LaunchPadApps.Allowed("Steam",@"\\remote\share\Steam.exe","")&&!LaunchPadApps.Allowed("Steam",@"C:\Games\other.exe",""),"known launchers only");
         const string ini="[Overlay]\r\nFirstLaunchMenuShown=1\r\nToggleKey=135\r\n";
@@ -46,6 +54,11 @@ static class LongshotTests {
             Check(trial.Contains("frame_generation_by = \"dlss-fg\""+nl)&&trial.Contains("frame_generation_multiplier = 4"+nl),"4x");
             Check(trial.Contains("dlss = \"nvidia-dlaa\""+nl)&&trial.Contains("nvidia_reflex = \"on\""),"preserve quality");
             Check(Longshot.Change(trial,original)==original,"round trip");
+            string implicitTrial=trial.Replace("frame_generation_by = \"dlss-fg\""+nl,"").Replace("sensitivity = 5","sensitivity = 8");
+            Check(Longshot.Change(implicitTrial,original)==original.Replace("sensitivity = 5","sensitivity = 8"),"restore omitted provider after menu save");
+            foreach(string edited in new[]{trial.Replace("dlss-fg","built-in-fg"),implicitTrial.Replace("multiplier = 4","multiplier = 2"),
+                implicitTrial.Replace("nvidia-dlaa","off"),implicitTrial.Replace("dlss = ","dlss_fg_through = \"ngx\""+nl+"dlss = ")})
+                Check(Longshot.Change(edited,original)==edited,"preserve changed provider, backend or multiplier");
             string disabled=trial.Replace("\"fixed\"","\"off\"");
             Check(Longshot.Change(disabled,original)==disabled,"respect crash reset or manual edit");
             Check(Longshot.Change(trial.Replace("sensitivity = 5","sensitivity = 8"),original)==original.Replace("sensitivity = 5","sensitivity = 8"),"keep controls");

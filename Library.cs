@@ -67,7 +67,7 @@ partial class Deck : Form {
     void OpenTrayTab(int tab){
         RestoreDeck();
         if(busy||diskStopped){Notify("Finish loading your game library first.");return;}
-        var candidate=VerifiedEncore(lastGame)&&games.Contains(lastGame)?lastGame:VerifiedEncore(Selected)?Selected:games.FirstOrDefault(VerifiedEncore);
+        var candidate=UsableEncore(lastGame)&&games.Contains(lastGame)?lastGame:UsableEncore(Selected)?Selected:games.FirstOrDefault(UsableEncore);
         if(candidate==null){Notify("Choose a verified Encore game first.");return;}
         try{ShowGame(candidate,tab);}
         catch(Exception ex){Notify(ex.Message);if(Game.DiskFault(ex))HaltMonitoring();}
@@ -86,6 +86,7 @@ partial class Deck : Form {
         if(diskStopped)return;
         if(DateTime.UtcNow>=recoveryDue){
             recoveryDue=DateTime.UtcNow.AddSeconds(8);
+            RefreshEnrollment();
             foreach(bool gta in new[]{true,false}){
                 var report=launchers.Poll(gta);
                 if(report==null)continue;
@@ -103,7 +104,7 @@ partial class Deck : Form {
                 }catch(Exception ex){Notify(ex.Message);g.PauseTuning(ex.Message);if(Game.DiskFault(ex)){HaltMonitoring();return;}}
             }
         }
-        var active=busy||!Neural.Enrolled||!AutoNR.Enabled?null:Compare.Focus(games);
+        var active=busy||!Hardware.Current.Legacy||!Neural.Enrolled||!AutoNR.Enabled?null:Compare.Focus(games);
         if(lastGame!=null&&lastGame!=active){lastGame.Comparison.Pause();lastGame.PauseTuning();}
         lastGame=active;
         try{PollSteam();}catch(Exception ex){WatchError(ex);}
@@ -128,7 +129,7 @@ partial class Deck : Form {
     }
     void ToggleNeural(object sender,EventArgs e){
         if(busy)return;
-        if(!Hardware.Current.Legacy||AutoInstall.ExternalOnly(Home))return;
+        if(!Hardware.Current.Legacy||!AutoInstall.Load(Home).AllowNeural)return;
         bool enable=!Neural.Enabled(Home)||!AutoNR.Enabled;
         string msg=enable?"Enable automatic Neural Rendering tests for managed Encore games?\n\n• Install the pinned NR runtime where needed (254 MiB per game). Request preset K, hide the overlay and back up the settings.\n• Assign F7 to stats and F8 to NR unless custom bindings conflict.\n• While a supported game has focus, send its F8 shortcut, verify the change and keep the better setting. Check that F8 is free in the game.\n\nClose games before setup. Use only for permitted offline play.":"Pause Neural setup and automatic comparisons? Saved choices and shortcuts stay installed. Unfinished trials recover after game exit.";
         if(MessageBox.Show(this,msg,"FrameDeck   /   Neural setup",MessageBoxButtons.OKCancel,MessageBoxIcon.Information)!=DialogResult.OK)return;
@@ -171,8 +172,11 @@ partial class Deck : Form {
         if(g==null||!g.HasEncore||busy||!Confirm(g,restore?"Back up Encore and restore the previous verified SM86 installation?":"Move Encore and its settings and logs to a backup? Automatic installation will pause for this game."))return;
         Execute(g,delegate{AutoInstall.Hold(Home,g,true);string folder=Encore.Remove(g,restore);return (restore?"SM86 restored. ":"")+"Encore backup saved in\n"+folder;});
     }
+    void RefreshEnrollment(){
+        Neural.Enrolled=Hardware.Current.Legacy&&AutoInstall.Load(Home).AllowNeural&&Neural.Enabled(Home);
+    }
     void UpdateAuto(){
-        Neural.Enrolled=Hardware.Current.Legacy&&!AutoInstall.ExternalOnly(Home)&&Neural.Enabled(Home);
+        RefreshEnrollment();
         AutoNR.Load();Quality.Load();
         if(page==2)SettingsPage();
     }
@@ -299,7 +303,7 @@ partial class Deck : Form {
         }
     }
     void Scan(){
-        if(busy)return;
+        if(busy||checkingLaunch)return;
         if(primaryOnly){
             try{drives=Catalog.Volumes().Except(File.ReadAllLines(prefs),StringComparer.OrdinalIgnoreCase).ToList();primaryOnly=false;}
             catch(Exception ex){Notify(ex.Message);return;}
@@ -318,6 +322,7 @@ partial class Deck : Form {
         Notify("Checking libraries on "+String.Join(", ",roots)+" …");
         var worker=new System.ComponentModel.BackgroundWorker();
         worker.DoWork+=delegate(object sender,System.ComponentModel.DoWorkEventArgs e){
+            if(!trayStartup)Hardware.Detect();
             string steam=DefaultRoot();
             if(trayStartup&&!roots.Contains(Path.GetPathRoot(steam),StringComparer.OrdinalIgnoreCase))
                 throw new IOException("Steam moved. Review selected libraries.");
@@ -334,6 +339,7 @@ partial class Deck : Form {
             worker.Dispose();
             if(IsDisposed)return;
             games=e.Error==null?(List<Game>)e.Result:new List<Game>();
+            RefreshEnrollment();
             if(e.Error==null){diskStopped=false;inventoryLoaded=true;}
             else if(Game.DiskFault(e.Error))HaltMonitoring();
             else if(steamWatch!=null){steamWatch=null;watchStatus="Review your library before enabling Steam watch again.";MarkWatchReady(false);}
@@ -352,6 +358,7 @@ partial class Deck : Form {
     internal static bool VerifiedEncore(Game g){
         return g!=null&&g.HasEncore&&!g.Blocked&&!g.Deferred&&!g.Incomplete&&g.Info.Eligible;
     }
+    internal static bool UsableEncore(Game g){return Hardware.Current.Legacy&&VerifiedEncore(g);}
     void RefreshGame(Game g){
         if(busy||!games.Contains(g))return;
         try{
@@ -372,6 +379,7 @@ partial class Deck : Form {
     }
     static string Drive(Game g){return Path.GetPathRoot(g.Library??g.Root??"").TrimEnd('\\');}
     internal static string Badge(Game g){
+        if(Hardware.Current.ReviewMod(g))return g.Current<0?"Restore trial":"Review mod";
         if(g.RecompListing)return "Check location";
         if(g.RecompCrash)return "Launch failed";
         if(g.Recomp&&!g.ReviewScaling){
@@ -383,6 +391,7 @@ partial class Deck : Form {
         if(g.ReviewScaling)return g.HasEncore?"Check Encore + LSFG":"Check LSFG";
         if(g.External!="")return g.External+(g.Deferred?" (cached)":"");
         if(g.Deferred)return "Cached";
+        if(!Hardware.Current.Legacy&&(g.EncoreReady||g.Ready))return Hardware.Current.Uncertain?"Check GPU":"Game settings";
         if(g.HasEncore)return VerifiedEncore(g)?"RTX Encore":"Check Encore";
         if(g.ListedManaged||g.Current!=0||g.CanChange)return g.Current==0?"Check files":g.Current<0?"Trial active":"Installed "+TrialResult.Name(g.Current);
         if(g.EncoreReady)return "Encore ready";
@@ -465,7 +474,11 @@ partial class Deck : Form {
         if(CanResume(g)){undo.Text="Resume auto";undo.Enabled=!busy;}
         if(!Hardware.Current.Legacy&&g!=null){
             choose.Enabled=choose.Visible=factor.Visible=factor.Enabled=false;
-            if(!g.HasEncore&&g.External=="")primary.Enabled=false;
+            if(Hardware.Current.ReviewMod(g)){
+                primary.Enabled=false;
+                reason.Text=Hardware.Current.Guide(g);
+                if(g.Current>=0)activity.Text="";
+            }else if(g.External=="")primary.Enabled=false;
             if(g.Current>=0)benchmark.Enabled=false;
             if(!g.Deferred&&!g.Recomp&&g.External==""&&!g.HasEncore&&!installed&&!g.Blocked&&!g.Incomplete){
                 reason.Text=Hardware.Current.Guide(g);activity.Text="";
@@ -590,37 +603,65 @@ partial class Deck : Form {
 // Local opt-in. Never use a cached, mixed-mode, unreviewed, or already installed title.
 static class AutoInstall {
     const string ExternalConsent="FrameDeck / external profiles only / v1";
-    public static bool ExternalOnly(string home){
-        try{return File.ReadAllLines(Path.Combine(home,"auto.txt")).SequenceEqual(new[]{ExternalConsent});}
-        catch(IOException){return false;}catch(UnauthorizedAccessException){return false;}
-    }
-    public static bool Enabled(string home){return ExternalOnly(home)||Read(home)!=null;}
-    public static void External(string home){
-        Directory.CreateDirectory(home);Game.CheckPath(home);
-        File.WriteAllLines(Path.Combine(home,"auto.txt"),new[]{ExternalConsent});
-    }
     const string DynamicConsent="FrameDeck / RTX Encore 2.7.0 / automatic Dynamic";
-    public static bool Full(string home){
-        try{return ExternalOnly(home)||File.ReadLines(Path.Combine(home,"auto.txt")).FirstOrDefault()==Router.Consent&&Read(home)!=null;}catch{return false;}
-    }
-    public static bool Dynamic(string home){
-        try{return Full(home)||File.ReadLines(Path.Combine(home,"auto.txt")).FirstOrDefault()==DynamicConsent;}catch{return false;}
-    }
     const string Consent="FrameDeck / SM86 0.4.2 / automatic 2x";
-    public static string Read(string home){
+    internal sealed class Preference {
+        internal readonly string Kind,Zip;
+        internal Preference(string kind,string zip=null){Kind=kind;Zip=zip;}
+        internal bool Invalid {get{return Kind==null;}}
+        internal bool External {get{return Kind==ExternalConsent;}}
+        internal bool Full {get{return External||Kind==Router.Consent;}}
+        internal bool Dynamic {get{return Kind==DynamicConsent||Kind==Router.Consent;}}
+        internal bool Enabled {get{return External||Zip!=null;}}
+        // Neural setup has its own opt-in, but an invalid file cannot lift an external-only restriction.
+        internal bool AllowNeural {get{return !Invalid&&!External;}}
+        internal bool Matches(string home){
+            var now=Load(home);
+            return Enabled&&now.Kind==Kind&&now.Zip==Zip;
+        }
+    }
+    static bool ArchivePath(string path){
+        return path!=null&&path.Length<=4096&&System.Text.RegularExpressions.Regex.IsMatch(path,@"\A[A-Za-z]:\\")&&
+            path.EndsWith(".zip",StringComparison.OrdinalIgnoreCase)&&
+            path.Substring(3).Split('\\').All(x=>x.Length>0&&x==x.Trim()&&!x.EndsWith(".")&&x.IndexOfAny(Path.GetInvalidFileNameChars())<0);
+    }
+    internal static Preference Load(string home){
         try{
-            var lines=File.ReadAllLines(Path.Combine(home,"auto.txt"));
-            if(lines.Length==2&&(lines[0]==Consent||lines[0]==DynamicConsent||lines[0]==Router.Consent)&&System.Text.RegularExpressions.Regex.IsMatch(lines[1],@"^[A-Za-z]:\\"))return lines[1];
-        }catch(IOException){}catch(UnauthorizedAccessException){}
-        return null;
+            string file=Path.Combine(home,"auto.txt");
+            var flags=File.GetAttributes(file);
+            if((flags&(FileAttributes.Directory|FileAttributes.ReparsePoint|FileAttributes.Offline|FileAttributes.System))!=0||
+               new FileInfo(file).Length>16384)return new Preference(null);
+            Game.CheckPath(home);
+            var lines=File.ReadAllLines(file);
+            if(lines.Length==1&&lines[0]==ExternalConsent)return new Preference(ExternalConsent);
+            if(lines.Length==2&&(lines[0]==Consent||lines[0]==DynamicConsent||lines[0]==Router.Consent)&&ArchivePath(lines[1]))
+                return new Preference(lines[0],lines[1]);
+        }catch(FileNotFoundException){return new Preference("");}
+        catch(DirectoryNotFoundException){return new Preference("");}
+        catch(IOException){}catch(UnauthorizedAccessException){}
+        return new Preference(null);
+    }
+    public static bool ExternalOnly(string home){return Load(home).External;}
+    public static bool Enabled(string home){return Load(home).Enabled;}
+    public static bool Full(string home){return Load(home).Full;}
+    public static bool Dynamic(string home){return Load(home).Dynamic;}
+    public static string Read(string home){return Load(home).Zip;}
+    public static void External(string home){Store(home,new[]{ExternalConsent});}
+    static void Store(string home,string[] lines){
+        Directory.CreateDirectory(home);Game.CheckPath(home);
+        string file=Path.Combine(home,"auto.txt"),temp=file+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try{
+            File.WriteAllLines(temp,lines);
+            if(SteamInstall.Regular(file))File.Replace(temp,file,null);
+            else File.Move(temp,file);
+        }finally{if(File.Exists(temp))File.Delete(temp);}
     }
     public static void Save(string home,string zip,bool dynamicMode=false,bool full=false){
         string file=Path.Combine(home,"auto.txt");
         if(zip==null){File.Delete(file);return;}
-        if(!System.Text.RegularExpressions.Regex.IsMatch(zip,@"^[A-Za-z]:\\")||!File.Exists(zip))throw new IOException("Choose a local copy of "+Package.ZipName+" before enabling automatic installs.");
+        if(!ArchivePath(zip)||!File.Exists(zip))throw new IOException("Choose a local ZIP archive before enabling automatic installs.");
         if(dynamicMode||full)Encore.CheckZip(zip);else Package.CheckArchive(zip);
-        Directory.CreateDirectory(home);
-        File.WriteAllLines(file,new[]{full?Router.Consent:dynamicMode?DynamicConsent:Consent,zip});
+        Store(home,new[]{full?Router.Consent:dynamicMode?DynamicConsent:Consent,zip});
     }
     static string HoldPath(string home,Game g){
         if(String.IsNullOrEmpty(g.AppId)||!System.Text.RegularExpressions.Regex.IsMatch(g.AppId,@"^\d+$"))throw new IOException("Unknown Steam ID.");
@@ -634,20 +675,23 @@ static class AutoInstall {
         else if(File.Exists(path))File.Delete(path);
     }
     public static int Run(string home,List<Game> games,List<string> warnings){
-        string zip=Read(home);
-        if(ExternalOnly(home))return Router.Run(home,null,games,warnings);
-        if(!Hardware.Current.Legacy&&!Full(home))return 0;
+        var preference=Load(home);
+        if(preference.Invalid){warnings.Add("Auto setup paused. Review the saved preference in Settings.");return 0;}
+        string zip=preference.Zip;
+        if(preference.External)return Router.Run(home,null,games,warnings);
+        if(!Hardware.Current.Legacy&&!preference.Full)return 0;
         if(zip==null){Neural.Run(home,games,warnings);return 0;}
-        if(Full(home)){
+        if(preference.Full){
             int changed=Router.Run(home,zip,games,warnings);
             Neural.Run(home,games,warnings);
             return changed;
         }
-        bool dynamicMode=Dynamic(home);
+        bool dynamicMode=preference.Dynamic;
         int done=0;
         foreach(var g in games){
             if(!g.Ready||g.Deferred||Package.Managed(g)||!g.Info.Eligible||g.Blocked||g.Incomplete||!g.FoundFG)continue;
             try{
+                if(!preference.Matches(home)){warnings.Add("Auto setup changed. Scan again.");break;}
                 if(File.Exists(HoldPath(home,g))){g.Reason="Auto-install paused after manual removal. Use Install to add this title again.";continue;}
                 if(g.TuningPaused){g.Reason="Tuning paused. No automatic setup changes.";continue;}
                 if(!File.Exists(zip)){warnings.Add("Auto paused. Choose the trusted ZIP again.");break;}

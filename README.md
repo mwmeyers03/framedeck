@@ -8,6 +8,14 @@ Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
 
+## Version 27 · Launcher shortcuts and recovery
+
+* Press **Ctrl+K** and type **Open Steam**, **Open RecompLauncher** or another detected launcher name. Games that need you to choose a title inside the app can show **Open RecompLauncher** or **Open GOG Galaxy** on their library card. Reopen **Launchers** to refresh shortcuts after an update.
+* **Switch Home Menu** recognizes a Lichii shortcut with exactly `-f -qlaunch`. FrameDeck rechecks the shortcut and supplies those two fixed arguments itself. It never forwards arbitrary shortcut arguments.
+* **F5** refreshes GPU detection. **Play** checks managed mods again for protection markers, changed files and GPU compatibility. A changed graphics adapter can move a title into **Needs review**. Use **Remove mod**, **Restore originals** or **Restore trial** as indicated. Clean games can still open through the store.
+* If a managed Longshot trial fails compatibility checks, the normal launcher can open without sending Play. Review the installation before starting the game. **Restore backup** now recognizes the default DLSS provider when Longshot omits it during a menu save, while preserving separate control changes.
+* An invalid or obsolete Auto setup preference pauses setup until reviewed in **Settings**. Automatic Encore trials still require the supported RTX 30 configuration and 240 Hz. Saved requests and capability reports do not establish actual output FPS.
+
 ## Version 26 · Play and Launchers
 
 Choose a game and press **Play**, or press **Ctrl+K** and search for **play** followed by its name. FrameDeck checks the installation again before handing the title to Steam, Epic Games Launcher or Ubisoft Connect. A missing or ambiguous store record can hide the action. Press F5 after an update.
@@ -33,7 +41,7 @@ Open **Launchers** to compare the saved request, the renderer’s recent game pr
 
 ## Version 22 · Hardware and display detection
 
-Open **Settings** to see the detected adapter and primary display. Run `FrameDeck.exe --hardware` with redirected stdout for the read-only report. Detection is based on the Windows adapter inventory. Multiple adapters or failed detection pause automatic graphics changes. Restart after changing hardware.
+Open **Settings** to see the detected adapter and primary display. Run `FrameDeck.exe --hardware` with redirected stdout for the read-only report. Detection is based on the Windows adapter inventory. Multiple adapters or failed detection pause automatic graphics changes. Press F5 after changing hardware.
 
 * On GeForce RTX 40 and 50, prefer native DLSS Frame Generation where the game supports it. An RTX 5060 can use Multi Frame Generation in supported games. Begin with a playable base rate, compare input response at 2× and increase only as needed. A DLSS-G plugin is a clue, never proof the game has enabled generation.
 * Radeon and Arc get FSR and XeSS guidance. Auto setup can use eligible external Lossless Scaling profiles without downloading Encore. Existing game files stay unchanged. Driver-level frame generation must be checked separately before using an external generator.
@@ -67,7 +75,7 @@ Open **Settings** for the last completed inventory check, session count and inte
 
 Run one option at a time. Use a process runner with redirected standard output and wait for the exit code. These commands never open the dashboard or launch a game.
 
-* `--status` reads the same executable’s in-memory session counters. It flags a missing heartbeat after 15 seconds and an overdue inventory after two minutes. It reads no game files.
+* `--status` reads the same executable’s in-memory session counters. It flags a missing heartbeat after 15 seconds and an overdue inventory after two minutes. It reads no game files. The build number and update field help diagnose a deferred update. A window, busy task, gameplay or watcher issue can block an update. A candidate still needs a fresh check for running games before exit.
 * `--check` validates the saved watch scope, Steam inventory and configured store listings. It prints aggregate counts only and does not apply changes. It can read game drives. Skip it if a drive has reported an error. A successful check can include individual titles needing review.
 * `--exit-if-idle` requests a normal exit of the same build in the same Windows session. The running instance checks for a hidden, responsive, initialized watcher, pending work and known games. Requests expire after four seconds. If refused, defer the update. This command does not install or restart anything.
 
@@ -138,9 +146,9 @@ In **Settings**, enable **Auto setup** with the original [Encore 2.7.0 ZIP](http
 
 ## Launcher checks and live graphics trials
 
-Open **Launchers** or the **GTA + Lichii FG** tray shortcut. Each card shows the requested configuration and the renderer’s latest available evidence separately. Close the corresponding apps before configuring or restoring. Use only where permitted. FrameDeck does not install these renderers, launch games, or add another generator.
+Open **Launchers** or the **GTA + Lichii FG** tray shortcut. Each card shows the requested configuration and the renderer’s latest available evidence separately. Close the corresponding apps before configuring or restoring. Use only where permitted. Configuring these profiles does not install renderers or start games.
 
-* **Americas Launcher** uses the VODKA runner’s picture settings. A working DLSS Follow session with at least 4× capability is required. FrameDeck requests DLSS, a 60 FPS base cap and 4× generation. This is a fixed request. The runtime status reports the applied multiplier and frames presented. Other runners and GTA V have separate configurations.
+* **Americas Launcher** uses the VODKA runner’s picture settings. The 4× preset requires a single detected RTX 30 or RTX 50 adapter, the supported mod files and a DLSS Follow report with both maximums at least 4× and no output reuse warning. FrameDeck requests DLSS, a 60 FPS base cap and 4× generation. The runtime status reports the applied multiplier and frames presented. Other runners and GTA V have separate configurations.
 * **Lichii** uses its [integrated LSFG setting](https://git.nite07.com/nite/Lichii/src/commit/7088f677d2f65c338a5e72854a693af6ff624608/src/common/settings_enums.h) with Vulkan and a 240 FPS target. An existing Lossless runtime is required. Per-title overrides may take priority. If Lichii links to Eden, changes affect both and require confirmation. The [generation log](https://git.nite07.com/nite/Lichii/commit/faa4bd13a8374ee79fdc4d58658e1608224b434f) can report real and generated FPS separately. Builds without those counters may stay unconfirmed.
 * For profiles backed up by FrameDeck, the tray checks for generation while the renderer runs. A positive current session report can trigger one notification per launch. Older logs, targets, idle states and missing evidence never trigger success. Backups stay in `%LOCALAPPDATA%\FrameDeck` as `before-vodka.ini` and `before-lichii.ini`. Restore merges only the changed fields and stops on conflicting edits.
 * **Test menu edit** appears for a queued graphics change. To try a same-session comparison, apply just that change in the game menu, then select the button. FrameDeck checks the tracked settings and active profile, asks for permission to manage that edit and times fresh gameplay. Games that only persist changes on exit may require a new session. The monitor never clicks through menus. A saved value alone cannot prove the engine is using it.

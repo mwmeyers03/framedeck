@@ -14,7 +14,8 @@ static class GamePlay {
         if(g==null||g.Install==null||g.Deferred||g.Ambiguous||g.Incomplete||g.Desktop||g.RecompListing||
            String.IsNullOrEmpty(g.Root)||g.Install.Id!=g.AppId||String.IsNullOrEmpty(g.AppId)||
            !String.Equals(g.Root,g.Install.Root,StringComparison.OrdinalIgnoreCase))return null;
-        if(g.HasEncore&&!Deck.VerifiedEncore(g)||g.ListedManaged&&g.Current==0||g.Current>0&&!g.CanChange)return null;
+        if(Hardware.Current.ReviewMod(g)||g.Current<0||g.HasEncore&&!Deck.VerifiedEncore(g)||
+           g.ListedManaged&&g.Current==0||g.Current>0&&(!g.CanChange||!g.ListedManaged))return null;
         var entry=g.Launcher;
         if(entry==null){
             if(!Number(g.AppId)||g.AppId=="228980"||String.IsNullOrEmpty(g.Install.FileName)||
@@ -35,10 +36,31 @@ static class GamePlay {
         if(g.Launcher==null)g.Install.RequireCurrent(g);
         else if(!LauncherIndex.Index.CurrentForPlay(g.Launcher))
             throw new IOException("The launcher installation changed. Rescan the library with F5.");
-        if(g.HasEncore)Encore.Verify(g);
-        if(g.ListedManaged&&Package.Verify(g)!=g.Current)
-            throw new IOException("The graphics profile changed. Rescan the library with F5.");
+        if(!g.HasEncore&&RuntimeSet.Active(g))
+            throw new IOException("Unfinished graphics update. Choose Restore originals before playing.");
+        if(g.HasEncore!=Encore.Managed(g)||!g.HasEncore&&g.ListedManaged!=Package.Managed(g))
+            throw new IOException("The installed mod changed. Rescan the library with F5.");
+        if(g.HasEncore||g.ListedManaged)VerifyModified(g);
         return url;
+    }
+    // Probe a separate game. Discovery resets mutable fields used by the live library.
+    internal static void VerifyModified(Game g){
+        var fresh=new Game{Install=g.Install,Name=g.Name,AppId=g.AppId,Library=g.Library,Root=g.Root,
+            SteamBase=g.SteamBase,Watched=g.Watched};
+        if(g.Launcher==null){
+            fresh.Info=g.Info;
+            InstallWatch.RequireEvidence(fresh); // replaces Info with freshly read Steam metadata
+            fresh.BindLayout();
+        }else{
+            fresh.Inferred=true;
+            fresh.Info=new SteamInfo{Id=g.AppId,Name=g.Name,Type="Game"};
+        }
+        fresh.Inspect(true);
+        if(fresh.Blocked||fresh.Info.Protected)throw new IOException("Protection detected. Review the mod before playing.");
+        if(fresh.Incomplete||!fresh.Info.Eligible||!Hardware.Current.Legacy||
+           fresh.Exe==null||!String.Equals(fresh.Exe,g.Exe,StringComparison.OrdinalIgnoreCase)||
+           fresh.HasEncore!=g.HasEncore||(g.HasEncore?!Deck.VerifiedEncore(fresh):!fresh.CanChange||fresh.Current!=g.Current))
+            throw new IOException("The mod, GPU or game eligibility changed. Press F5 and review the installation before playing.");
     }
 }
 

@@ -18,7 +18,7 @@ partial class Deck {
             return;
         }
         if(watchReady==null)watchReady=new System.Threading.EventWaitHandle(true,System.Threading.EventResetMode.ManualReset,
-            @"Local\FrameDeck.GameWatch26."+System.Diagnostics.Process.GetCurrentProcess().Id);
+            @"Local\FrameDeck.GameWatch"+BuildNumber+"."+System.Diagnostics.Process.GetCurrentProcess().Id);
     }
     string watchStatus="",lastReport="";
     void LoadWatch(){
@@ -122,16 +122,19 @@ partial class Deck {
                 watchStatus="New game build detected. Waiting for games to close.";
                 ReportWatch(watchStatus,false);return;
             }
-            if(finder!=null||!Enabled||OwnedForms.Length!=0||openMenu!=null&&openMenu.IsOpen)return;
+            if(checkingLaunch||finder!=null||!Enabled||OwnedForms.Length!=0||openMenu!=null&&openMenu.IsOpen)return;
             busy=true;BusyState();
-            var work=new BackgroundWorker();Game changed=null;
+            var work=new BackgroundWorker();Game changed=null;var previous=Hardware.Current;
             work.DoWork+=delegate(object unused,DoWorkEventArgs result){
+                Hardware.Detect();
                 result.Result=current.Scan(common,home,inventory,out changed,queue);
                 if(changed!=null)SnapshotMod(changed);
             };
             work.RunWorkerCompleted+=delegate(object unused,RunWorkerCompletedEventArgs result){
                 work.Dispose();if(IsDisposed)return;
                 busy=false;
+                if(result.Error!=null&&Game.DiskFault(result.Error)){WatchError(result.Error);BusyState();return;}
+                RefreshHardwareIfChanged(previous);
                 if(result.Error==null&&changed!=null){
                     games=inventory.Where(x=>x.AppId!=changed.AppId&&!(changed.Launcher!=null&&x.AppId==null&&x.Root!=null&&(String.Equals(x.Root,changed.Root,StringComparison.OrdinalIgnoreCase)||x.Deferred&&Catalog.Under(x.Root,changed.Root)))).Concat(new[]{changed}).ToList();
                     indexed=null;

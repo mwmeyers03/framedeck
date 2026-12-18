@@ -92,6 +92,10 @@ static class DiscoveryTests {
             Reject(()=>g.Guard(false),"generic SM86");
             File.WriteAllText(Path.Combine(root,"EasyAntiCheat.exe"),"");g.Inspect(true);
             Check(g.Blocked&&Router.Choose(home,g,null)==Route.Skip,"protection");
+            g.Blocked=false;g.HasEncore=true;
+            try{GamePlay.VerifyModified(g);throw new Exception("Missed a new protection marker at launch");}
+            catch(IOException ex){Check(ex.Message.StartsWith("Protection detected"),"fresh protection check");}
+            Check(!g.Blocked&&g.HasEncore,"launch check leaves inventory untouched");
             File.Delete(Path.Combine(root,"EasyAntiCheat.exe"));g.Inspect(true);
             g.EncoreReady=true;
             Check(Router.Choose(home,g,null)==Route.Skip,"bulk rescan cannot promote baseline");
