@@ -8,6 +8,8 @@ static class LongshotTests {
         catch(IOException){}
     }
     internal static void Run(){
+        Check(LaunchPadApps.Allowed("Steam",@"C:\Games\Steam.exe","")&&!LaunchPadApps.Allowed("Steam",@"C:\Games\Steam.exe","--test")&&
+            !LaunchPadApps.Allowed("Steam",@"\\remote\share\Steam.exe","")&&!LaunchPadApps.Allowed("Steam",@"C:\Games\other.exe",""),"known launchers only");
         const string ini="[Overlay]\r\nFirstLaunchMenuShown=1\r\nToggleKey=135\r\n";
         var alt=Longshot.PacingText(ini,false);
         Check(alt.Contains("[Compatibility]\r\nRtx30FlipMetering=0")&&Longshot.PacingText(alt,true)==ini,"lossless pacing rollback");
@@ -34,8 +36,11 @@ static class LongshotTests {
                 "frame_generation = \"auto\"","frame_generation_by = \"built-in-fg\"","dlss = \"nvidia-dlaa\"",
                 "nvidia_reflex = \"on\"","[\"system/interface\"]","language = \"fr\"",""});
             string trial=Longshot.Change(original);
+            Check(Longshot.FixedDlss(trial)&&Longshot.FixedDlss(trial.Replace("frame_generation_by = \"dlss-fg\""+nl,"")),"explicit and implicit DLSS provider");
+            Check(!Longshot.FixedDlss(original)&&!Longshot.FixedDlss(trial.Replace("dlss-fg","built-in-fg"))&&!Longshot.FixedDlss(trial+trial),"preserve other providers and ambiguous settings");
             string ngx=original.Replace("frame_generation = \"auto\"","frame_generation = \"fixed\""+nl+"frame_generation_multiplier = 4"+nl+"dlss_fg_through = \"ngx\"").Replace("nvidia_reflex = \"on\"","nvidia_reflex = \"on-boost\"");
             string repaired=Longshot.RepairText(ngx);
+            Check(!Longshot.FixedDlss(ngx)&&Longshot.FixedDlss(repaired),"only Streamline launches");
             Check(!repaired.Contains("dlss_fg_through")&&repaired.Contains("\"dlss-fg\"")&&repaired.Contains("\"on-boost\""),"restore Streamline without resetting Reflex");
             try{Longshot.RepairText(repaired);throw new Exception("Repair overwrote fresh choice");}catch(IOException){}
             Check(trial.Contains("frame_generation_by = \"dlss-fg\""+nl)&&trial.Contains("frame_generation_multiplier = 4"+nl),"4x");

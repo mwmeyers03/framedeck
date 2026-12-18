@@ -554,6 +554,10 @@ partial class Deck : Form {
     }
     [STAThread] public static void Main(){
         var args=Environment.GetCommandLineArgs().Skip(1).ToArray();
+        if(args.Length==1&&args[0]=="--list-launchers"){
+            foreach(var name in LaunchPadApps.Find().Keys)Console.WriteLine(name);
+            return;
+        }
         if(args.Any(a=>a.StartsWith("--longshot-",StringComparison.Ordinal))){
             Environment.ExitCode=Longshot.Command(args);return;
         }

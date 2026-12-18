@@ -224,6 +224,7 @@ partial class Deck {
         gear.IsEnabled=!busy;Put(hero,gear);
         bool encore=g.HasEncore&&!g.Blocked&&!g.Deferred&&!g.Incomplete;
         var actions=Put(heroCopy,new WrapPanel());
+        AddPlayButton(actions,g);
         if(encore){
             Gap(heroCopy,0);actions.Margin=new Thickness(0,21,0,0);
             foreach(int i in new[]{0,1,3,2}){
@@ -683,20 +684,24 @@ partial class Deck {
         Put(row,Btn("NVIDIA App","\uE8A7",()=>OpenNvidia(null,null)));
         Put(row,Btn("Encore guide","\uE8A7",()=>System.Diagnostics.Process.Start("https://github.com/SilyNoMeta/rtx-encore/blob/v2.7.0/docs/SETTINGS.md")));
         foreach(Button b in row.Children)b.Margin=new Thickness(0,0,9,4);
-        Gap(globalBody);Put(globalBody,Txt("FrameDeck 23    ·    Ctrl + 1–4 for game tabs    ·    Ctrl + F to search    ·    F5 to rescan    ·    Esc to go back",12,Muted));
+        Gap(globalBody);Put(globalBody,Txt("FrameDeck 26    ·    Ctrl + 1–4 for game tabs    ·    Ctrl + F to search    ·    F5 to rescan    ·    Esc to go back",12,Muted));
     }
     readonly TextBlock[] launcherConfig=new TextBlock[2],launcherReading=new TextBlock[2];
     TextBlock longshotStatus;
-    Button longshotAction,longshotRepair;
+    Button longshotAction,longshotRepair,longshotPlay;
     void LongshotControls(){
         longshotStatus=null;longshotAction=null;
-        if(!File.Exists(Longshot.Index))return;
+        if(!File.Exists(Longshot.Index)&&!File.Exists(Longshot.LauncherPath))return;
         var p=Stack();Put(globalBody,Box(p,22));Gap(globalBody);
         Put(p,Heading("Longshot","\uE7FC"));Gap(p,10);
         longshotStatus=Put(p,Txt("Checking the default profile…",14,Purple));
-        Gap(p,8);Put(p,Txt("4× is a request. Check the mod sample for actual output. Close the Insert menu to resume generation and exit the game before making changes here.",13,Muted));
+        Gap(p,8);Put(p,Txt(Longshot.HasLayer?"Press Play here or use your configured Longshot Launcher. Close Insert to resume DLSS FG. For 240 FPS from 60 base, use V-Sync Off in Display. This can cause tearing.":"The game may request 4× while the mod applies 2×. Check output with Insert closed.",13,Muted));
         Gap(p,12);
-        var actions=Put(p,Stack(true));
+        var actions=Put(p,new WrapPanel());
+        longshotPlay=Put(actions,Btn("Play Longshot","\uE768",()=>RunLongshot(false),true));
+        longshotPlay.Margin=new Thickness(0,0,9,0);
+        var openLauncher=Put(actions,Btn("Open Launcher",null,()=>RunLongshot(true)));
+        openLauncher.Margin=new Thickness(0,0,9,0);
         longshotRepair=Put(actions,Btn("Restore Streamline",null,()=>{
             if(Ask("Back up this profile and switch the NGX trial back to Streamline with fixed 4× requested? The runtime can limit output.","Restore Streamline")){
                 new Longshot().Repair(false);
@@ -718,8 +723,28 @@ partial class Deck {
         }));
         longshotAction.HorizontalAlignment=HorizontalAlignment.Left;
     }
+    void RunLongshot(bool window){
+        if(DateTime.UtcNow-lastLaunch<TimeSpan.FromSeconds(3)||busy||diskStopped)return;
+        lastLaunch=DateTime.UtcNow;
+        Notify(Longshot.Launch(window));
+    }
+    void LaunchPad(){
+        if(diskStopped)return;
+        var wrap=new WrapPanel();
+        foreach(var app in LaunchPadApps.Find()){
+            var item=app;
+            var b=Put(wrap,Btn(item.Key,"\uE8A7",()=>{
+                if(DateTime.UtcNow-lastLaunch<TimeSpan.FromSeconds(2)||diskStopped||busy)return;
+                try{LaunchPadApps.Open(item);lastLaunch=DateTime.UtcNow;Notify("Opening "+item.Key+"…");}
+                catch(Exception ex){if(Game.DiskFault(ex))HaltMonitoring();else Notify(ex.Message);}
+            },false,false,item.Value));
+            b.Margin=new Thickness(0,0,9,9);
+        }
+        if(wrap.Children.Count>0){Put(globalBody,wrap);Gap(globalBody,10);}
+    }
     void LauncherPage(){
-        GlobalTitle("Launchers","Check what each renderer requested and what it actually reported.");
+        GlobalTitle("Launchers","Open an app here, or choose a game in Library and press Play.");
+        LaunchPad();
         LongshotControls();
         foreach(bool gta in new[]{true,false}){
             int i=gta?0:1;
@@ -732,7 +757,7 @@ partial class Deck {
             launcherConfig[i]=Fact(p,"Configuration","Reading…");Gap(p,12);launcherReading[i]=Fact(p,"Renderer report","Waiting…",Purple);
             launcherConfig[i].MaxWidth=launcherReading[i].MaxWidth=470;
             Gap(p,18);
-            var buttons=Put(p,Stack(true));
+            var buttons=Put(p,new WrapPanel());
             foreach(bool restore in new[]{false,true}){
                 var b=Put(buttons,Btn(restore?"Restore backup":"Configure FG",restore?"\uE7A7":"\uE713",()=>{
                     bool shared=!gta&&RendererFG.Shared;
@@ -754,6 +779,8 @@ partial class Deck {
                 var game=new Longshot();bool pending=Longshot.Queued();
                 longshotStatus.Text=pending?"Change queued    ·    Waiting for Longshot to exit":game.Status();
                 ShowPart(longshotRepair,!pending&&game.Managed&&game.HasNgxOverride);
+                ShowPart(longshotPlay,File.Exists(Longshot.LauncherPath));
+                longshotPlay.IsEnabled=!busy&&!pending&&!game.Open;
                 longshotRepair.IsEnabled=!busy&&!game.Open;
                 ((TextBlock)((StackPanel)longshotAction.Content).Children[0]).Text=pending?"Cancel change":"Restore backup";
                 AutomationProperties.SetName(longshotAction,pending?"Cancel change":"Restore backup");
@@ -761,7 +788,8 @@ partial class Deck {
                 longshotAction.IsEnabled=!busy&&(pending||!game.Open);
             }catch(Exception ex){
                 if(Game.DiskFault(ex))throw;
-                longshotStatus.Text=ex.Message;ShowPart(longshotAction,false);ShowPart(longshotRepair,false);
+                longshotStatus.Text=ex.Message+"  ·  Normal launch available";ShowPart(longshotAction,false);ShowPart(longshotRepair,false);
+                ShowPart(longshotPlay,File.Exists(Longshot.LauncherPath));longshotPlay.IsEnabled=!busy&&!Longshot.Queued();
             }
         }
         for(int i=0;i<2;i++){

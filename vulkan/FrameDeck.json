@@ -1,0 +1,17 @@
+{
+  "file_format_version": "1.2.0",
+  "layer": {
+    "name": "VK_LAYER_FRAMEDECK_longshot",
+    "type": "GLOBAL",
+    "library_path": ".\\FrameDeckPresent.dll",
+    "api_version": "1.4.321",
+    "implementation_version": "1",
+    "description": "FrameDeck Longshot local pacing trial",
+    "enable_environment": {
+      "FRAMEDECK_VK_TEST": "1"
+    },
+    "disable_environment": {
+      "FRAMEDECK_VK_DISABLE": "1"
+    }
+  }
+}

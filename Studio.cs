@@ -138,6 +138,41 @@ partial class Deck {
         if(action!=null)b.Click+=delegate{try{action();}catch(Exception e){Notify(e.Message);}};
         return b;
     }
+    bool checkingLaunch;
+    DateTime lastLaunch;
+    void AddPlayButton(WrapPanel actions,Game g){
+        if(GamePlay.Route(g)==null)return;
+        var play=Put(actions,Btn("Play","\uE768",()=>PlayGame(g),true,false,"Launch through "+g.Platform));
+        play.Margin=new Thickness(0,2,8,2);play.Padding=new Thickness(15,7,15,7);play.IsEnabled=!busy&&!diskStopped;
+        AutomationProperties.SetName(play,"Play "+g.Name+" through "+g.Platform);
+    }
+    void PlayGame(Game g){
+        if(busy||checkingLaunch||diskStopped||page!=0||g!=Selected||DateTime.UtcNow-lastLaunch<TimeSpan.FromSeconds(2))return;
+        checkingLaunch=true;Notify("Checking "+g.Platform+"…");
+        var dispatcher=view.Dispatcher;
+        System.Threading.ThreadPool.QueueUserWorkItem(delegate{
+            string uri=null;Exception error=null;
+            try{uri=GamePlay.Verify(g);}catch(Exception ex){error=ex;}
+            if(dispatcher.HasShutdownStarted)return;
+            dispatcher.BeginInvoke(new Action(delegate{
+                checkingLaunch=false;
+                if(IsDisposed||Disposing)return;
+                if(error!=null&&Game.DiskFault(error)){HaltMonitoring();return;}
+                if(busy||diskStopped)return;
+                if(!Visible||page!=0||g!=Selected||!games.Contains(g)){Notify("");return;}
+                if(error!=null){Notify(error.Message);return;}
+                if(uri==null||uri!=GamePlay.Route(g)){Notify("Game details changed. Rescan with F5.");return;}
+                try{
+                    using(var client=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri){UseShellExecute=true})){}
+                    lastLaunch=DateTime.UtcNow;
+                    Notify("Sent "+g.Name+" to "+g.Platform+".");
+                }catch(Exception ex){
+                    if(Game.DiskFault(ex))HaltMonitoring();
+                    else Notify("Couldn’t open "+g.Platform+". Check that the launcher is installed and signed in.");
+                }
+            }));
+        });
+    }
     static void ShowPart(UIElement node,bool yes){node.Visibility=yes?Visibility.Visible:Visibility.Collapsed;}
     string pendingNotice;
     void Notify(string text){
@@ -315,7 +350,7 @@ partial class Deck {
         var field=Put(row,new Grid());
         var placeholder=Put(field,Txt("Find a game or action…",17,Subtle));placeholder.IsHitTestVisible=false;Put(field,input);
         Divider(panel,11);
-        Put(panel,Txt("Try “spikes 007”, “FPS” or “DLSS” with a game title",13,Muted));Gap(panel,10);
+        Put(panel,Txt("Try “play” or “spikes” with a game title",13,Muted));Gap(panel,10);
         var choices=Put(panel,new ListBox{Background=ClearBrush,BorderThickness=new Thickness(0),Height=267});
         ScrollViewer.SetHorizontalScrollBarVisibility(choices,ScrollBarVisibility.Disabled);
         Put(panel,Txt("↑ ↓   Navigate          Enter   Open          Esc   Close",12,Subtle));
@@ -331,7 +366,11 @@ partial class Deck {
             items.Add(Tuple.Create(new SearchKey("Session report   ·   "+current.Name),(Action)(()=>ShowGame(current,3))));
             if(current.Info.Eligible)items.Add(Tuple.Create(new SearchKey("Auto tune   ·   "+current.Name),(Action)(()=>ShowGame(current,2))));
         }
-        items.Add(Tuple.Create(new SearchKey("Launchers   ·   GTA, Lichii & Eden"),(Action)(()=>Navigate(1))));
+        items.Add(Tuple.Create(new SearchKey("Launchers   ·   Longshot, Steam, Epic, Recomp, GTA, Lichii & Eden"),(Action)(()=>Navigate(1))));
+        if(File.Exists(Longshot.LauncherPath)){
+            items.Add(Tuple.Create(new SearchKey("Play Longshot   ·   DLSS FG"),(Action)(()=>RunLongshot(false))));
+            items.Add(Tuple.Create(new SearchKey("Open Longshot Launcher"),(Action)(()=>RunLongshot(true))));
+        }
         items.Add(Tuple.Create(new SearchKey("Settings   ·   Game watch, Steam, Epic, GOG, Xbox & DLSS"),(Action)(()=>Navigate(2))));
         if(games.Any(g=>g.Recomp||g.RecompListing))
             items.Add(Tuple.Create(new SearchKey("RecompLauncher   ·   Games and session reports"),(Action)ShowRecomp));
@@ -341,6 +380,11 @@ partial class Deck {
         if(indexed!=games)Reindex();
         foreach(var item in listings)items.Add(Tuple.Create(item.Quick,(Action)(()=>ShowGame(item.Game,0))));
         int initial=items.Count;
+        var playItems=new List<Tuple<SearchKey,Action>>();
+        foreach(var item in listings.Where(x=>GamePlay.Route(x.Game)!=null)){
+            var game=item.Game;
+            playItems.Add(Tuple.Create(new SearchKey("Play "+game.Name+"   ·   "+game.Platform),(Action)(()=>{ShowGame(game,0);PlayGame(game);})));
+        }
         foreach(var g in games.Where(x=>x!=current&&VerifiedEncore(x))){
             items.Add(Tuple.Create(new SearchKey("Performance   ·   "+g.Name),(Action)(()=>ShowGame(g,1))));
             items.Add(Tuple.Create(new SearchKey("Session report   ·   "+g.Name),(Action)(()=>ShowGame(g,3))));
@@ -350,8 +394,9 @@ partial class Deck {
             string query=input.Text;
             ShowPart(placeholder,query.Length==0);choices.Items.Clear();
             var terms=new Terms(query);
+            var pool=Regex.IsMatch(query,@"^\s*play(?:\s|$)",RegexOptions.IgnoreCase)?playItems.Concat(items):items;
             var results=String.IsNullOrWhiteSpace(query)?items.Take(initial):
-                items.Where(t=>t.Item1.Matches(terms)).OrderByDescending(t=>t.Item1.Text.StartsWith(query,StringComparison.OrdinalIgnoreCase));
+                pool.Where(t=>t.Item1.Matches(terms)).OrderByDescending(t=>t.Item1.Text.StartsWith(query,StringComparison.OrdinalIgnoreCase));
             foreach(var entry in results.Take(45)){
                 var item=new ListBoxItem{Content=Txt(entry.Item1.Text,14,White,true),Tag=entry.Item2};
                 item.PreviewMouseLeftButtonUp+=delegate{choices.SelectedItem=item;select();};

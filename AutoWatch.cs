@@ -18,7 +18,7 @@ partial class Deck {
             return;
         }
         if(watchReady==null)watchReady=new System.Threading.EventWaitHandle(true,System.Threading.EventResetMode.ManualReset,
-            @"Local\FrameDeck.GameWatch23."+System.Diagnostics.Process.GetCurrentProcess().Id);
+            @"Local\FrameDeck.GameWatch26."+System.Diagnostics.Process.GetCurrentProcess().Id);
     }
     string watchStatus="",lastReport="";
     void LoadWatch(){

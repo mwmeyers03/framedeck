@@ -56,6 +56,75 @@ sealed class Longshot {
     string At(string file){return Path.Combine(dir,file);}
     string Saved(string file){return Path.Combine(backup,file);}
     internal bool Managed {get{return File.Exists(Saved("receipt.txt"));}}
+    static readonly string LayerFolder=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Longshot4x");
+    internal static bool HasLayer {get{return File.Exists(Path.Combine(LayerFolder,"FrameDeckPresent.dll"));}}
+    internal static bool FixedDlss(string text){
+        var sections=Regex.Matches(text,@"(?m)^\s*\[""system/graphics""\]\s*$");
+        if(sections.Count!=1)return false;
+        var section=text.Substring(sections[0].Index+sections[0].Length);
+        section=Regex.Split(section,@"(?m)^[ \t]*\[")[0];
+        var keys=new Dictionary<string,string>();
+        foreach(string raw in section.Split('\n')){
+            var line=raw.Trim();
+            if(line.Length==0||line.StartsWith("#"))continue;
+            var m=Regex.Match(line,@"^([a-z0-9_]+)\s*=\s*(.+)$");
+            if(!m.Success||keys.ContainsKey(m.Groups[1].Value))return false;
+            keys.Add(m.Groups[1].Value,m.Groups[2].Value);
+        }
+        // Longshot omits its default DLSS FG provider when it saves the graphics menu.
+        return keys.ContainsKey(Fg)&&keys[Fg]=="\"fixed\""&&keys.ContainsKey(Multiplier)&&keys[Multiplier]=="4"&&
+            (!keys.ContainsKey(By)||keys[By]=="\"dlss-fg\"")&&!keys.ContainsKey("dlss_fg_through")&&
+            keys.ContainsKey("dlss")&&Regex.IsMatch(keys["dlss"],"^\"nvidia-(dlaa|quality|balanced|performance|ultra-performance)\"$");
+    }
+    internal static string LauncherPath {get{return Path.Combine(Local,@"Programs\LongshotLauncher\LongshotLauncher.exe");}}
+    internal static string Launch(bool window){
+        Require(!Queued(),"A Longshot change is still pending.");
+        Require(window||!Running(),"Longshot is already running.");
+        string reason=null;
+        if(HasLayer&&Hardware.Current.Legacy){
+            try{
+                new Longshot().Play4x(false,window);
+                return window?"Opening Longshot Launcher with 4× support. Press Play there.":"Launching with 4× support. Check output during gameplay.";
+            }catch(IOException ex){
+                if(Game.DiskFault(ex))throw;
+                reason=ex.Message;
+            }
+        }
+        // Keep the normal launcher usable after an update, without passing the Vulkan environment.
+        Game.CheckPath(Path.GetDirectoryName(LauncherPath));
+        Require(SteamInstall.Regular(LauncherPath),"Longshot Launcher not found.");
+        Require(window||!Running(),"Longshot is already running.");
+        Require(!Queued(),"A Longshot change is still pending.");
+        using(var p=Process.Start(new ProcessStartInfo(LauncherPath,window?"":"--play"){UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(LauncherPath)}))
+            Require(p!=null,"Could not start Longshot Launcher.");
+        return reason==null?"Opening Longshot normally.":"Opening without the Vulkan fix. "+reason;
+    }
+    internal void Play4x(bool checkOnly,bool launcherWindow=false){
+        Installed();
+        Require(Hardware.Current.Name=="NVIDIA GeForce RTX 3080","This Vulkan fix was tested on the desktop RTX 3080 only.");
+        Require(FixedDlss(Read(settings)),"Select DLAA or DLSS, Streamline and fixed 4× DLSS FG first. Settings were preserved.");
+        Game.CheckPath(LayerFolder);
+        Require(LayerFolder.IndexOf(';')<0&&Directory.GetFiles(LayerFolder,"*.json").Length==1,"Unexpected Vulkan layer folder.");
+        MatchFile(Path.Combine(LayerFolder,"FrameDeck.json"),"A6F95E1A29D51CBCB6BC6026A8A968614CD0012D7AB5B76F05ECE49B4750D44A");
+        MatchFile(Path.Combine(LayerFolder,"FrameDeckPresent.dll"),"B678384355939DA3047FAC447181BE86B1FAFEA6D86EF508F979BDC2C3E9F0A7");
+        MatchFile(At("longshot-game.exe"),"5C4EC3B19B363E708E2E32FEB89FE6F18AF39D757781EFD8BB05D9AAB6C701E3");
+        string launcher=LauncherPath;
+        Game.CheckPath(Path.GetDirectoryName(launcher));
+        // The launcher updates independently. The layer is scoped to the verified renderer.
+        Require(SteamInstall.Regular(launcher),"Install Longshot Launcher first.");
+        var info=new ProcessStartInfo(launcher,launcherWindow?"":"--play"){UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(launcher)};
+        var env=info.EnvironmentVariables;
+        Require(!env.ContainsKey("VK_ADD_IMPLICIT_LAYER_PATH")&&!env.ContainsKey("VK_IMPLICIT_LAYER_PATH"),"Custom Vulkan layer paths preserved.");
+        env["VK_ADD_IMPLICIT_LAYER_PATH"]=LayerFolder;
+        env["FRAMEDECK_VK_TARGET"]=At("longshot-game.exe");
+        env["FRAMEDECK_VK_TEST"]="1";
+        env.Remove("FRAMEDECK_VK_LOG");
+        if(checkOnly)return;
+        Require(!Queued(),"Wait for the queued change to finish.");
+        if(!launcherWindow)Safe();
+        else Identity();
+        using(var p=Process.Start(info))Require(p!=null,"Could not start Longshot Launcher.");
+    }
     static bool Running(){return Lossless.Running("longshot-game")||Lossless.Running("Longshot");}
     static void Require(bool ok,string msg){if(!ok)throw new IOException(msg);}
     internal static string Change(string text,string original=null){
@@ -299,7 +368,7 @@ sealed class Longshot {
             rate=String.Format(System.Globalization.CultureInfo.InvariantCulture,"{0:0.0} FPS output from {1:0.0} base",s.dlssFpsMilli/1000.0,s.realFpsMilli/1000.0);
         string reason=s.safeMaximumMultiplier==2&&s.ampereOutputReuseLatches>0&&s.appliedMultiplier==2?
             "\nLimited to 2× after repeated frames. Increasing the requested multiplier won’t help.":"";
-        return "Mod sample ("+(now-s.heartbeat)+"s ago)   ·   "+s.appliedMultiplier+"× applied   ·   "+rate+reason;
+        return rate+"   ·   "+s.appliedMultiplier+"× applied   ·   "+s.actualFramesPresented+" presented   ·   "+(now-s.heartbeat)+"s ago"+reason;
     }
     string RecentSample(){
         var path=At("RTXMFG-Universal.status.json");
@@ -332,10 +401,12 @@ sealed class Longshot {
         string text=Read(settings);
         Open=Running();
         HasNgxOverride=Regex.IsMatch(text,"(?m)^dlss_fg_through = \"ngx\"\\s*$");
-        string state=Managed?File.Exists(Saved("installed.txt"))&&SteamInstall.Regular(At(Proxy))?"Experimental trial":"Incomplete trial · restore backup":Hardware.Current.Family==GpuFamily.RTX50?"Native DLSS FG candidate":"Longshot 4.1";
+        string state=Managed?File.Exists(Saved("installed.txt"))&&SteamInstall.Regular(At(Proxy))?"DLSS FG mod installed":"Incomplete trial · restore backup":Hardware.Current.Family==GpuFamily.RTX50?"Native DLSS FG candidate":"Longshot 4.1";
         bool fixed4=Regex.IsMatch(text,"(?m)^frame_generation = \"fixed\"\\s*$")&&Regex.IsMatch(text,@"(?m)^frame_generation_multiplier = 4\s*$");
         string report=LastReport(),sample=Open?RecentSample():"";
-        if(report.Contains("paused or off")||report.Contains("NGX failed")||report.Contains("inactive")||report.Contains("on for 0 of"))sample="";
+        if(report.Contains("paused or off")||report.Contains("NGX failed")||report.Contains("inactive")||report.Contains("on for 0 of")||report.Contains("waiting for game presents"))sample="";
+        if(Open&&sample!="")return sample+"\n"+report;
+        if(!Open&&Managed&&HasLayer&&FixedDlss(text))return "Fixed 4× selected   ·   "+(text.Contains("vsync = \"off\"")?"V-Sync off":"V-Sync may limit output")+"\n"+report;
         return state+"   ·   "+(text.Contains("frame_generation_by = \"dlss-fg\"")?"DLSS FG requested":text.Contains("frame_generation_by = \"built-in-fg\"")?"Built-in FG selected":"Game default provider")+
             (HasNgxOverride?"   ·   NGX override":"")+(fixed4?"   ·   4× requested":"")+"   ·   "+(Open?"Running":"Closed")+"\n"+report+
             (sample==""?"\nOutput FPS unverified":"\n"+sample);
@@ -349,7 +420,15 @@ sealed class Longshot {
     internal static int Command(string[] args){
         try{
             if(args.Length==1&&args[0]=="--longshot-cancel")return Queued(true)?0:3;
-            Hardware.Detect();var game=new Longshot();
+            Hardware.Detect();
+            if(args.Length==1&&(args[0]=="--longshot-play-4x"||args[0]=="--longshot-launcher")){
+                Console.WriteLine(Launch(args[0]=="--longshot-launcher"));return 0;
+            }
+            var game=new Longshot();
+            if(args.Length==1&&args[0]=="--longshot-check-4x"){
+                game.Play4x(true);
+                Console.WriteLine("Longshot 4x preflight passed.");return 0;
+            }
             if(args.Length==1&&args[0]=="--longshot-status"){Console.WriteLine(game.Status());return 0;}
             if(args.Length==1&&(args[0]=="--longshot-repair"||args[0]=="--longshot-cpu-pacing"||args[0]=="--longshot-reset-pacing")){
                 bool repair=args[0]=="--longshot-repair",undo=args[0]=="--longshot-reset-pacing";
@@ -391,6 +470,12 @@ sealed class Longshot {
             Hardware.Detect();if(stop.WaitOne(0))return 3;
             game.Install(archive);Console.WriteLine("Backup and requested settings verified. "+game.Status());return 0;
             }
-        }catch(Exception e){Console.WriteLine(e.Message);return 1;}
+        }catch(Exception e){
+            Console.WriteLine(e.Message);
+            if(args.Length==1&&(args[0]=="--longshot-play-4x"||args[0]=="--longshot-launcher")){
+                System.Windows.Forms.MessageBox.Show(e.Message,"FrameDeck · Longshot");
+            }
+            return 1;
+        }
     }
 }

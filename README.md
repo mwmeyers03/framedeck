@@ -8,6 +8,21 @@ Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
 
+## Version 26 · Play and Launchers
+
+Choose a game and press **Play**, or press **Ctrl+K** and search for **play** followed by its name. FrameDeck checks the installation again before handing the title to Steam, Epic Games Launcher or Ubisoft Connect. A missing or ambiguous store record can hide the action. Press F5 after an update.
+
+**Launchers** opens supported apps from recognized Windows shortcuts. It ignores unexpected targets and custom arguments. GOG Galaxy, Playnite, Battle.net and RecompLauncher open the app for you to choose a game. Run `FrameDeck.exe --list-launchers` with redirected stdout for a read-only inventory.
+
+### Longshot 4× on a desktop RTX 3080
+
+This is an optional compatibility layer for the existing managed Longshot trial described below. It is separate from the default build. It limits discovery of the optional Vulkan present metering extension in the selected game process. In a Longshot 4.1.0 test with Streamline 2.14.16 and MFG Unlocker 1.7.3, this avoided a fallback to 2×. The existing mod guards stay active. No system-wide layer or driver setting is installed.
+
+* To build from source, use an x64 Visual Studio 2022 developer PowerShell, MSVC and [Vulkan-Headers v1.4.321](https://github.com/KhronosGroup/Vulkan-Headers/releases/tag/v1.4.321). Run `./vulkan/build.ps1 -Headers C:\SDK\Vulkan-Headers\include -Destination C:\Builds\FrameDeck4x` with a fresh destination. The script pins the locally compiled DLL and manifest in the resulting app. Keep its Longshot4x folder beside FrameDeck.exe.
+* Run `FrameDeck.exe --longshot-check-4x` with redirected stdout to verify compatibility. Select **Play Longshot** or **Open Launcher** in FrameDeck, or use `--longshot-play-4x` and `--longshot-launcher` respectively. Close any previously opened launcher first. A running launcher keeps the environment it started with. Starting the original launcher directly skips the layer.
+* In Longshot select DLAA, fixed 4× DLSS FG through Streamline. Close Insert for gameplay. With V-Sync Auto the tested 240 Hz screen ran at 56 × 4. With V-Sync Off the counter reached about 240 FPS from 60 base. Tearing is possible. Output varies with workload and the display. Frame generation does not increase the input sampling rate.
+* FrameDeck resolves the current default build every time. Updates to the launcher alone can keep working. If a new game or mod build fails the compatibility checks, FrameDeck can start the normal launcher without the optional layer. This does not remove game-local mods. Restore the trial before changing game builds. Recheck after game, mod or driver updates. Other GPUs and versions have not been verified.
+
 ## Version 23 · Longshot monitoring and recovery
 
 Open **Launchers** to compare the saved request, the renderer’s recent game presents and the mod’s last output sample. The sample must match the running process and start time. It expires after 45 seconds. The mod reports FPS periodically, so the game counter can change first. A full window of DLSS-G activity at 60 base FPS can still mean 120 FPS output when the mod limits itself to 2×. FrameDeck never multiplies the base rate to claim an output measurement.
