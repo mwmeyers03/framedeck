@@ -71,10 +71,10 @@ sealed class Insights {
                     batches.Add(new Point{At=at,Rate=1000/mean,Factor=(int)Number(line," factor=")});
                 continue;
             }
-            double m=Number(line," fg_actual_multiplier="),gpu=Number(line," latency_gpu_ms="),
-                sim=Number(line," latency_sim_ms="),util=Number(line," gpu_pct=");
-            if(!line.Contains(" latency_state=fresh ")||Number(line," foreground=")!=1||Number(line," fg_on=")!=1||
-                m<2||m>6||m!=Math.Truncate(m)||gpu<=0||gpu>500||sim<0||sim>500||util<0||util>100){
+            int m=Game.Evidence(line);
+            double gpu=Number(line," latency_gpu_ms="),sim=Number(line," latency_sim_ms="),util=Number(line," gpu_pct=");
+            if(!line.Contains(" latency_state=fresh ")||Game.TelemetryInt(line,"foreground")!=1||
+                m==0||gpu<=0||gpu>500||sim<0||sim>500||util<0||util>100){
                 segment.Clear();continue;
             }
             if(segment.Count>0){
@@ -101,30 +101,50 @@ sealed class Insights {
             Vram=Percentile(usable.Select(x=>x.Vram)),BatchFps=Percentile(rates),Batches=rates.Length,
             HitRate=target<=0?-1:rates.Length==0?0:100.0*rates.Count(x=>x>=target)/rates.Length};
     }
-    public static Insights Read(Game g,Live live,bool running,CancellationToken token,int target){
-        DateTime start;
-        if(live.process.id<=0||!DateTime.TryParse(live.process.startedAt,CultureInfo.InvariantCulture,
-            DateTimeStyles.AssumeUniversal|DateTimeStyles.AdjustToUniversal,out start))return null;
-        string file=g.At(@"rtx-encore-logs\rtx-encore.log");
-        Game.CheckPath(Path.GetDirectoryName(file));
-        if(!File.Exists(file)||(File.GetAttributes(file)&(FileAttributes.ReparsePoint|FileAttributes.Offline))!=0)return null;
-        var end=running?DateTime.UtcNow:File.GetLastWriteTimeUtc(file);
-        if(end<start||end>DateTime.UtcNow.AddSeconds(2))return null;
-        using(var stream=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)){
-            bool matched=false;DateTime origin=DateTime.MinValue;
-            foreach(var line in SessionHistory.Block(stream,0,(int)Math.Min(stream.Length,384*1024),token)){
-                if(line.Contains("[GPU-PERF] enabled ")&&Number(line," pid=")==live.process.id&&Math.Abs((Stamp(line)-start).TotalSeconds)<120)matched=true;
-                if(line.Contains("[PERF] ")&&line.Contains("perf.csv: QPC frequency"))origin=Stamp(line);
-                if(matched&&origin>=start)break;
+    // A missing log can still leave a labelled CSV preview. An explicit
+    // conflict must never fall through to that less certain path.
+    sealed class Launch {
+        internal DateTime Enabled,Origin;
+        internal bool Invalid;
+        internal IEnumerable<string> Check(IEnumerable<string> lines,int pid,DateTime start,DateTime end,bool header){
+            bool seen=false,clock=false;
+            foreach(string line in lines){
+                if(line.Contains("[GPU-PERF] enabled ")){
+                    var time=Stamp(line);
+                    if(seen||Game.TelemetryInt(line,"pid")!=pid||time<start.AddSeconds(-1)||time>start.AddSeconds(120)||
+                        time>end||!header&&time!=Enabled)Invalid=true;
+                    seen=true;Enabled=time;
+                }
+                if(line.Contains("[PERF] ")&&line.Contains("rtx-encore_perf.csv: QPC frequency")){
+                    var time=Stamp(line);
+                    if(clock||time<start||time>start.AddMinutes(10)||time>end||!header&&time!=Origin)Invalid=true;
+                    clock=true;Origin=time;
+                }
+                if(Invalid)yield break;
+                yield return line;
             }
-            if(!matched||origin<start)return null;
-            long size=stream.Length;
-            foreach(int cap in new[]{256*1024,1024*1024}){
-                int bytes=(int)Math.Min(size,cap);
-                var snapshot=Parse(SessionHistory.Block(stream,size-bytes,bytes,token),start,end,origin,target);
-                if(snapshot!=null||bytes==size)return snapshot;
-            }
-            return null;
         }
+    }
+    internal static bool Read(FileStream stream,long size,int pid,DateTime start,DateTime end,CancellationToken token,
+        int target,out DateTime origin,out Insights scene){
+        var launch=new Launch();
+        scene=null;
+        Action skip=delegate{launch.Invalid=true;};
+        var header=SessionHistory.Block(stream,0,(int)Math.Min(size,384*1024),token,skip);
+        foreach(var line in launch.Check(header,pid,start,end,true)){}
+        origin=launch.Origin;
+        if(launch.Invalid)return false;
+        foreach(int cap in new[]{256*1024,1024*1024}){
+            int bytes=(int)Math.Min(size,cap);
+            var rows=SessionHistory.Block(stream,size-bytes,bytes,token,skip);
+            var result=Parse(launch.Check(rows,pid,start,end,false),start,end,origin,target);
+            if(launch.Invalid)return false;
+            if(launch.Enabled==DateTime.MinValue||origin==DateTime.MinValue){
+                origin=DateTime.MinValue;
+                return true;
+            }
+            if(result!=null||bytes==size){scene=result;break;}
+        }
+        return true;
     }
 }

@@ -54,13 +54,17 @@ sealed class SessionHistory {
     }
     // Appends are expected. A replaced file, or a truncated and regrown
     // stream at the same path, invalidates the original snapshot.
-    internal static bool VerifyStream(FileStream opened,long size,byte[] anchor){
+    internal static bool VerifyStream(FileStream opened,long size,byte[] anchor,byte[] head=null){
         Compare.FileId a,b;
         if(anchor==null||opened.Length<size||!Compare.GetFileInformationByHandle(opened.SafeFileHandle,out a)||
             !SteamInstall.Regular(opened.Name))throw new IOException(Mismatch);
         using(var current=new FileStream(opened.Name,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)){
             if(current.Length<size||!Compare.GetFileInformationByHandle(current.SafeFileHandle,out b)||!a.Same(b))
                 throw new IOException(Mismatch);
+            if(head!=null){
+                var prefix=Compare.Anchor(current,head.Length);
+                if(prefix==null||!head.SequenceEqual(prefix))throw new IOException(Mismatch);
+            }
             var tail=Compare.Anchor(current,size);
             if(tail==null||!anchor.SequenceEqual(tail))throw new IOException(Mismatch);
             return current.Length==size;

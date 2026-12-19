@@ -12,6 +12,14 @@ Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
 
+## Version 53 · Keep the frame rate chart tied to the right launch
+
+**Overview** and **Performance** now clear old timing and advice when a launch changes or the files disagree. FrameDeck retries automatically. After switching apps you can still see a recent focused sample while the same logs continue to grow.
+
+* **CSV only** means FrameDeck found frame times but could not confirm the launch from Encore’s diagnostic log. The chart omits the display target and focused diagnosis. A conflicting process ID or launch time suppresses the chart entirely. A live badge describes game activity. The rates are software estimates and cannot establish what the monitor displayed.
+* Each refresh takes a fixed snapshot of the log lengths and reads complete records in bounded sections. The preview starts with a 256 KiB tail and can expand to 1 MiB per stream, plus up to 384 KiB of diagnostic header. Short, damaged or unusually dense captures may have no chart.
+* FrameDeck checks the executable, process ID, start time, file identities, timestamps and samples of the file contents before reusing timing. An in-place rewrite that preserves metadata and sampled bytes can escape detection. The preview never changes graphics settings.
+
 ## Version 52 · Check what happened after requesting frame generation
 
 **Game setup** and **Session report** can now show when Encore explicitly reported frame generation off near the end of a focused sample. If an earlier stretch had sustained generation, the report keeps both observations. FPS and hitch statistics cover only qualifying generated intervals. A session with only off evidence shows no FPS estimate.

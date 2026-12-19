@@ -231,6 +231,115 @@ static class SessionHistoryTests {
             game.SessionProof(binding,CancellationToken.None).Contains("later launch"),"new request cannot reuse previous log");
         Console.WriteLine("PASS saved request through actual synthetic session files, build drift, clipped history and stale launch");
     }
+    static void CheckPreview(Game game,string file,string timing,string status){
+        var start=Launch.ToUniversalTime();
+        var end=start.AddSeconds(62);
+        string original=File.ReadAllText(status);
+        Action restore=delegate{
+            File.WriteAllText(status,original);
+            File.WriteAllLines(file,Log(false));File.WriteAllLines(timing,Csv(false));
+            foreach(string path in new[]{file,timing,status})File.SetLastWriteTimeUtc(path,end);
+        };
+        Func<TimingPreview,TimingPreview> read=old=>TimingPreview.Read(game,old,CancellationToken.None);
+        restore();
+        var first=read(null);
+        Check(!first.Running&&first.Scene!=null&&first.Chart!=null&&first.Chart.Estimated==200&&
+            !first.CsvOnly&&!first.Waiting,"preview matches focused launch");
+        File.WriteAllText(status,original.Replace("{\"process\"","{\"api\":\"test\",\"process\""));
+        File.SetLastWriteTimeUtc(status,end);
+        var cached=read(first);
+        Check(cached.Chart==first.Chart&&cached.Scene==first.Scene&&cached.State.api=="test","reuse timings only");
+        File.AppendAllText(timing,"3001,60020,20,4,Ada,dlssg-getstate,NA,NA,NA,NA,NA\n");
+        File.SetLastWriteTimeUtc(timing,end.AddSeconds(1));
+        var held=read(cached);
+        Check(held.Chart==cached.Chart,"held focus with continuous append");
+        // Same size, same timestamps and identical first and last rows. Only a middle row changed.
+        string changed=File.ReadAllText(timing).Replace("2000,40000,20,4,","2000,40000,20,2,");
+        File.Move(timing,timing+".prior");
+        File.WriteAllText(timing,changed);File.SetLastWriteTimeUtc(timing,end.AddSeconds(1));
+        Check(read(held).Chart==null,"replacement cannot borrow chart of same focused interval");
+        File.Delete(timing);
+        var missing=read(held);
+        Check(missing.Scene!=null&&missing.Chart==null,"missing timing clears held chart");
+        restore();first=read(null);
+        File.Move(file,file+".prior");
+        File.WriteAllLines(file,Log(false).Select(line=>line.Replace("sample=30 foreground=1","sample=30 foreground=0")));
+        File.SetLastWriteTimeUtc(file,end);
+        var rotated=read(first);
+        Check(rotated.Scene==null&&rotated.Chart!=null&&rotated.Chart!=first.Chart,"replaced diagnosis log");
+        File.WriteAllLines(file,Log(false).Select(line=>line.Replace("pid=456","pid=789")));
+        File.SetLastWriteTimeUtc(file,end);
+        Check(read(rotated).Waiting&&read(rotated).Chart==null,"explicit mismatch forbids standalone preview");
+        restore();first=read(null);
+        File.WriteAllText(status,original.Replace("456","457"));
+        Check(read(first).Waiting,"PID changed");
+        File.WriteAllText(status,original.Replace(Owner().startedAt,Owner(456,1).startedAt));
+        Check(read(first).Waiting,"owner start changed");
+        File.WriteAllText(status,original.Replace("Test.exe","Other.exe"));
+        Check(read(first).State==null,"executable changed");
+        restore();
+        File.WriteAllLines(file,Log(false).Concat(Log(false).Take(2)));
+        Check(read(first).Waiting,"duplicate launch markers");
+        restore();first=read(null);
+        File.AppendAllText(timing,"3001,600000,20,4,Ada,dlssg-getstate,NA,NA,NA,NA,NA\n");
+        File.SetLastWriteTimeUtc(timing,end.AddSeconds(1));
+        Check(read(first).Chart==null&&read(null).Chart==null,"reject impossible append with and without cache");
+        restore();first=read(null);
+        File.AppendAllText(timing,"3001,59000,20,4,Ada,dlssg-getstate,NA,NA,NA,NA,NA\n");
+        File.SetLastWriteTimeUtc(timing,end.AddSeconds(1));
+        Check(read(first).Chart==null&&read(null).Chart==null,"held window cannot hide reversed time after focus");
+        restore();first=read(null);
+        File.AppendAllText(timing,"3001,60020,20,");
+        File.SetLastWriteTimeUtc(timing,end.AddSeconds(1));
+        held=read(first);
+        File.AppendAllText(timing,"4,Ada,dlssg-getstate,NA,NA,NA,NA,NA\n");
+        File.SetLastWriteTimeUtc(timing,end.AddSeconds(2));
+        Check(held.Chart==first.Chart&&read(held).Chart==first.Chart,"held window during split append");
+        restore();
+        using(var f=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)){
+            var mark=new TimingPreview.Mark(f);
+            File.WriteAllText(file,File.ReadAllText(file).Replace("pid=456","pid=123")+"append\n");
+            try{mark.Verify(f);throw new Exception("Changed launch header accepted during growth");}catch(IOException){}
+        }
+        restore();
+        File.Delete(file);
+        var raw=read(first);
+        Check(raw.Scene==null&&raw.CsvOnly&&raw.Chart!=null&&raw.Chart!=first.Chart,"label CSV without launch confirmation");
+        File.SetLastWriteTimeUtc(timing,start.AddSeconds(12));
+        Check(read(raw).Chart==null,"elapsed time beyond CSV timestamp");
+        restore();
+        Console.WriteLine("PASS preview owner, focus, append, rotation, missing timing, duplicate launch, elapsed time and fresh status");
+    }
+    static void CheckTail(string timing){
+        Func<long,double,SessionChart> read=(limit,through)=>{
+            using(var f=new FileStream(timing,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
+                return SessionChart.Read(f,limit<0?f.Length:limit,null,CancellationToken.None,through);
+        };
+        // Each row is valid in isolation. The last one must have a newline to count.
+        var slow=Enumerable.Range(1,300).Select(i=>i+","+(i*100)+",100,4,Ada,dlssg-getstate,NA,NA,NA,NA,NA").ToArray();
+        File.WriteAllText(timing,String.Join("\n",slow));
+        Check(read(-1,30000)==null,"plausible torn final row");
+        File.AppendAllText(timing,"\n");
+        Check(read(-1,30000).Real==10,"exact complete window");
+        long length=new FileInfo(timing).Length;
+        using(var f=new FileStream(timing,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)){
+            var mark=new TimingPreview.Mark(f);
+            File.AppendAllText(timing,"301,30100,100,1,Ada,dlssg-getstate,NA,NA,NA,NA,NA\n");
+            mark.Verify(f);
+            Check(SessionChart.Read(f,length,null,CancellationToken.None,31000).Min==4&&read(-1,31000).Min==1,"fixed EOF during append");
+            try{SessionChart.Read(f,length,null,new CancellationToken(true),31000);throw new Exception("Missed chart cancellation");}
+            catch(OperationCanceledException){}
+        }
+        File.WriteAllLines(timing,slow.Take(150).Concat(new[]{new string('a',18000)}).Concat(slow.Skip(150)));
+        Check(read(-1,30000)==null,"no joining across overlong row");
+        File.WriteAllLines(timing,slow.Concat(new[]{"bad"}));
+        Check(read(-1,30000)==null,"complete malformed row splits preview");
+        File.WriteAllLines(timing,slow.Select(x=>x+new string('a',1024)));
+        Check(read(-1,30000).Real==10,"expand past 256 KiB");
+        File.WriteAllLines(timing,slow.Select(x=>x+new string('a',4096)));
+        Check(read(-1,30000)==null,"do not read beyond 1 MiB");
+        Console.WriteLine("PASS fixed preview boundary, cancellation, torn and oversized rows, small and expanded read budgets");
+    }
     static void CheckFiles(){
         string home=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"fge-"+Guid.NewGuid().ToString("N"))).FullName;
         try{
@@ -244,6 +353,9 @@ static class SessionHistoryTests {
             File.WriteAllLines(timing,Csv(false));
             // Use historical sample dates even if this suite runs on a different year.
             Check(game.SessionProof(null,CancellationToken.None).Contains("4× FG observed"),"bounded report joins matching log, status and CSV");
+            CheckPreview(game,file,timing,status);
+            CheckTail(timing);
+            File.WriteAllLines(timing,Csv(false));
             File.WriteAllText(status,File.ReadAllText(status).Replace("Test.exe","Other.exe"));
             Check(!game.SessionProof(null,CancellationToken.None).Contains("observed"),"foreign executable");
             File.WriteAllText(status,"{");

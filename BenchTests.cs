@@ -301,26 +301,28 @@ class BenchTests {
         Check(parse(log.Replace("gpu_ms=19","gpu_ms=13").Replace("sim_ms=6","sim_ms=20").Replace("gpu_pct=98","gpu_pct=75")).Limit=="Simulation pressure","avoid GPU rule for simulation");
         Check(parse(log.Replace("sim_ms=6","sim_ms=18")).Limit=="Mixed load","mixed diagnosis");
         Check(parse(log.Replace("sample=21 foreground=1","sample=21 foreground=0"))==null,"focus loss splits evidence");
+        Check(parse(log.Replace("sample=21 ","sample=21 menu=1 "))==null,"explicit menu splits focused preview");
+        Check(parse(log.Replace("sample=21 ","sample=21 foreground=1 "))==null,"ambiguous focus flag splits preview");
         Check(parse(log.Replace("latency_state=fresh","latency_state=old"))==null,"stale telemetry");
         Check(parse(log.Replace("sample=17 foreground=1 fg_actual_multiplier=4","sample=17 foreground=1 fg_actual_multiplier=2"))==null,"generation switch splits evidence");
         Check(parse(log.Replace("presents=300","presents=15")).Batches==0,"unsupported batches");
         Check(Insights.Parse(new StringReader(log),start,start.AddMinutes(5),start)==null,"stale snapshot age");
         var src=String.Join("\n",Enumerable.Range(1,2500).Select(i=>i+","+(i*20)+",20,4,Ada,dlssg-getstate,NA,NA,NA,NA,NA"));
-        Check(SessionChart.Parse(new StringReader(src),report)!=null,"chart matches focused telemetry");
-        report.Factor=2;Check(SessionChart.Parse(new StringReader(src),report)==null,"unrelated graph withheld");
+        Check(SessionChart.Parse(src.Split('\n'),report)!=null,"chart matches focused telemetry");
+        report.Factor=2;Check(SessionChart.Parse(src.Split('\n'),report)==null,"unrelated graph withheld");
         Console.WriteLine("PASS • focused timing, limit evidence, presentation batches and chart alignment");
     }
     static void DashboardTests(){
         var lines=Enumerable.Range(1,1500).Select(i=>i+","+(i*20)+",20,4,Ada,dlssg-getstate,NA,NA,NA,NA,NA").ToArray();
-        var good=SessionChart.Parse(new StringReader(String.Join("\n",lines)+"\n1501,"));
+        var good=SessionChart.Parse(lines);
         Check(good!=null&&good.Real==50&&good.Estimated==200&&good.Tail==20&&good.Low==50&&good.Mode.StartsWith("4×"),"timing preview");
         string single=String.Join("\n",lines).Replace("4,Ada","1,Ada");
-        var off=SessionChart.Parse(new StringReader(single));
+        var off=SessionChart.Parse(single.Split('\n'));
         Check(off.Estimated==off.Real&&off.Mode=="1× sample","unmultiplied menu sample does not establish FG off");
         lines[720]=lines[720].Replace("4,Ada","1,Ada");
-        Check(SessionChart.Parse(new StringReader(String.Join("\n",lines))).Mode.Contains("Mixed"),"mixed FG");
+        Check(SessionChart.Parse(lines).Mode.Contains("Mixed"),"mixed FG");
         lines[750]="bad";
-        Check(SessionChart.Parse(new StringReader(String.Join("\n",lines)))==null,"ignore discontinuous preview");
+        Check(SessionChart.Parse(lines)==null,"ignore discontinuous preview");
         Check(Deck.SearchMatches("Performance · FINAL FANTASY VII REBIRTH","performance ffvii")&&Deck.SearchMatches("007 First Light","firstlight")&&!Deck.SearchMatches("Settings","007"),"quick find");
         Check(Deck.SearchMatches("Session report   ·   007 First Light","spikes 007")&&
             Deck.SearchMatches("Performance   ·   007 First Light","fps 007")&&!Deck.SearchMatches("Session report   ·   007 First Light","fps"),"page aliases");

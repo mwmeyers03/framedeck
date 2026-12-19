@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -22,38 +21,52 @@ sealed class SessionChart {
     public double Worst;
     public string Mode {get{return Min!=Max?"Mixed "+Min+"–"+Max+"×":Max+"× sample";}}
     public List<double> Values=new List<double>();
-    public static SessionChart Read(Game g,Live current,Insights scene=null,bool running=true){
-        string file=g.At(@"rtx-encore-logs\rtx-encore_perf.csv");
-        Game.CheckPath(System.IO.Path.GetDirectoryName(file));
-        if(!File.Exists(file)||(File.GetAttributes(file)&(FileAttributes.ReparsePoint|FileAttributes.Offline))!=0)return null;
-        if(current!=null){
-            DateTime last=File.GetLastWriteTimeUtc(file),start;
-            if(running&&(DateTime.UtcNow-last).Duration()>TimeSpan.FromSeconds(6)||last>DateTime.UtcNow.AddSeconds(2)||!DateTime.TryParse(current.process.startedAt,CultureInfo.InvariantCulture,DateTimeStyles.AdjustToUniversal|DateTimeStyles.AssumeUniversal,out start)||last<start)return null;
+    // Check the small appended suffix before reusing a held window. Include
+    // the last complete row plus any record split by the previous EOF.
+    internal static bool LaterRows(FileStream stream,long prior,long size,double after,double through,CancellationToken token){
+        token.ThrowIfCancellationRequested();
+        if(size<=prior||size-prior>256*1024)return false;
+        var lookback=new byte[(int)Math.Min(prior,2*16386)];
+        stream.Position=prior-lookback.Length;
+        if(stream.Read(lookback,0,lookback.Length)!=lookback.Length)return false;
+        int split=Array.LastIndexOf(lookback,(byte)10);
+        if(split<=0)return false;
+        split=Array.LastIndexOf(lookback,(byte)10,split-1);
+        if(split<0)return false;
+        long from=prior-lookback.Length+split;
+        bool oversized=false,first=true;
+        foreach(string line in SessionHistory.Block(stream,from,(int)(size-from),token,delegate{oversized=true;})){
+            SessionHistory.Frame frame;int n;
+            if(!SessionHistory.FrameRow(line,out n,out frame,true)||frame.Time>through||
+                frame.Time<after||!first&&frame.Time==after)return false;
+            first=false;after=frame.Time;
         }
-        using(var stream=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)){
-            // Read the small tail first. Expand only for unusually fast games or
-            // when a held foreground sample predates a spell in the background.
-            long size=stream.Length;
-            foreach(int bytes in new[]{256*1024,1024*1024}){
-                stream.Position=Math.Max(0,size-bytes);
-                using(var reader=new StreamReader(stream,System.Text.Encoding.UTF8,true,8192,true)){
-                    reader.ReadLine();var chart=Parse(reader,scene);
-                    if(chart!=null||size<=bytes)return chart;
-                }
-            }
-            return null;
-        }
+        return !first&&!oversized;
     }
-    internal static SessionChart Parse(TextReader r,Insights scene=null){
-        string line;var frames=new Queue<SessionHistory.Frame>();int last=-1;double total=0,prev=0;
-        while((line=r.ReadLine())!=null){
+    internal static SessionChart Read(FileStream stream,long size,Insights scene,CancellationToken token,double throughMs){
+        foreach(int cap in new[]{256*1024,1024*1024}){
+            token.ThrowIfCancellationRequested();
+            int bytes=(int)Math.Min(size,cap);
+            bool oversized=false;
+            var rows=SessionHistory.Block(stream,size-bytes,bytes,token,delegate{oversized=true;});
+            var chart=Parse(rows,scene,throughMs);
+            token.ThrowIfCancellationRequested();
+            if(oversized)return null;
+            if(chart!=null||bytes==size)return chart;
+        }
+        return null;
+    }
+    internal static SessionChart Parse(IEnumerable<string> rows,Insights scene=null,double throughMs=Double.MaxValue){
+        var frames=new Queue<SessionHistory.Frame>();int last=-1;double total=0,prev=0,seen=-1;
+        foreach(string line in rows){
             int n;SessionHistory.Frame frame;
             if(!SessionHistory.FrameRow(line,out n,out frame,true)){
-                if(r.Peek()<0)break;
                 frames.Clear();last=-1;total=0;continue;
             }
             double t=frame.Time,dt=frame.Ms;
-            if(scene!=null&&t>scene.ToMs)break;
+            if(t>throughMs||t<=seen)return null;
+            seen=t;
+            if(scene!=null&&t>scene.ToMs)continue;
             if(frame.Factor==0||dt>2000){frames.Clear();last=-1;total=0;continue;}
             if(last>=0&&(last+1!=n||Math.Abs(t-prev-dt)>1)){frames.Clear();total=0;}
             last=n;prev=t;frames.Enqueue(frame);total+=dt;
@@ -74,48 +87,13 @@ partial class Deck {
     // One read in flight across all games and tabs. Discard results after navigation.
     bool sampling;
     CancellationTokenSource reads=new CancellationTokenSource();
-    Preview cached;
+    TimingPreview cached;
     Game cachedGame;
     void CancelReads(){
         CancelHistory();reads.Cancel();reads.Dispose();reads=new CancellationTokenSource();
         cached=null;cachedGame=null;
     }
-    sealed class Preview {
-        public Live State;
-        public bool Running;
-        public Insights Scene;
-        public SessionChart Chart;
-        public int Target;
-        string key;
-        static string Key(Game g,Live state){
-            string k=state.process.id+"|"+state.process.startedAt+"|"+state.Stamp.Ticks;
-            foreach(var name in new[]{"rtx-encore.log","rtx-encore_perf.csv"}){
-                var f=new FileInfo(g.At(@"rtx-encore-logs\"+name));
-                k+=f.Exists?"|"+f.Length+"|"+f.LastWriteTimeUtc.Ticks:"|-";
-            }
-            return k;
-        }
-        public static Preview Read(Game g,Preview old,CancellationToken token){
-            token.ThrowIfCancellationRequested();
-            var p=new Preview{State=Live.Read(g)};
-            if(p.State==null)return p;
-            p.Running=p.State.Running(g);
-            token.ThrowIfCancellationRequested();
-            if(!p.Running){
-                p.key=Key(g,p.State);
-                if(old!=null&&!old.Running&&p.key==old.key)return old;
-            }
-            p.Target=g.ReportTarget(p.State,p.Running);
-            p.Scene=Insights.Read(g,p.State,p.Running,token,p.Target);
-            token.ThrowIfCancellationRequested();
-            if(p.Scene!=null&&old!=null&&old.Scene!=null&&old.Chart!=null&&p.State.process.id==old.State.process.id&&
-                p.State.process.startedAt==old.State.process.startedAt&&p.Scene.End==old.Scene.End&&p.Scene.Factor==old.Scene.Factor)
-                p.Chart=old.Chart;
-            else p.Chart=SessionChart.Read(g,p.State,p.Scene,p.Running);
-            return p;
-        }
-    }
-    void RequestPreview(Game g,Action<Preview> show){
+    void RequestPreview(Game g,Action<TimingPreview> show){
         if(diskStopped||sampling||busy||g!=profile||g.Deferred||page!=0)return;
         var request=updatePage;
         var token=reads.Token;
@@ -123,8 +101,8 @@ partial class Deck {
         sampling=true;
         var dispatcher=view.Dispatcher;
         ThreadPool.QueueUserWorkItem(delegate{
-            Preview result=null;Exception error=null;
-            try{result=Preview.Read(g,previous,token);}catch(Exception ex){error=ex;}
+            TimingPreview result=null;Exception error=null;
+            try{result=TimingPreview.Read(g,previous,token);}catch(Exception ex){error=ex;}
             if(dispatcher.HasShutdownStarted)return;
             dispatcher.BeginInvoke(new Action(delegate{
                 sampling=false;
@@ -132,7 +110,7 @@ partial class Deck {
                 if(error!=null&&Game.DiskFault(error)){HaltMonitoring();return;}
                 if(!Visible||busy||page!=0||diskStopped)return;
                 if(token.IsCancellationRequested||g!=profile||g!=Selected||request!=updatePage){UpdateDashboard();return;}
-                if(error==null){cached=result;cachedGame=g;}
+                cached=result;cachedGame=g;
                 try{
                     show(error==null?result:null);
                 }catch(Exception ex){Notify(ex.Message);if(Game.DiskFault(ex))HaltMonitoring();}
@@ -573,13 +551,19 @@ partial class Deck {
         }
         DateTime due=DateTime.MinValue;
         bool? paintedLive=null;
-        Action<Preview> paint=delegate(Preview snapshot){
+        Action<TimingPreview> paint=delegate(TimingPreview snapshot){
             if(snapshot==null){
-                // Files can be midway through a write. Keep the visual and the
-                // last known Play guard until the next successful read.
+                // Keep the Play guard during a write, but retire the previous launch's metrics.
                 due=DateTime.UtcNow.AddSeconds(8);
                 statusBadge.Text="Timing unavailable";statusBadge.Foreground=Amber;
-                graphNote.Text="Timing unavailable. Previous values may be stale. Retrying…";
+                ShowPart(metrics,false);trace.Update(null,0,isLive);
+                graphNote.Text="Waiting for matching timing files. Retrying…";
+                hitches.Text=lows.Text=tail.Text=sampleLabel.Text=metering.Text=load.Text=adviceLine.Text="";
+                load.ToolTip=note.ToolTip=null;
+                verdict.Text=heading.Text="Waiting for session data";
+                note.Text="FrameDeck will retry automatically.";
+                fg.Text=sr.Text=res.Text=nr.Text="—";
+                if(expanded)input.Text="—";
                 return;
             }
             var live=snapshot.State;isLive=snapshot.Running;
@@ -613,17 +597,19 @@ partial class Deck {
                 ShowPart(metering,scene!=null);
             }
             bool heldSample=isLive&&scene!=null&&(DateTime.UtcNow-scene.End).TotalSeconds>9;
-            statusBadge.Text=heldSample?"Last focused":isLive?"●  Live":live==null?"No session":"Last session";
-            statusBadge.Foreground=heldSample?Amber:isLive?Green:Subtle;
+            bool unverified=chart!=null&&snapshot.CsvOnly;
+            statusBadge.Text=unverified?"CSV only":heldSample?"Last focused":isLive?"●  Live":live==null?"No session":"Last session";
+            statusBadge.Foreground=unverified||heldSample?Amber:isLive?Green:Subtle;
             estimateLabel.Text=chart!=null&&chart.Max==1?"Output FPS (est.)":"Estimated FPS";
             estimate.Text=chart==null?"—":chart.Estimated.ToString(chart.Max==1?"F1":"F0");real.Text=chart==null?"—":chart.Real.ToString("F1");
-            ShowPart(metrics,chart!=null);trace.Update(chart,snapshot.Target,isLive);
+            ShowPart(metrics,chart!=null);trace.Update(chart,unverified?0:snapshot.Target,isLive);
             if(chart!=null){
-                graphNote.Text=chart.Mode+"   ·   "+(scene!=null?"30 s ending "+at:isLive?"Latest 30 seconds":"Previous 30 s sample")+"   ·   "+goal;
+                graphNote.Text=chart.Mode+"   ·   "+(unverified?"30 s sample · launch unverified":
+                    (scene!=null?"30 s ending "+at:isLive?"Latest 30 seconds":"Previous 30 s sample")+"   ·   "+goal);
                 hitches.Text=chart.Hitches+" rendered intervals ≥ 50 ms   ·   Slowest "+chart.Worst.ToString("F1")+" ms";
                 lows.Text=chart.Low.ToString("F1")+" FPS   ·   1% low";tail.Text=chart.Tail.ToString("F1")+" ms   ·   P99 frame time";
             }else{
-                graphNote.Text=isLive?"Keep the game in focus.":"Monitoring can run in the tray.";hitches.Text=lows.Text=tail.Text="";
+                graphNote.Text=snapshot.Waiting?"Waiting for timing files from the same launch.":isLive?"Keep the game in focus.":"Monitoring can run in the tray.";hitches.Text=lows.Text=tail.Text="";
             }
             var gen=isLive?live.frameGeneration:null;
             fg.Text=isLive?live.GenerationLabel():mode;
