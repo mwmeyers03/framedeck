@@ -22,10 +22,11 @@ static partial class GraphicsSwitch {
     static readonly Regex XmlStart=new Regex(
         @"\A(?:<\?xml[ \t]+version=""1\.0""(?:[ \t]+encoding=""(?i:utf-8)"")?[ \t]*\?>)?[ \r\n\t]*"+
         @"(?:<(?<wrapper>(?i:settings|configuration))>[ \r\n\t]*)?<(?<parent>[a-zA-Z]{1,32})>");
+    const string XmlScalar=@"(?<v>[a-zA-Z0-9_.-]{1,96}(?: [a-zA-Z0-9_.-]{1,16}){0,3})";
     static readonly Regex XmlLeaf=new Regex(
-        @"\G[ \r\n\t]*<(?<key>[a-zA-Z][a-zA-Z0-9_.-]{0,95})(?:[ \t]*>[ \r\n\t]*(?<v>[a-zA-Z0-9_.-]{1,96})[ \r\n\t]*</\k<key>>"+
-        @"|[ \t]+(?<style>value|enabled)[ \t]*=[ \t]*""(?<v>[a-zA-Z0-9_.-]{1,96})""[ \t]*/>)");
-    static FlatSettings XmlShape(string text){
+        @"\G[ \r\n\t]*<(?<key>[a-zA-Z][a-zA-Z0-9_.-]{0,95})(?:[ \t]*>[ \r\n\t]*"+XmlScalar+@"[ \r\n\t]*</\k<key>>"+
+        @"|[ \t]+(?<style>value|enabled)[ \t]*=[ \t]*"""+XmlScalar+@"""[ \t]*/>)");
+    static FlatSettings XmlShape(string text,bool inspectOnly=false){
         if(text.Length>65536)return null;
         var start=XmlStart.Match(text);
         string parent=start.Groups["parent"].Value,wrapper=start.Groups["wrapper"].Value;
@@ -39,11 +40,12 @@ static partial class GraphicsSwitch {
             if(!leaf.Success)break;
             string name=leaf.Groups["key"].Value,style=leaf.Groups["style"].Value,value=leaf.Groups["v"].Value;
             if(name.StartsWith("xml",StringComparison.OrdinalIgnoreCase))return null;
+            if(value.Contains(" ")&&(!inspectOnly||!UpscalingOnly(Normalize(name),value)))return null;
             if(value!="true"&&value!="false"){
                 if(style=="enabled")return null;
                 if(!Regex.IsMatch(value,@"\A-?(?:0|[1-9][0-9]{0,15})(?:\.[0-9]{1,16})?\z"))value="\""+value+"\"";
             }
-            if(!Field(shape,name,value,"|"+style))return null;
+            if(!Field(shape,name,value,"|"+style,inspectOnly))return null;
             if(name==shape.Flag){layout.Slot=layout.Order.Count;layout.Style=style;}
             layout.Order.Add(name);
             pos+=leaf.Length;

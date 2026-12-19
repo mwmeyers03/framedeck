@@ -95,6 +95,7 @@ static partial class GraphicsSwitch {
         bool json=Path.GetExtension(file).Equals(".json",StringComparison.OrdinalIgnoreCase)||text.TrimStart().StartsWith("{");
         bool customXml=false,displayXml=xml&&XmlDisplay(file);
         int possibleModes=0;
+        string xmlParent="";
         if(xml){
             try{
                 var namesSeen=new HashSet<string>();
@@ -107,15 +108,18 @@ static partial class GraphicsSwitch {
                         if(!displayXml)continue;
                         if(reader.NodeType==XmlNodeType.Element){
                             string name=Normalize(reader.LocalName);
+                            xmlParent=reader.IsEmptyElement?"":name;
                             if(reader.NamespaceURI!=""||UnsafeScope(name)||!namesSeen.Add(name))customXml=true;
                             if(!Explicit.IsMatch(name)&&GeneratorLabel(name))possibleModes++;
                             while(reader.MoveToNextAttribute()){
                                 if(reader.Name!="value"&&reader.Name!="enabled")customXml=true;
-                                if(GeneratorLabel(reader.Value)||GeneratorLabel(reader.LocalName)&&!XmlOff(reader.Value.ToLowerInvariant()))
+                                if(GeneratorLabel(reader.Value)&&!(reader.Name=="value"&&UpscalingOnly(name,reader.Value))||
+                                    GeneratorLabel(reader.LocalName)&&!XmlOff(reader.Value.ToLowerInvariant()))
                                     issue="Another graphics mode needs review.";
                             }
                             reader.MoveToElement();
-                        }else if(reader.NodeType==XmlNodeType.Text&&GeneratorLabel(reader.Value))
+                        }else if(reader.NodeType==XmlNodeType.EndElement)xmlParent="";
+                        else if(reader.NodeType==XmlNodeType.Text&&GeneratorLabel(reader.Value)&&!UpscalingOnly(xmlParent,reader.Value))
                             issue="Another graphics mode needs review.";
                     }
                 }
@@ -133,7 +137,8 @@ static partial class GraphicsSwitch {
             // A nested object, attribute or other unparsed shape could conceal
             // an active generator, even when another file has a known key.
             string other=(xml?XmlValue:Json).Replace(text,"");
-            if(Regex.IsMatch(Normalize(other),@"framegen|frameinterpolation|dlssfg|streamlinedlssg|fsr3?fg|xefg|fidelityfxfi"))
+            if(Regex.IsMatch(Normalize(other),@"framegen|frameinterpolation|dlssfg|streamlinedlssg|fsr3?fg|xefg|fidelityfxfi")||
+                json&&Regex.IsMatch(Normalize(other),@"lsfg|smoothmotion|afmf|fluidmotion|multiframe|""(?:b?(?:enable|use)?fg(?:enabled|mode)?)"""))
                 issue="Unrecognized frame generation setting. Other generators left alone.";
         }
         MatchFile result=null;
@@ -145,7 +150,7 @@ static partial class GraphicsSwitch {
                 // Count an XML mode as inactive only if it is one complete
                 // scalar the existing reader recognizes as explicitly off.
                 if(displayXml&&GeneratorLabel(k)&&XmlOff(v))possibleModes--;
-                if((!xml&&!json&&IniMode(k,v)||k.Contains("framegen")||k.Contains("frameinterpolation")||k.Contains("dlssfg")||
+                if((!xml&&ScalarMode(k,v)||k.Contains("framegen")||k.Contains("frameinterpolation")||k.Contains("dlssfg")||
                     k.Contains("fsrfg")||k.Contains("fsr3fg")||k.Contains("xefg")||k=="rfidelityfxfienabled"||
                     k=="benablefsr3"||k=="rstreamlinedlssgmode")&&
                     v!="false"&&v!="0"&&v!="off"&&v!="\"off\""&&v!="disabled")
@@ -212,6 +217,10 @@ static partial class GraphicsSwitch {
         if(!entry.Enabled&&(entry.Key!=null||entry.Problem==DisabledSR)&&!entry.GeneratorRisk){
             var defaults=Declaration(g,files,entry);
             if(defaults!=null&&defaults.Conflict)return defaults;
+        }
+        if(!entry.GeneratorRisk&&(entry.Key!=null||entry.Conflict||files.Length>1)){
+            var conflict=StructuredRisk(g,files,entry);
+            if(conflict!=null)return conflict;
         }
         if(entry.Key!=null&&!entry.Conflict&&Normalize(entry.Key)=="rstreamlinedlssgenable"){
             if(!Eq(Path.GetFileName(entry.Path),"Engine.ini")||!Eq(entry.Section,ConsoleSection))

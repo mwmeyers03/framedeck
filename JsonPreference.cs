@@ -33,9 +33,20 @@ static partial class GraphicsSwitch {
         return Regex.IsMatch(Normalize(value).Replace(" ",""),
             @"framegen|interpol|dlssg|fg|fsr|xess|fidelityfx|smoothmotion|multiframe|streamline|afmf|fluidmotion|losslessscaling");
     }
+    static bool UpscalingOnly(string key,string value){
+        return (key=="upscaler"||key=="upscalingmethod")&&Regex.IsMatch(value.Trim('"',' '),
+            @"(?i)\A(?:(?:AMD *)?FSR(?: *[1-4](?:\.[0-9]+)?)?|(?:Intel *)?XeSS(?: *[1-3](?:\.[0-9]+)?)?)\z");
+    }
+    // An upscaler or explicitly inactive provider can rule out a conflict
+    // without supplying enough evidence to add a DLSS FG setting.
+    static bool PossibleGenerator(string path,string text){
+        if(!GeneratorLabel(text))return false;
+        var observed=XmlDisplay(path)?XmlShape(text,true):Flat(text,true);
+        return observed==null||observed.Enabled;
+    }
     // Only simple scalar XML leaves reach this shared JSON and XML check.
     // Preserve exact spelling and scalar form while comparing layouts.
-    static bool Field(FlatSettings shape,string name,string token,string form){
+    static bool Field(FlatSettings shape,string name,string token,string form,bool inspectOnly){
         string key=Normalize(name);
         if(shape.Fields.ContainsKey(key)||UnsafeScope(key))return false;
         string type=token[0]=='"'?"string":token=="true"||token=="false"?"bool":"number";
@@ -43,6 +54,9 @@ static partial class GraphicsSwitch {
         if(DeclaredFlag(key)){
             if(type!="bool"||shape.Flag!=null)return false;
             shape.Flag=name;shape.Enabled=token=="true";
+        }else if(inspectOnly){
+            if(GeneratorLabel(key))return token=="false"||token=="0"||Eq(token,"\"off\"")||Eq(token,"\"disabled\"");
+            return type!="string"||!GeneratorLabel(token)||UpscalingOnly(key,token);
         }else{
             if(GeneratorLabel(key)||type=="string"&&GeneratorLabel(token))return false;
             if(Regex.IsMatch(key,@"^(?:b?(?:enable|use)?dlss|dlssenabled)$")){
@@ -61,7 +75,7 @@ static partial class GraphicsSwitch {
         }
         return true;
     }
-    static FlatSettings Flat(string text){
+    static FlatSettings Flat(string text,bool inspectOnly=false){
         if(text.Length>65536)return null;
         string body=text.Trim(Space);
         if(body.Length<2||body[0]!='{'||body[body.Length-1]!='}')return null;
@@ -70,7 +84,7 @@ static partial class GraphicsSwitch {
         for(int i=0;i<256;i++){
             var match=Property.Match(body,pos);
             if(!match.Success)return null;
-            if(!Field(shape,match.Groups["name"].Value,match.Groups["value"].Value,""))return null;
+            if(!Field(shape,match.Groups["name"].Value,match.Groups["value"].Value,"",inspectOnly))return null;
             pos=match.Index+match.Length;
             if(match.Groups["end"].Value=="}")return pos==body.Length?shape:null;
         }
@@ -89,43 +103,94 @@ static partial class GraphicsSwitch {
         }
         return source;
     }
-    // Removing a previously added property exposes the current default.
-    // Preflight that default before dismantling Encore for an LSFG switch.
-    // A standalone undo still works if the game no longer ships the file.
-    internal static MatchFile RequireDeclaredOff(Game g,MatchFile entry){
-        if(!JsonDisplay(entry.Path)&&!XmlDisplay(entry.Path))return IniFallback(g,entry);
-        if(!Added(entry,g.AppId))return null;
-        bool ambiguous,bom;
-        string source=StructuredSource(g,entry.Path,out ambiguous);
-        var declared=source==null?null:Structured(entry.Path,Read(source,out bom,true));
-        if(ambiguous||declared==null||declared.Flag!=entry.Key||declared.Enabled||
-            declared.Layout!=null&&!XmlFallback(declared,entry.Text))
-            throw new IOException("Cannot confirm that the game defaults to DLSS FG off. Check the settings before switching to LSFG.");
-        return null;
+    sealed class FactorySettings {
+        internal string File,Text;
+        internal bool Bom;
+        internal FlatSettings Shape;
     }
-    static MatchFile StructuredDefault(Game g,string user,MatchFile fallback){
-        bool ambiguous;
+    static MatchFile ReadFactory(Game g,string user,out FactorySettings factory){
+        factory=null;
+        bool ambiguous,bom;
         string source=StructuredSource(g,user,out ambiguous);
         if(ambiguous)return new MatchFile{Path=user,Conflict=true,Problem="Multiple graphics defaults found. Check frame generation in game."};
-        if(source==null){
-            if(XmlDisplay(user)&&g.AppId!="3669870"&&!String.IsNullOrEmpty(g.Root)&&!Catalog.Under(user,g.Root))
-                fallback.Problem="No matching Config/Default"+Path.GetFileName(user)+" found. No DLSS FG switch added.";
-            return fallback;
+        if(source==null)return null;
+        string text=Read(source,out bom,true);
+        var shape=Structured(user,text);
+        if(shape==null||shape.Flag==null){
+            if(PossibleGenerator(user,text))return new MatchFile{Path=user,Conflict=true,
+                Problem="The game's frame generation defaults are unclear. Settings preserved."};
+            return null;
         }
+        factory=new FactorySettings{File=source,Text=text,Bom=bom,Shape=shape};
+        return null;
+    }
+    static MatchFile DefaultOn(string user){
+        return new MatchFile{Path=user,Conflict=true,Problem="DLSS FG defaults to on. Check the active mode before adding another generator."};
+    }
+    // An explicit off controls only the same property in the same layout.
+    // For a token rollback the caller has separately checked the old value.
+    static bool SameProperty(MatchFile saved,FlatSettings declared){
+        if(saved==null||saved.Key!=declared.Flag||saved.ReaderIssue!="")return false;
+        var shape=Structured(saved.Path,saved.Text);
+        if(shape==null||shape.Flag!=declared.Flag||shape.Fields.Count!=declared.Fields.Count||
+            shape.Fields.Except(declared.Fields).Any())return false;
+        return declared.Layout==null||shape.Layout.Parent==declared.Layout.Parent&&
+            shape.Layout.Order.SequenceEqual(declared.Layout.Order);
+    }
+    static MatchFile StructuredRisk(Game g,string[] files,MatchFile saved){
+        foreach(var group in files.Where(p=>JsonDisplay(p)||XmlDisplay(p))
+            .GroupBy(p=>Path.GetFileName(p),StringComparer.OrdinalIgnoreCase)){
+            string user=group.FirstOrDefault(p=>!String.IsNullOrEmpty(g.Root)&&!Catalog.Under(p,g.Root));
+            if(user==null)continue;
+            FactorySettings factory;
+            var issue=ReadFactory(g,user,out factory);
+            if(issue!=null)return issue;
+            if(factory!=null&&factory.Shape.Enabled&&(group.Count()!=1||saved==null||
+                !Eq(saved.Path,user)||!SameProperty(saved,factory.Shape)))return DefaultOn(user);
+        }
+        return null;
+    }
+    // Derive the exact layout that would remain after selective undo. Keep
+    // the declaration fingerprint through the final Auto Scale save, even
+    // after the original receipt has been archived.
+    internal static MatchFile RequireDeclaredOff(Game g,MatchFile entry){
+        var files=entry.Inputs??new[]{entry.Path};
+        bool structured=JsonDisplay(entry.Path)||XmlDisplay(entry.Path);
+        if(!structured||!Added(entry,g.AppId)){
+            var conflict=StructuredRisk(g,files,entry);
+            if(conflict!=null)throw new IOException(conflict.Problem);
+            if(!structured)return IniFallback(g,entry);
+            var ini=Declaration(g,files);
+            if(ini!=null&&ini.Conflict)throw new IOException(ini.Problem);
+            return null;
+        }
+        if(files.Length!=1||!Eq(files[0],entry.Path)||!CanRestore(entry,g.AppId))
+            throw new IOException("Cannot identify one matching graphics file and backup. Review the settings before switching to LSFG.");
         bool bom;
-        string defaults=Read(source,out bom,true);
-        var declared=Structured(user,defaults);
-        if(declared==null||declared.Flag==null){
-            if(GeneratorLabel(defaults))
-                return new MatchFile{Path=user,Conflict=true,Problem="The game's frame generation defaults are unclear. Settings preserved."};
+        string restored=BeforeAddition(entry,false,Read(AddedBackup(entry,g.AppId,false),out bom));
+        var plan=StructuredDefault(g,entry.Path,new MatchFile{Path=entry.Path},restored);
+        if(plan.Conflict)throw new IOException(plan.Problem);
+        if(!plan.Insert||plan.Key!=entry.Key||plan.On!=entry.On||Addition(plan)!=entry.Text)
+            throw new IOException("Cannot confirm that removing "+entry.Key+" exposes a matching off default. Check the game’s settings before switching to LSFG.");
+        return plan;
+    }
+    static MatchFile StructuredDefault(Game g,string user,MatchFile fallback,string restored=null){
+        FactorySettings factory;
+        var issue=ReadFactory(g,user,out factory);
+        if(issue!=null)return issue;
+        if(factory==null){
+            if(XmlDisplay(user)&&g.AppId!="3669870"&&!String.IsNullOrEmpty(g.Root)&&!Catalog.Under(user,g.Root))
+                fallback.Problem="No matching DLSS FG declaration in Config/Default"+Path.GetFileName(user)+". Settings preserved.";
             return fallback;
         }
-        if(declared.Enabled)return new MatchFile{Path=user,Conflict=true,
-            Problem="DLSS FG defaults to on. Check the active mode before adding another generator."};
-        string proof=TrialOutput.Digest(source,defaults,bom.ToString());
-        string current=Read(user,out bom);
+        var declared=factory.Shape;
+        if(declared.Enabled)return DefaultOn(user);
+        string source=factory.File;
+        string proof=TrialOutput.Digest(source,factory.Text,factory.Bom.ToString());
+        bool bom;
+        string current=restored??Read(user,out bom);
         var saved=Structured(user,current);
-        if(saved==null&&GeneratorLabel(current))return new MatchFile{Path=user,Conflict=true,
+        if(saved==null&&PossibleGenerator(user,current))return new MatchFile{Path=user,Conflict=true,
             Problem="Another graphics mode may be active. Check frame generation in game."};
         // Apart from the missing boolean, the names, casing and scalar types
         // must agree, including an affirmative DLSS choice and two display keys.

@@ -9,12 +9,14 @@ using System.Text.RegularExpressions;
 static partial class GraphicsSwitch {
     static readonly Regex OtherMode=new Regex(
         @"\A(?:b?(?:enable|use)?(?:nvidia|amd)?(?:fg|dlssg|lsfg|afmf|smoothmotion|fluidmotion(?:frames)?|multiframe)(?:enable|enabled|active|mode)?)\z");
-    static bool IniMode(string key,string value){
+    static readonly Regex GeneratorChoice=new Regex(
+        @"\A(?:nvidia|amd|intel)?(?:dlssg|dlssfg|lsfg|losslessscaling|afmf|smoothmotion|fsr3fg|xefg|xessfg)(?:adaptive|dynamic|[1-6]x)?\z");
+    static bool ScalarMode(string key,string value){
         if(OtherMode.IsMatch(key))return true;
         if(value.Length>96)return false;
         var mode=Normalize(value.Trim('\'','"')).Replace(" ","");
         return mode.Contains("framegen")||mode.Contains("frameinterpolation")||
-            mode=="dlssfg"||mode=="fsr3fg"||mode=="xefg"||OtherMode.IsMatch(mode);
+            GeneratorChoice.IsMatch(mode)||OtherMode.IsMatch(mode);
     }
     static bool UnrealFile(string path){
         return Regex.IsMatch(path,@"(?i)\\Saved\\Config\\Windows(?:NoEditor|Client)?\\(?:GameUserSettings|Engine)\.ini$");

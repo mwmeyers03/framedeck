@@ -12,6 +12,16 @@ Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
 
+## Version 56 · Keep LSFG checks in sync with JSON and XML settings
+
+When **Use LSFG** would remove a DLSS FG setting that FrameDeck added to a JSON or XML file, FrameDeck previews the file after undo. It checks the expected contents and the game’s default before pausing Lossless Scaling, again during rollback and just before saving the external profile.
+
+* If a default disappears, moves or changes during the switch, FrameDeck stops. A second player profile or a changed XML element can also prevent the switch. Review **Game setup → Check files**. If rollback already happened, check which generator is active before playing.
+* An explicit off setting can override a matching default in one player profile. Another active generator still blocks LSFG. FrameDeck now distinguishes recognized upscaler choices such as FSR 3 or XeSS from frame generation, and allows explicitly inactive alternatives.
+* **Undo DLSS FG** still works with a matching original and receipt if the game no longer ships its default. FrameDeck leaves unrelated edits in place when the layout still matches. A game without detected defaults can still use external scaling.
+
+These checks read saved settings. They cannot verify frame generation during gameplay or the FPS shown on the display.
+
 ## Version 55 · Check what happens when you switch to LSFG
 
 Removing a line from a settings file can turn frame generation back on if a game update changed the default. **Use LSFG** now previews what the game would inherit before it pauses Lossless Scaling or removes an INI or CFG line that FrameDeck added from the game's defaults.

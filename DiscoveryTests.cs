@@ -445,6 +445,7 @@ static class DiscoveryTests {
             JsonPreferenceTests.Run(home);
             XmlPreferenceTests.Run(home);
             IniPreferenceTests.Run(home);
+            StructuredFallbackTests.Run(home);
             Missing(home);
             Interrupted(home);
             UndoPreference(home);

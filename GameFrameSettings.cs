@@ -261,7 +261,7 @@ static class GameFrameSettings {
             throw new IOException("DLSS FG edits are paused. Check the saved setting. "+ex.Message,ex);
         }
     }
-    // Check before pausing Lossless Scaling. If removing an added INI line,
+    // Check before pausing Lossless Scaling. If removing an added setting,
     // carry the expected post-undo layout and default through the whole switch.
     internal static GraphicsSwitch.MatchFile PreviewFallback(Game g){
         if(!Known(g)||Control(g))return null;
@@ -348,6 +348,7 @@ static class GameFrameSettings {
     }
     internal static void RequireSame(GraphicsSwitch.MatchFile entry,GraphicsSwitch.MatchFile current){
         if(entry==null||current==null||current.Path!=entry.Path||current.Key!=entry.Key||current.Problem!=""||current.Insert!=entry.Insert||
+            current.Text!=entry.Text||
             current.Section!=entry.Section||current.Evidence!=entry.Evidence||current.On!=entry.On||
             current.Create!=entry.Create||current.Declaration!=entry.Declaration||current.XmlEdit!=entry.XmlEdit||
             !entry.Enabled&&current.ReaderIssue!="")

@@ -138,7 +138,8 @@ static partial class GraphicsSwitch {
             yield break;
         }
         foreach(var source in IniSources(g,files))yield return source;
-        if(files.Length==1)foreach(var source in StructuredSources(g,files[0]))yield return source;
+        foreach(var source in files.SelectMany(file=>StructuredSources(g,file)).Distinct(StringComparer.OrdinalIgnoreCase))
+            yield return source;
     }
     // A visible page checks only known names. Probe both sides of an
     // Unreal override even if Engine.ini has yet to be created. Never
