@@ -69,6 +69,7 @@ partial class Game {
             var report=SessionHistory.Read(this,live,cancel,true);
             return DescribeFG(binding,request,launch,report);
         }catch(OperationCanceledException){throw;}
+        catch(SessionHistory.Insufficient ex){retry=true;return ex.Message;}
         catch(Exception ex){
             if(DiskFault(ex))throw;
             retry=true;

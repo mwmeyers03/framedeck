@@ -34,14 +34,14 @@ partial class Deck {
         var detail=Put(below,Stack());ShowPart(detail,false);
         var timeline=Stack();Gap(detail,14);Put(detail,Box(timeline,20));
         SessionHistory result=null;
-        string started="";
+        string started="",generation="";
         var choices=Stack(true);
         bool worst=true;
         var events=Stack();
         Button recent=null,slowest=null;
         Action render=delegate{
             events.Children.Clear();
-            if(result==null)return;
+            if(result==null||!result.HasMetrics)return;
             recent.Foreground=worst?Muted:Purple;slowest.Foreground=worst?Purple:Muted;
             recent.Background=worst?ClearBrush:InkBrush("#302A46");
             slowest.Background=!worst?ClearBrush:InkBrush("#302A46");
@@ -53,8 +53,8 @@ partial class Deck {
         slowest=Put(choices,Btn("Worst",null,()=>{worst=true;render();},false,true));
         recent=Put(choices,Btn("Recent",null,()=>{worst=false;render();},false,true));
         var copy=Put(choices,Btn("Copy","\uE8C8",delegate{
-            if(result==null)return;
-            string report=String.Join(Environment.NewLine,new[]{g.Name+"   ·   "+started,result.Headline,result.Detail,result.Evidence,
+            if(result==null||!result.HasMetrics)return;
+            string report=String.Join(Environment.NewLine,new[]{g.Name+"   ·   "+started,generation,result.Headline,result.Detail,result.Evidence,
                 worst?"Worst hitches":"Recent hitches"}.Concat(worst?result.WorstEvents:result.Events));
             Clipboard.SetText(report);Notify("Session summary copied.");
         },false,true,"Copy session summary"));
@@ -65,6 +65,10 @@ partial class Deck {
         reload=FollowSession(g,true,data=>{
             result=data.Report;
             facts.Children.Clear();
+            var saved=data.Setting;
+            if(saved!=null&&(saved.State==FgSetting.Preserved||saved.State==FgSetting.Conflict||saved.ReaderIssue!="")){
+                Put(facts,Txt(saved.Text,13,Amber));Gap(facts,8);
+            }
             if(result==null){
                 if(detail.IsKeyboardFocusWithin)refresh.Focus();
                 ShowPart(detail,false);
@@ -75,7 +79,23 @@ partial class Deck {
             DateTime launch;
             started=DateTime.TryParse(data.Session.process.startedAt,CultureInfo.InvariantCulture,
                 DateTimeStyles.AssumeUniversal|DateTimeStyles.AdjustToUniversal,out launch)?launch.ToLocalTime().ToString("MMM d, HH:mm"):"Last launch";
+            generation=data.Evidence??"";
+            if(!result.HasMetrics){
+                if(detail.IsKeyboardFocusWithin)refresh.Focus();
+                ShowPart(detail,false);
+                when.Text=started+(result.Partial?"   ·   Partial":"");
+                if(data.SettingsUnavailable)Put(facts,Txt("Settings unavailable. Showing session history.",13,Amber));
+                Put(facts,Txt(generation,14,White));
+                Gap(facts,8);
+                Put(facts,Txt("No sustained generated-frame interval for FPS or hitch statistics.",13,Muted));
+                return;
+            }
             when.Text=started+"   ·   "+(result.Seconds/60).ToString("F1")+" min sampled"+(result.Partial?"   ·   Partial":"");
+            if(result.OffSeconds>0){
+                const string scope="Metrics cover earlier generated frames only.";
+                generation+=" "+scope;
+                Put(facts,Txt(scope,13,Amber));Gap(facts,8);
+            }
             var metrics=Put(facts,new Grid());
             for(int i=0;i<4;i++)metrics.ColumnDefinitions.Add(new ColumnDefinition());
             Stat(metrics,0,"Rendered FPS",result.Rendered.ToString("F1"),White);

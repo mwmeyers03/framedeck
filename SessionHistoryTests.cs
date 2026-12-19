@@ -83,6 +83,128 @@ static class SessionHistoryTests {
         }catch(IOException){}
         Console.WriteLine("PASS post-request timing, stale launches, duplicate tokens, counter resets, startup, stalls and later changes");
     }
+    static IEnumerable<string> OffLog(int from=1){
+        foreach(var line in Log(false)){
+            if(line.Contains("[FLIP-METERING]"))continue;
+            yield return Game.TelemetryInt(line,"sample")>=from?
+                line.Replace("fg_actual_multiplier=4 fg_on=1","fg_actual_multiplier=1 fg_on=0"):line;
+        }
+    }
+    static IEnumerable<string> OffCsv(int from=1){
+        int frame=0;
+        foreach(string line in Csv(false)){
+            yield return frame*20+1000>=from*1000?line.Replace(",4,Ada,",",1,Ada,"):line;
+            frame++;
+        }
+    }
+    static SessionHistory ParseOff(IEnumerable<string> log,IEnumerable<string> csv,bool off=true){
+        return SessionHistory.Parse(Owner(),log,csv,false,CancellationToken.None,240,null,off);
+    }
+    static void NoOff(IEnumerable<string> log,IEnumerable<string> csv,string label,bool off=true){
+        try{Check(ParseOff(log,csv,off).OffSeconds==0,label);}catch(IOException){}
+    }
+    static void OffEvidence(){
+        string[] log=OffLog().ToArray(),csv=OffCsv().ToArray();
+        var end=ParseOff(log,csv);
+        DateTime launch=Launch.ToUniversalTime();
+        Check(end.OffSeconds>40&&!end.HasMetrics&&end.ObservedFactor==0&&end.Events.Length==0&&
+            end.Target==0&&end.Presented<0&&end.Batches==0&&end.Dominant==null,"off-only evidence has no metrics");
+        Check(GenerationRequest.Describe(launch.AddSeconds(-9),launch,end).Contains("reported FG off")&&
+            !GenerationRequest.Describe(launch,launch,end).Contains("reported FG off")&&
+            GenerationRequest.Describe(null,launch,end).Contains("Session history"),"off evidence respects request boundary");
+        var transition=ParseOff(OffLog(31),OffCsv(31));
+        Check(transition.HasMetrics&&transition.ObservedFactor==4&&transition.LaterChange&&transition.OffSeconds>=20&&
+            transition.Seconds<30&&Near(transition.Rendered,50)&&Near(transition.Estimated,200)&&
+            GenerationRequest.Describe(null,launch,transition).Contains("Earlier, 4×"),"earlier metrics remain distinct");
+        var resumed=ParseOff(log.Take(25).Concat(Log(false).Where(x=>Game.TelemetryInt(x,"sample")>=24)),
+            csv.Take(1150).Concat(Csv(false).Skip(1150)));
+        Check(resumed.OffSeconds==0&&resumed.ObservedFactor==4,"later active run supersedes off");
+        Console.WriteLine("PASS focused FG-off interval, earlier generation metrics, later recovery and saved request boundary");
+
+        NoOff(log,csv,"missing off status",false);
+        foreach(string flag in new[]{"menu=1","menu=0 menu=1","paused=1","loading=1","gameplay=0","gameplay=bad",
+            "idle=1","dynamic_idle=1","fg_idle=1","fg_mode=dynamic","fg_dynamic=1","fg_reason=standby",
+            "foreground=1","fg_on=0","fg_actual_multiplier=1"})
+            NoOff(log.Select(x=>x+" "+flag),csv,"excluded "+flag);
+        foreach(var pair in new[]{new[]{"fg_on=0","fg_on=1"},new[]{"fg_on=0","other=0"},new[]{"foreground=1","foreground=0"},
+            new[]{"fg_actual_multiplier=1","fg_actual_multiplier=4"},new[]{"fg_actual_multiplier=1","fg_applied_multiplier=1"}})
+            NoOff(log.Select(x=>x.Replace(pair[0],pair[1])),csv,"unconfirmed "+pair[1]);
+        NoOff(log.Where(x=>!x.Contains("sample=56 ")),csv,"sample gap near exit");
+        NoOff(log.Select(x=>x.Contains("sample=61 ")?x+" paused=1":x),csv,"last sample paused");
+        NoOff(log.Concat(new[]{At(59800)+"[FLIP-METERING] window factor=3x presents=300 meanMs=5.000"}),csv,"contradictory presentation batch");
+        NoOff(log,Csv(false),"no CSV agreement");
+        NoOff(log,csv.Take(2850),"missing tail");
+        NoOff(log,csv.Where((x,i)=>i!=2850),"interrupted CSV");
+        NoOff(log,csv.Select((x,i)=>i==2900?x.Replace(",20,1,",",350,1,"):x),"stall near exit");
+        NoOff(log,csv.Concat(new[]{"broken"}),"malformed last row");
+        NoOff(log,csv.Take(csv.Length-1).Concat(new[]{csv.Last()+",extra"}),"extra CSV column");
+        NoOff(log,csv.Take(csv.Length-1).Concat(new[]{csv.Last().Replace("NA,NA,",",NA,")}),"empty CSV column");
+        NoOff(log.Take(25),csv.Take(1101),"short launch");
+        NoOff(log.Skip(1),csv,"missing identity");
+        NoOff(log.Select(x=>x.Replace("pid=456","pid=999")),csv,"PID mismatch");
+        Console.WriteLine("PASS no off verdict for dynamic idle, startup, mixed evidence, sparse rows, menus, stalls or stale samples");
+
+        var live=new Live{frameGeneration=new Live.Feature{state="off",multiplier=1}};
+        Check(OffWindow.ReportedOff(live)&&live.GenerationLabel()=="Off in sample","explicit snapshot");
+        foreach(string mode in new[]{"dynamic","idle","standby","dynamic-idle","unrecognized"}){
+            live.frameGeneration.reason=mode;
+            Check(!OffWindow.ReportedOff(live)&&live.GenerationLabel()=="Unverified","idle reason");
+            live.frameGeneration.reason=null;live.frameGeneration.mode=mode;
+            Check(!OffWindow.ReportedOff(live)&&live.GenerationLabel()=="Unverified","idle mode");
+            live.frameGeneration.mode=null;
+        }
+        live.frameGeneration.multiplier=3;
+        Check(!OffWindow.ReportedOff(live),"conflicting status multiplier");
+        live.frameGeneration.multiplier=1;
+        foreach(var state in new[]{null,"unavailable","idle","starting","active"}){
+            live.frameGeneration.state=state;
+            Check(!OffWindow.ReportedOff(live)&&!live.GenerationLabel().Contains("Off"),"unverified status "+state);
+        }
+        live.frameGeneration.mode="dynamic";
+        Check(live.GenerationLabel().StartsWith("Dynamic")&&live.Guidance(null).Contains("single reading"),"1x dynamic sample guidance");
+        Console.WriteLine("PASS active, idle, unavailable and contradictory live FG state labels");
+    }
+    static void AfterOff(Game game,string binding,string dir,string original){
+        string file=Path.Combine(dir,"rtx-encore.log"),timing=Path.Combine(dir,"rtx-encore_perf.csv"),
+            status=Path.Combine(dir,"rtx-encore-status.json");
+        string off=original.Insert(1,"\"frameGeneration\":{\"state\":\"off\",\"multiplier\":1},");
+        File.WriteAllLines(file,OffLog());File.WriteAllLines(timing,OffCsv());
+        Func<bool> confirmed=()=>game.SessionProof(binding,CancellationToken.None).Contains("reported FG off");
+        Check(!confirmed(),"status missing frameGeneration");
+        File.WriteAllText(status,off.Replace("\"off\"","\"active\""));
+        Check(!confirmed(),"status veto");
+        File.WriteAllText(status,off.Replace("\"off\"","\"off\",\"mode\":\"dynamic\""));
+        Check(!confirmed(),"dynamic idle veto");
+        File.WriteAllText(status,off);
+        File.WriteAllLines(timing,OffCsv().Take(1101));
+        File.WriteAllLines(file,OffLog().Take(25));
+        Check(game.SessionProof(binding,CancellationToken.None).Contains("No sustained FG evidence"),"too short to confirm");
+        File.WriteAllLines(file,OffLog());
+        File.WriteAllLines(timing,OffCsv());
+        var brief=PostPlay.Read(game,false,true,true,CancellationToken.None);
+        var full=PostPlay.Read(game,true,true,true,CancellationToken.None);
+        Check(brief.Evidence.Contains("After the saved request")&&brief.Evidence.Contains("reported FG off")&&
+            full.Evidence==brief.Evidence&&!full.Report.HasMetrics&&full.Setting.State==FgSetting.Saved&&
+            !full.TimingIncomplete&&!brief.TimingIncomplete,"brief and full checks agree without changing preference");
+        string settings=full.Setting.File,old=File.ReadAllText(settings);
+        try{
+            File.WriteAllText(settings,old.Replace("bEnableDLSSFG=True","bEnableDLSSFG=False"));
+            var reset=PostPlay.Read(game,true,true,true,CancellationToken.None);
+            Check(reset.Setting.State==FgSetting.Preserved&&!reset.Setting.Request&&reset.Setting.Binding==null&&
+                reset.Evidence.Contains("Session history")&&!reset.Evidence.Contains("After the saved request"),"manual or game reset stays separate");
+        }finally{File.WriteAllText(settings,old);}
+        File.AppendAllText(timing,"3001,60020,20,4");
+        Check(!confirmed(),"torn CSV tail");
+        File.AppendAllText(timing,new string('x',17000)+"\n");
+        Check(!confirmed(),"oversized CSV tail");
+        File.WriteAllLines(timing,OffCsv());
+        File.AppendAllText(file,At(62000)+"[GPU-PERF] sample=62 foreground=1 fg_on=1");
+        Check(!confirmed(),"torn log tail");
+        File.AppendAllText(file,new string('x',17000)+"\n");
+        Check(!confirmed(),"oversized log tail");
+        File.WriteAllText(status,original);File.WriteAllLines(file,Log(false));File.WriteAllLines(timing,Csv(false));
+        Console.WriteLine("PASS session status veto, saved-on vs reset, torn files and matching brief and full off readback");
+    }
     internal static void AfterRequest(Game game,string binding){
         DateTime start=Launch.ToUniversalTime();
         string dir=Directory.CreateDirectory(game.At("rtx-encore-logs")).FullName;
@@ -94,6 +216,7 @@ static class SessionHistoryTests {
         Check(GenerationRequest.Record(game,binding,start.AddSeconds(-10))&&
             game.SessionProof(binding,CancellationToken.None).Contains("After the saved request"),"saved setting through launch verification");
         PostPlayTests.Encore(game,binding);
+        AfterOff(game,binding,dir,json);
         string manifest=game.Install.FileName,prior=File.ReadAllText(manifest);
         try{
             DiscoveryTests.Manifest(manifest,"102");
@@ -131,7 +254,7 @@ static class SessionHistoryTests {
                 var anchor=Compare.Anchor(stream,size);
                 Check(SessionHistory.Block(stream,0,(int)size,CancellationToken.None).Single()=="complete","torn tail");
                 File.AppendAllText(file," append");
-                SessionHistory.VerifyStream(stream,size,anchor);
+                Check(!SessionHistory.VerifyStream(stream,size,anchor),"appended stream cannot confirm the final interval");
                 File.Move(file,file+".old");
                 File.Copy(file+".old",file);
                 try{SessionHistory.VerifyStream(stream,size,anchor);throw new Exception("Replacement accepted");}catch(IOException){}
@@ -157,6 +280,7 @@ static class SessionHistoryTests {
         Check(lower.TargetPercent==100&&lower.Target==165,"report uses the observed game target");
         var mixed=SessionHistory.Parse(Owner(),Log(true),Csv(true),false,CancellationToken.None,240);
         CheckEvidence(normal,mixed);
+        OffEvidence();
         CheckFiles();
         Check(mixed.Hitches==8&&mixed.Events.Length==5&&!mixed.Partial,"excludes focus, 1x and transitions");
         Check(mixed.CommonFactor==0&&mixed.WorstEvents.Length==5&&mixed.WorstEvents[0].Contains("240.0 ms")&&mixed.WorstEvents[1]==mixed.Events[0],"worst vs newest and mixed factor");

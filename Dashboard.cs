@@ -20,7 +20,7 @@ sealed class SessionChart {
     public double Real,Estimated,Tail,Low;
     public int Min,Max,Hitches;
     public double Worst;
-    public string Mode {get{return Min!=Max?"Mixed "+Min+"–"+Max+"×":Max==1?"1×  ·  No generation":Max+"× generation";}}
+    public string Mode {get{return Min!=Max?"Mixed "+Min+"–"+Max+"×":Max+"× sample";}}
     public List<double> Values=new List<double>();
     public static SessionChart Read(Game g,Live current,Insights scene=null,bool running=true){
         string file=g.At(@"rtx-encore-logs\rtx-encore_perf.csv");
@@ -626,8 +626,8 @@ partial class Deck {
                 graphNote.Text=isLive?"Keep the game in focus.":"Monitoring can run in the tray.";hitches.Text=lows.Text=tail.Text="";
             }
             var gen=isLive?live.frameGeneration:null;
-            fg.Text=gen==null?mode:gen.state!="active"?"Off in game":(gen.mode=="dynamic"?"Dynamic":"Active")+(gen.multiplier.HasValue?"  ·  "+gen.multiplier+"×":"");
-            fg.Foreground=gen!=null&&gen.state=="active"?Green:White;
+            fg.Text=isLive?live.GenerationLabel():mode;
+            fg.Foreground=gen!=null&&gen.state=="active"&&gen.multiplier>=2&&gen.multiplier<=6?Green:White;
             var up=live==null?null:live.superResolution;
             string model=isLive&&up!=null?up.preset:null;
             sr.Text=String.IsNullOrWhiteSpace(model)?request=="GAME"?"Game default":request+" requested":model.ToUpperInvariant();

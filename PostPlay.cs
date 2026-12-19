@@ -163,6 +163,7 @@ sealed class PostPlay {
                     catch(Exception ex){if(Game.DiskFault(ex))throw;result.Evidence="Saved DLSS FG request could not be confirmed.";}
                 }
             }catch(OperationCanceledException){throw;}
+            catch(SessionHistory.Insufficient ex){result.TimingIncomplete=true;result.Warning=ex.Message;}
             catch(Exception ex){
                 if(Game.DiskFault(ex))throw;
                 result.TimingIncomplete=true;

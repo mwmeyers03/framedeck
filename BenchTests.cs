@@ -316,7 +316,7 @@ class BenchTests {
         Check(good!=null&&good.Real==50&&good.Estimated==200&&good.Tail==20&&good.Low==50&&good.Mode.StartsWith("4×"),"timing preview");
         string single=String.Join("\n",lines).Replace("4,Ada","1,Ada");
         var off=SessionChart.Parse(new StringReader(single));
-        Check(off.Estimated==off.Real&&off.Mode.Contains("No generation"),"unmultiplied menu sample");
+        Check(off.Estimated==off.Real&&off.Mode=="1× sample","unmultiplied menu sample does not establish FG off");
         lines[720]=lines[720].Replace("4,Ada","1,Ada");
         Check(SessionChart.Parse(new StringReader(String.Join("\n",lines))).Mode.Contains("Mixed"),"mixed FG");
         lines[750]="bad";

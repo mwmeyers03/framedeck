@@ -76,10 +76,15 @@ static class GenerationRequest {
     internal static string Describe(DateTime? saved,DateTime? launch,SessionHistory report){
         if(saved.HasValue&&(!launch.HasValue||launch.Value<=saved.Value))
             return "DLSS FG requested. Waiting for matching timings from a later launch.";
-        if(!launch.HasValue||report==null||report.ObservedFactor<2)
-            return "No sustained foreground FG confirmed. Check again after playing.";
-        string when=saved.HasValue?"After the saved request":"Session history";
-        return when+" · "+launch.Value.ToLocalTime().ToString("g")+" · "+report.ObservedFactor+"× FG observed for "+
+        if(!launch.HasValue||report==null)return "Waiting for matching Encore session files.";
+        string when=(saved.HasValue?"After the saved request":"Session history")+" · "+launch.Value.ToLocalTime().ToString("g")+" · ";
+        if(report.OffSeconds>0){
+            string earlier=report.ObservedFactor>=2?"Earlier, "+report.ObservedFactor+"× FG was observed. ":"";
+            return when+earlier+"Encore reported FG off for "+Math.Floor(report.OffSeconds).ToString(Culture)+
+                " s near the end of this sample. Focused time may include menus. Check the FG overlay during gameplay.";
+        }
+        if(report.ObservedFactor<2)return "No sustained foreground FG confirmed. Keep the game in focus past startup and check again.";
+        return when+report.ObservedFactor+"× FG observed for "+
             Math.Floor(report.ObservedSeconds).ToString(Culture)+" s in focus. "+
             (report.LaterChange?"Later samples changed. ":"")+"May include menus.";
     }

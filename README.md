@@ -12,6 +12,14 @@ Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
 
+## Version 52 · Check what happened after requesting frame generation
+
+**Game setup** and **Session report** can now show when Encore explicitly reported frame generation off near the end of a focused sample. If an earlier stretch had sustained generation, the report keeps both observations. FPS and hitch statistics cover only qualifying generated intervals. A session with only off evidence shows no FPS estimate.
+
+* FrameDeck requires an off status, consecutive focused samples reporting FG off at 1×, and matching 1× frame records from the same launch. At least 13 seconds must overlap after startup and transition margins. A single live sample, dynamic idle, unknown modes, changing files or missing fields cannot establish a sustained off interval.
+* A saved request is linked only when the verified setting still matches and the launch happened later. If the preference changed, FrameDeck shows session history separately. The check cannot tell who changed a setting, whether the game ignored it or what the monitor displayed. Focused samples can include unmarked menus.
+* The live card distinguishes an off sample from an unavailable or uncertain state. The report never switches generators or edits settings.
+
 ## Version 51 · See what is holding up a Rebirth override
 
 Open **Game setup → Check files** for Final Fantasy VII Rebirth. FrameDeck now explains which requirement is missing for its experimental Engine.ini override. The check distinguishes a different Steam build, an unexpected game or Streamline folder, a missing or ambiguous player profile and an unrecognized or locked FFVIIHook file.

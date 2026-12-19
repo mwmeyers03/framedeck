@@ -74,9 +74,20 @@ using System.Windows.Forms;
         if(fg==null)return "Waiting for frame generation data";
         return "Frame generation   /   "+fg.mode+"   /   "+fg.state+(fg.multiplier.HasValue?"   /   "+fg.multiplier.Value+"×":"");
     }
+    internal string GenerationLabel(){
+        var fg=frameGeneration;
+        if(fg==null)return "Waiting for data";
+        if(fg.state=="active")return (fg.mode=="dynamic"?"Dynamic":"Active")+
+            (fg.multiplier.HasValue&&fg.multiplier>=1&&fg.multiplier<=6?"  ·  "+fg.multiplier+"×":"");
+        if(OffWindow.ReportedOff(this))return "Off in sample";
+        return fg.state=="unavailable"?"Unavailable":"Unverified";
+    }
     public string Guidance(Game game){
         if(smoothMotion!=null&&smoothMotion.state=="active")return "Turn Smooth Motion off before using Dynamic FG.";
-        if(frameGeneration!=null&&frameGeneration.state=="off")return "FG is off in this sample. Check the game's DLSS Frame Generation setting during gameplay.";
+        if(OffWindow.ReportedOff(this))return "Encore reports FG off in this sample. Check the overlay during gameplay.";
+        if(frameGeneration!=null&&frameGeneration.state!="active")return "Frame generation is unconfirmed. Check Session report after focused play.";
+        if(frameGeneration!=null&&frameGeneration.multiplier==1)
+            return "This sample is at 1×. A single reading can’t establish whether FG is off. Check Session report after focused play.";
         if(superResolution!=null&&superResolution.output!=null&&superResolution.output.Length==2){
             int[] output=superResolution.output,render=superResolution.render;
             if(output[1]<=900)return "The game is outputting "+output[1]+"p. Check the game's display resolution and selected monitor.";
