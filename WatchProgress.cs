@@ -63,7 +63,10 @@ sealed partial class InstallWatch {
             foreach(string key in resume){checkedFG.Remove(key);attempts.Remove(key);expedite.Add(key);}
             // Check sooner grants one retry. Keep other games ahead of a
             // repeatedly failing build and restore the delay if it fails again.
-            foreach(string key in expedite)backoff.Remove(key);
+            foreach(string key in expedite){
+                backoff.Remove(key);
+                if(LastSweep!=null)LastSweep.Forget(key);
+            }
             resume.Clear();expedite.Clear();
         }
         foreach(string key in backoff.Keys.Where(k=>backoff[k]<=now||!keys.Contains(k)).ToList())backoff.Remove(key);
@@ -88,6 +91,7 @@ sealed partial class InstallWatch {
         return "Setup pending. Waiting for games or active scaling to close.";
     }
     internal void Completed(string key){
+        if(LastSweep!=null)LastSweep.Forget(key);
         checkedFG.Add(key);
         attempts.Remove(key);backoff.Remove(key);
         lock(noticeGate)notices.Remove(key);

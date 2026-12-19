@@ -12,6 +12,14 @@ Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
 
+## Version 48 · Fewer repeated settings reads
+
+Game watch checks for new graphics files on every inventory pass. For up to 256 eligible installations, it can reuse a recent result when no edit is due and the files still match. It checks file identity, size, timestamps, access, relevant defaults and active backup records. The cache stays in memory. No file contents or paths are saved to disk by this feature.
+
+* An expired entry gets a fresh check on the next pass. An in-place edit that preserves file metadata can take up to two minutes plus the next poll to appear. **Game setup → Check files** reads the current files immediately. Setup and rollback always use fresh checks.
+* In **Settings**, hover over the last Game watch check to see how many results were reused and how many checks ran again. A reused result still involves directory and file metadata checks.
+* For supported FFVII Rebirth layouts, FrameDeck searches the existing hook file in small blocks and stops when it finds the identifying marker. This check neither loads nor installs the hook. A matching marker alone cannot confirm activation.
+
 ## Version 47 · Automatic refresh after play
 
 Leave **Game setup** or **Session report** open while you play. For a checked, eligible installation, the visible page detects when the game closes, waits for two matching file checks and updates in place. If you hide FrameDeck, checks for this page resume when you return. The report keeps your **Worst** or **Recent** selection. **Refresh** still takes an immediate snapshot during play.

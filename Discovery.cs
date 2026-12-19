@@ -195,13 +195,14 @@ partial class Game {
     internal static bool X64(string path,bool dll){
         if(!SteamInstall.Regular(path))return false;
         CheckPath(Path.GetDirectoryName(path));
-        using(var r=new BinaryReader(File.OpenRead(path))){
-            var s=r.BaseStream;if(s.Length<128||r.ReadUInt16()!=0x5a4d)return false;
-            s.Position=60;int offset=r.ReadInt32();if(offset<64||offset>s.Length-26)return false;
-            s.Position=offset;if(r.ReadUInt32()!=0x4550||r.ReadUInt16()!=0x8664)return false;
-            s.Position=offset+22;int flags=r.ReadUInt16();
-            return (flags&2)!=0&&((flags&8192)!=0)==dll&&r.ReadUInt16()==0x20b;
-        }
+        using(var r=new BinaryReader(File.OpenRead(path)))return X64(r,dll);
+    }
+    internal static bool X64(BinaryReader r,bool dll){
+        var s=r.BaseStream;if(s.Length<128||r.ReadUInt16()!=0x5a4d)return false;
+        s.Position=60;int offset=r.ReadInt32();if(offset<64||offset>s.Length-26)return false;
+        s.Position=offset;if(r.ReadUInt32()!=0x4550||r.ReadUInt16()!=0x8664)return false;
+        s.Position=offset+22;int flags=r.ReadUInt16();
+        return (flags&2)!=0&&((flags&8192)!=0)==dll&&r.ReadUInt16()==0x20b;
     }
     static bool SamePath(string a,string b){return String.Equals(a,b,StringComparison.OrdinalIgnoreCase);}
     internal string LaunchTarget(){

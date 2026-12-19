@@ -9,8 +9,8 @@ using System.Text.RegularExpressions;
 static class GameFrameSettings {
     const string Native="native-game-fg.txt",OptIn="Enable signed native DLSS FG settings v1";
     const string Pause="pause-game-fg.txt",OptOut="Keep automatic game preferences off v1";
-    internal static bool Automatic(string home){
-        var preference=AutoInstall.Load(home);
+    internal static bool Automatic(string home){return Automatic(home,AutoInstall.Load(home));}
+    internal static bool Automatic(string home,AutoInstall.Preference preference){
         return preference.Full&&(preference.External?
             Hardware.Current.Native&&ScalingApp.Enabled(home,Native,OptIn):
             !Game.Exists(Path.Combine(home,Pause)));
@@ -181,10 +181,10 @@ static class GameFrameSettings {
             entry.Key==null||entry.Problem!=""?FgSetting.Unsupported:entry.Enabled?FgSetting.Saved:
             pending?FgSetting.Ready:FgSetting.Preserved;
     }
-    internal static FgSetting Observe(Game g,string home){
+    internal static FgSetting Observe(Game g,string home,string[] files=null){
         if(!Known(g)||AutoInstall.GraphicsHeld(home,g))return FgSetting.Unchecked;
         if(!Control(g)){
-            var entry=GraphicsSwitch.Find(g);
+            var entry=files==null?GraphicsSwitch.Find(g):GraphicsSwitch.Find(g,files);
             return State(entry,GraphicsSwitch.Pending(entry,g.AppId));
         }
         if(!File.Exists(ControlFile))return FgSetting.WaitingFile;

@@ -774,7 +774,10 @@ partial class Deck {
         healthDetail.Text=diskStopped?"Check your drives before scanning again.":steamWatch==null?"Turn on Watch Steam installs below to check for new games in the background.":
             health.Failed||health.Overdue(DateTime.UtcNow)?health.Summary():
             health.Checks==0?"Waiting for the first library check.":"Last checked "+health.Last.ToLocalTime().ToString("t")+"    ·    "+(WatchingStores?"Steam and other launchers":"Steam only");
-        healthDetail.ToolTip=health.Summary();
+        var sweep=steamWatch==null?null:steamWatch.LastSweep;
+        string detail=sweep==null||diskStopped||health.Failed?"":sweep.Summary;
+        healthDetail.ToolTip=health.Summary()+(detail==""?"":"\n"+detail);
+        AutomationProperties.SetHelpText(healthDetail,(string)healthDetail.ToolTip);
         foreach(var pair in healthButtons){
             int count=games.Count(g=>HealthMatch(g,pair.Key));
             var button=pair.Value;

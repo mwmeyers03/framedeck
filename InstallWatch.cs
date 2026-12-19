@@ -132,14 +132,17 @@ sealed partial class InstallWatch {
         return result;
     }
     readonly HashSet<string> checkedFG=new HashSet<string>();
-    internal bool Revisit(string home,Game g,Dictionary<string,WatchNotice> findings=null){
+    internal volatile SettingsSweep LastSweep;
+    internal bool Revisit(string home,Game g,Dictionary<string,WatchNotice> findings=null,SettingsSweep sweep=null){
         if(!g.FoundFG||!Includes(g)||g.Deferred||!g.Info.Eligible||g.Ambiguous||g.Blocked||g.Incomplete||
             g.TuningPaused||AutoInstall.Held(home,g)||g.Install.Id!=g.AppId||g.Info.Id!=g.AppId)return false;
         if(GameFrameSettings.RouteAvailable(g,Hardware.Current)){
             // First-run files can appear only after exit. A backup records an applied choice.
             try{
-                if(!GameFrameSettings.Automatic(home))return false;
-                var observed=GameFrameSettings.Observe(g,home);
+                // Only the inventory poll can reuse a non-actionable result.
+                // Scan calls this again with no sweep before it considers edits.
+                if(sweep==null&&!GameFrameSettings.Automatic(home))return false;
+                var observed=sweep==null?GameFrameSettings.Observe(g,home):sweep.Observe(LastSweep,g,home);
                 if(observed==FgSetting.Ready)return true;
                 if(findings!=null&&observed!=FgSetting.Unchecked&&g.FGState!=FgSetting.Unchecked&&g.FGState!=observed)
                     findings[g.Install.Key]=WatchNotice.SettingsChanged;
@@ -161,12 +164,14 @@ sealed partial class InstallWatch {
         var current=valid.ToDictionary(x=>x.Id);
         var keys=new HashSet<string>(valid.Select(x=>x.Key));
         var findings=new Dictionary<string,WatchNotice>();
-        BeginCheck(keys,DateTime.UtcNow);
+        var now=DateTime.UtcNow;
+        BeginCheck(keys,now);
         // A renderer can be generated after setup or return to a previous FG mode.
         // Reconcile that listing even if this exact build was seen on a prior launch.
         var missed=new HashSet<string>();
         var consent=home==null?null:AutoInstall.Load(home);
-        bool revisit=consent!=null&&consent.Full&&(!consent.External||GameFrameSettings.Automatic(home));
+        var sweep=new SettingsSweep(this,home,consent,now);
+        bool revisit=consent!=null&&consent.Full&&(!consent.External||sweep.Automatic);
         if(inventory!=null)foreach(var g in inventory){
             if(g.Install==null||g.Install.Id==null)continue;
             SteamInstall build;
@@ -177,13 +182,14 @@ sealed partial class InstallWatch {
                     findings[key]=WatchNotice.BuildChanged;
                 continue;
             }
-            if(revisit&&Done.Contains(key)&&prior.Contains(key)&&!backoff.ContainsKey(key)&&Revisit(home,g,findings))
+            if(revisit&&Done.Contains(key)&&prior.Contains(key)&&!backoff.ContainsKey(key)&&Revisit(home,g,findings,sweep))
                 missed.Add(key);
         }
         var due=valid.Where(x=>prior.Contains(x.Key)&&!backoff.ContainsKey(x.Key)&&(!Done.Contains(x.Key)||missed.Contains(x.Key)||
             inventory!=null&&x.Launcher!=null&&x.Launcher.Store=="RecompLauncher"&&
             !inventory.Any(g=>g.Recomp&&g.Install.Key==x.Key))).ToList();
         prior.Clear();prior.UnionWith(keys);
+        LastSweep=sweep;
         Publish(due,findings);
         return due;
     }

@@ -60,13 +60,14 @@ static partial class GraphicsSwitch {
         // Stop at the first candidate. The normal reader validates the set.
         return Files(Folders(g),budget).Any();
     }
-    internal static IEnumerable<string> Files(IEnumerable<string> folders,int budget=Int32.MaxValue){
+    internal static IEnumerable<string> Files(IEnumerable<string> folders,int budget=Int32.MaxValue,Action<string> visit=null){
         int count=0;
         foreach(string dir in folders.Distinct(StringComparer.OrdinalIgnoreCase)){
             if(!Directory.Exists(dir))continue;
             Game.CheckPath(dir);
             foreach(string file in Directory.EnumerateFiles(dir)){
                 if(--budget<0)throw new IOException("Too many files for a quick settings check.");
+                if(visit!=null)visit(file);
                 bool engine=Path.GetFileName(file).Equals("Engine.ini",StringComparison.OrdinalIgnoreCase)&&
                     Regex.IsMatch(dir,@"(?i)\\Saved\\Config\\Windows(?:NoEditor|Client)?$");
                 if(!engine&&(!names.Contains(Path.GetFileNameWithoutExtension(file))||
@@ -175,7 +176,9 @@ static partial class GraphicsSwitch {
         return found??first??new MatchFile{Problem="Waiting for a supported graphics file. Some games create one on first exit."};
     }
     internal static MatchFile Find(Game g){
-        var files=Files(Folders(g)).ToArray();
+        return Find(g,Files(Folders(g)).ToArray());
+    }
+    internal static MatchFile Find(Game g,string[] files){
         var entry=Find(files);
         if(entry.Key!=null&&Normalize(entry.Key)=="rstreamlinedlssgenable"&&!CanRestore(entry,g.AppId)){
             if(!Eq(Path.GetFileName(entry.Path),"Engine.ini")||!Eq(entry.Section,ConsoleSection)||

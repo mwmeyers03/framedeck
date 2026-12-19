@@ -251,6 +251,7 @@ static class DiscoveryTests {
             Check(!watch.Changes(builds,games,home).Any()&&watch.Notice(install.Key)==WatchNotice.SettingsChanged&&
                 g.FGState==FgSetting.WaitingFile,"watch observes without mutating the visible profile");
             PostPlayTests.Native(g,user,home,watch);
+            SettingsSweepTests.Native(g,home,user,defaults,section);
             using(var blocked=File.Open(user,FileMode.Open,FileAccess.Read,FileShare.None)){
                 Check(!watch.Changes(builds,games,home).Any()&&watch.Notice(install.Key)==WatchNotice.Unreadable,"locked settings have an explanation");
             }
@@ -421,6 +422,7 @@ static class DiscoveryTests {
             File.WriteAllText(path,input);
             Check(GameFrameSettings.Observe(control,home)==FgSetting.Ready,"CONTROL observed switch off");
             GameFrameSettings.RequireExternalClear(control);
+            SettingsSweepTests.Control(control,input,expected);
             Console.WriteLine("PASS CONTROL watch validates the graphics schema, target, upscaler and competing generator");
         }finally{GameFrameSettings.ControlFile=previous;}
         Console.WriteLine("PASS DLSS settings, rollback, stale writes and actual frame generation evidence");

@@ -122,11 +122,40 @@ static partial class GraphicsSwitch {
         // The default hook filename can also belong to unrelated software.
         // Require an identifying marker as well. Never load or install a DLL.
         string file=g.At("xinput1_3.dll");
-        if(!SteamInstall.Regular(file)||new FileInfo(file).Length>8388608||!Game.X64(file,true))return false;
-        var bytes=File.ReadAllBytes(file);
-        return Encoding.ASCII.GetString(bytes).IndexOf("FFVIIHook",StringComparison.OrdinalIgnoreCase)>=0||
-            Encoding.Unicode.GetString(bytes).IndexOf("FFVIIHook",StringComparison.OrdinalIgnoreCase)>=0||
-            Encoding.Unicode.GetString(bytes,1,bytes.Length-1).IndexOf("FFVIIHook",StringComparison.OrdinalIgnoreCase)>=0;
+        if(!SteamInstall.Regular(file))return false;
+        Game.CheckPath(g.Dir);
+        using(var r=new BinaryReader(File.OpenRead(file))){
+            if(r.BaseStream.Length>8388608||!Game.X64(r,true))return false;
+            r.BaseStream.Position=0;
+            return HookMarker(r.BaseStream);
+        }
+    }
+    const string HookName="ffviihook";
+    static bool MarkerAt(byte[] bytes,int start,int end,int stride){
+        if(start+stride*HookName.Length>end)return false;
+        for(int j=0;j<HookName.Length;j++,start+=stride)
+            if((bytes[start]|32)!=HookName[j]||stride==2&&bytes[start+1]!=0)return false;
+        return true;
+    }
+    // ASCII and little-endian UTF-16 at either alignment, including a
+    // marker split across reads. No full DLL allocation or string decoding.
+    internal static bool HookMarker(Stream file){
+        long length=file.Length;
+        if(length<HookName.Length||length>8388608)return false;
+        int overlap=2*HookName.Length-1,carry=0;
+        byte[] bytes=new byte[32768+overlap];
+        long left=length;
+        while(left>0){
+            int n=file.Read(bytes,carry,(int)Math.Min(32768L,left));
+            if(n==0)return false;
+            left-=n;
+            int end=carry+n;
+            for(int i=0;i<=end-HookName.Length;i++)
+                if((bytes[i]|32)=='f'&&(MarkerAt(bytes,i,end,1)||MarkerAt(bytes,i,end,2)))return file.Length==length;
+            carry=Math.Min(overlap,end);
+            Buffer.BlockCopy(bytes,end-carry,bytes,0,carry);
+        }
+        return false;
     }
     internal static MatchFile Missing(Game g,string[] files,MatchFile fallback){
         if(files.Length==1&&g.AppId!="2909400"&&DisplayFile(files[0]))return DisplayDefault(g,files[0])??fallback;
