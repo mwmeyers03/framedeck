@@ -282,6 +282,9 @@ static class DiscoveryTests {
             var ls=new Lossless(file);
             var link=ls.InspectLink(g);
             Check(!link.Ready&&link.Issue.Contains("Undo DLSS FG"),"warn for an existing LSFG profile. "+link.Issue);
+            g.AutoScaleScope=true;
+            Check(!ls.MatchesHint(g,new ScalingLink{File=exe,Target=240,ExternalOnly=true}),"foreground hint cannot override saved FG");
+            g.AutoScaleScope=false;
             Reject(()=>ls.Edit(g,exe,240,false,true),"LSFG write while DLSS FG is on");
             ls.Edit(g,exe,0,true);
             Check(ls.OwnedPath(g)==null&&!ls.Saved,"removing a conflicting profile is still possible");

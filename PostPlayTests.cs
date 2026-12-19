@@ -113,6 +113,23 @@ static class PostPlayTests {
         Check(File.ReadAllText(user)==old&&Directory.GetFiles(Path.GetDirectoryName(user)).Length==1,"no edit or backup");
         Console.WriteLine("PASS native post-play readback, exact notice, cancellation, scope and changed runtime");
         Siblings(g,user,home);
+        var check=new PreferenceAudit(g,watch);
+        var prior=g.Preference;
+        var state=g.FGState;
+        check.Read(CancellationToken.None);
+        Check(!check.Failed&&check.Result.State==FgSetting.Saved&&g.Preference==prior,"health read is isolated");
+        Check(!check.Apply(new InstallWatch())&&check.Apply(watch)&&!check.Apply(watch),"accept only one current selection");
+        Check(SetupResult.Describe(g,Hardware.Current,null).Group==SetupGroup.Configured,"native saved preference grouped");
+        g.Info.Protected=true;
+        Check(!PreferenceAudit.Eligible(g),"never audit protected games");
+        g.Info.Protected=false;
+        g.Preference=prior;g.FGState=state;
+        using(var token=new CancellationTokenSource()){
+            token.Cancel();
+            try{new PreferenceAudit(g,watch).Read(token.Token);throw new Exception("expected cancelled audit");}
+            catch(OperationCanceledException){}
+        }
+        Console.WriteLine("PASS library-wide preference audit, watch replacement, snapshot isolation, cancellation and scope");
         var previous=g.Install;
         try{
             foreach(var store in new[]{"Epic","GOG"}){

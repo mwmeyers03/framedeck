@@ -13,6 +13,7 @@ static class MonitorHealthTests {
     }
     static void Check(bool result,string label){if(!result)throw new Exception("Game watch: "+label);}
     internal static void Run(){
+        Check(System.Diagnostics.FileVersionInfo.GetVersionInfo(typeof(Deck).Assembly.Location).FileBuildPart==Deck.BuildNumber,"release version metadata matches monitor");
         var linked=new Game{Scaling=new ScalingLink{File="game.exe"}};
         Check(Deck.HealthMatch(linked,15)&&!Deck.HealthMatch(linked,14),"matched filter");
         linked.Scaling.NeedsProof=true;

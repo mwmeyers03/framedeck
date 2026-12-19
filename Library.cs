@@ -52,6 +52,7 @@ partial class Deck : Form {
         if(!busy&&indexed!=games)Filter();else FollowGame();
     }
     void MinimizeDeck(){
+        if(auditToken!=null)auditToken.Cancel();
         CancelLaunch();
         if(typing!=null&&typing.IsEnabled){typing.Stop();indexed=null;}
         tray.Visible=true;Hide();
@@ -77,6 +78,7 @@ partial class Deck : Form {
     void HaltMonitoring(){
         scalingStartup=scalingQueued=false;scalingRetry=DateTime.MaxValue;
         GameArt.Stop();diskStopped=true;MarkWatchReady(false);CancelReads();updatePage=null;
+        if(view!=null&&page==HealthPage)LibraryHealth();
         Notify("Disk error. Monitoring stopped. Exclude the affected drive before scanning again.");
     }
     void WatchGame(object sender,EventArgs e){
@@ -229,6 +231,7 @@ partial class Deck : Form {
         FormClosing+=delegate(object sender,FormClosingEventArgs e){if(busy&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;Notify("Wait for the scan to finish before closing.");}};
         var menu=new ContextMenuStrip{BackColor=PanelColor,ForeColor=Color.White,ShowImageMargin=false,Font=new Font("Segoe UI",10),Renderer=new TrayTheme()};
         menu.Items.Add("Open FrameDeck",null,delegate{RestoreDeck();});
+        menu.Items.Add("Setup health",null,delegate{RestoreDeck();Navigate(HealthPage);});
         menu.Items.Add("Open Lossless Scaling",null,delegate{OpenScalingApp();});
         menu.Items.Add("Game watch & settings",null,delegate{RestoreDeck();OpenSettings(0);});
         menu.Items.Add("RecompLauncher sessions",null,delegate{RestoreDeck();ShowRecomp();});
@@ -250,6 +253,7 @@ partial class Deck : Form {
         tray.BalloonTipClicked+=delegate{RestoreDeck();};
         Resize+=delegate{if(WindowState==FormWindowState.Minimized)CancelLaunch();else if(Visible)tray.Visible=false;};
         watch.Tick+=WatchGame;
+        FormClosed+=delegate{StopAudit();};
         FormClosed+=delegate{GameArt.Stop();rendererWatch.Dispose();StopWake();MarkWatchReady(false);CancelReads();if(typing!=null)typing.Stop();watch.Dispose();tray.Visible=false;tray.Dispose();menu.Dispose();};
         if(!playNow)RefreshDetails();
         Action startup=delegate{
@@ -644,6 +648,10 @@ partial class Deck : Form {
     }
     [STAThread] public static void Main(){
         var args=Environment.GetCommandLineArgs().Skip(1).ToArray();
+        if(args.Contains("--version")){
+            if(args.Length!=1){Environment.ExitCode=2;return;}
+            Console.WriteLine("FrameDeck "+BuildNumber);return;
+        }
         if(args.Length==1&&args[0]=="--list-launchers"){
             foreach(var name in LaunchPadApps.Find().Keys)Console.WriteLine(name);
             return;

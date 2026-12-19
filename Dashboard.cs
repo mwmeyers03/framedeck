@@ -420,7 +420,13 @@ partial class Deck {
         }
     }
     void UpdateDashboard(){
-        try{if(page==2){RefreshHealth();return;}if(diskStopped)return;if(page==0){if(refreshLog!=null)refreshLog();if(updatePage!=null)updatePage();}else if(page==1)UpdateLaunchers();}
+        try{
+            if(page==HealthPage){if(refreshHealthRows!=null)refreshHealthRows();return;}
+            if(page==2){RefreshHealth();return;}
+            if(diskStopped)return;
+            if(page==0){if(refreshLog!=null)refreshLog();if(updatePage!=null)updatePage();}
+            else if(page==1)UpdateLaunchers();
+        }
         catch(Exception ex){Notify(ex.Message);if(Game.DiskFault(ex))HaltMonitoring();}
     }
     static string SizeLabel(int[] size){return size!=null&&size.Length==2?size[0]+" × "+size[1]:"—";}
@@ -808,8 +814,10 @@ partial class Deck {
         HealthButton(totals,0,VerifiedFilter,"Encore verified","Verified installation files. Check in-game activation during play.",Green);
         HealthButton(totals,1,MatchedFilter,"LSFG matched","A profile matches the game. Actual frame generation requires gameplay evidence.",Green);
         HealthButton(totals,2,WaitingFilter,"Needs gameplay","Play normally to let FrameDeck identify the rendering process.",Purple);
-        HealthButton(totals,3,ReviewFilter,"Needs review","See conflicting profiles, unverified installations and launcher errors.",Amber);
+        HealthButton(totals,3,ReviewFilter,"Install issues","See conflicting profiles, unverified installations and launcher errors.",Amber);
         RefreshHealth();
+        Gap(status,12);
+        Put(status,Btn("Review all games","\uE9D9",()=>Navigate(HealthPage)));
         Put(globalBody,Box(controls,22));
         SettingRow(controls,WatchGuide.Auto,setup.Invalid?"Saved preference unreadable or outdated. Enable Auto setup to review and replace it.":setup.Enabled&&!setup.Full?"Legacy mode is enabled. Select On to upgrade or turn it off.":gpu.Legacy&&!setup.External?"Choose a frame generator and back up older NVIDIA plugins before updating eligible games on watched drives.":"Set up external profiles for eligible games. No mod download or game DLL changes.",setup.Enabled,()=>ToggleAuto(null,null),true);
         SettingRow(controls,WatchGuide.Steam,WatchDescription(),steamWatch!=null,ToggleWatch);

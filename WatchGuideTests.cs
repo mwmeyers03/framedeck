@@ -94,5 +94,40 @@ static class WatchGuideTests {
             Deck.Replacement(new[]{updated,Sample()},g)==null,"only unique replacement");
         Console.WriteLine("PASS Game watch links, independent pauses and selection identity");
     }
-    internal static void Run(){Queue();Routing();Holds();}
+    internal static void Run(){Queue();Routing();Holds();HealthGroups();}
+    static void HealthGroups(){
+        var g=Sample();
+        var old=Hardware.Current;
+        try{
+            var gpu=Hardware.Current=Hardware.Classify("NVIDIA GeForce RTX 3080");
+            Func<SetupResult> read=()=>SetupResult.Describe(g,gpu,null);
+            g.Install.FileName="fixture.acf";g.Name="Fixture";
+            g.External="LSFG Adaptive";g.Scaling=new ScalingLink{File="fixture.exe",Target=240,Shared=true};
+            Check(read().Group==SetupGroup.Configured&&read().CanPlay&&read().Title.Contains("240"),"profile and play action");
+            g.Scaling.NeedsProof=true;
+            Check(read().Group==SetupGroup.Play,"unverified renderer");
+            g.FGState=FgSetting.Conflict;
+            Check(read().Group==SetupGroup.Review&&!read().CanPlay,"conflict before renderer");
+            g.FGState=FgSetting.Saved;g.Scaling.NeedsProof=false;
+            Check(read().Group==SetupGroup.Review&&read().Title.Contains("Two"),"stacking warning");
+            g.FGState=FgSetting.Unchecked;g.Info.Protected=true;g.FoundFG=true;
+            gpu=Hardware.Current=Hardware.Classify("NVIDIA GeForce RTX 5060");
+            Check(read().Group==SetupGroup.Review&&!read().CanPlay,"restricted native and LSFG startup mismatch");
+            g.FoundFG=false;
+            Check(read().Group==SetupGroup.Configured&&read().Detail.Contains("publisher"),"protected external only");
+            g.Info.Protected=false;
+            Check(SetupResult.Describe(g,gpu,WatchNotice.BuildChanged).Group==SetupGroup.Review,"changed build");
+            Check(SetupResult.Describe(g,gpu,null,true).Group==SetupGroup.Review,"failed audit");
+            gpu=Hardware.Current=Hardware.Classify("Intel UHD","NVIDIA GeForce RTX 5060");
+            Check(read().Group==SetupGroup.Review,"hybrid routing");
+            g.External="";g.Scaling=null;
+            foreach(var name in new[]{"AMD Radeon RX 7900 XT","Intel Arc A770"}){
+                gpu=Hardware.Current=Hardware.Classify(name);
+                Check(read().Group==SetupGroup.Other&&!read().CanPlay&&read().Detail.Contains(gpu.Family==GpuFamily.Arc?"XeSS":"FSR"),"vendor guidance");
+            }
+            g.Deferred=true;
+            Check(read().Group==SetupGroup.Other&&!read().CanPlay&&!SetupResult.Include(Sample("993090")),"cached and helper separation");
+        }finally{Hardware.Current=old;}
+        Console.WriteLine("PASS setup health across GPU families, conflicts, verified launch routes, protected and cached entries");
+    }
 }

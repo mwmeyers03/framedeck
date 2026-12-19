@@ -6,11 +6,27 @@ A Windows game library, graphics compatibility and performance helper. Runs loca
 
 *Sample library and simulated performance data. [See the Launchers page](launchers-preview.png).*
 
+## Download for Windows
+
+[Download FrameDeck.exe](https://github.com/mwmeyers03/framedeck/releases/latest/download/FrameDeck.exe) · [Release notes and SHA-256](https://github.com/mwmeyers03/framedeck/releases/latest)
+
+Keep **FrameDeck.exe** in one permanent folder and point shortcuts there. Exit FrameDeck from its tray menu before replacing that file. Windows may warn about an unsigned download. Verify the release hash before opening it. FrameDeck does not download or run updates in the background.
+
+## Version 58 · Setup health
+
+Open **Health** in the header or **Setup health** in the tray. Search by game, store or issue. **Review** surfaces conflicts and setup problems first. **Play once** identifies games that need a first launch or renderer detection. **Configured** means a saved selection or matched profile. Check the game or session report for actual generated frames. **Other** includes cached titles, manual choices and unsupported setups.
+
+**Check DLSS settings** reads supported preferences across verified offline installations while games are closed. It skips protected games and leaves game files untouched. The list also shows existing LSFG profile matches from the library. Open **Setup** for a particular game or use **Play** where a supported launch route is available.
+
+![FrameDeck Setup health with simulated library data](health-preview.png)
+
 ## Build
 
 Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit Windows with .NET Framework 4.x. Open **FrameDeck.exe** as a standard user. The build uses Windows' Framework C# compiler. No third-party binary or mod is included.
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
+
+Maintainers can follow the [release procedure](RELEASING.md) to update the same executable with a verified rollback copy.
 
 ## Version 57 · See when a second graphics file changes setup
 

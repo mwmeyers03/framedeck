@@ -227,6 +227,12 @@ static class ScalingTests {
             g.Info.LaunchFiles[0]="Start.exe";Check(!ready()&&g.Scaling.NeedsProof,"launcher needs foreground proof");
             g.AutoScaleScope=true;
             Check(Compare.AppHint(new[]{g},"Future.exe")==g&&!g.Scaling.Ready,"saved launcher hint does not grant renderer proof");
+            Check(new Lossless(file).MatchesHint(g,g.Scaling),"fresh renderer hint");
+            profile.SetElementValue("LSFG3Target","120");doc.Save(file);
+            Check(!new Lossless(file).MatchesHint(g,g.Scaling),"reject stale target even without timestamp comparison");
+            profile.SetElementValue("LSFG3Target","240");doc.Save(file);
+            Check(new Lossless(file).MatchesHint(g,g.Scaling),"target restored");
+            Console.WriteLine("PASS fresh LSFG renderer hints reject changed targets without granting renderer proof");
             g.AutoScaleScope=false;
             g.Info.LaunchFiles[0]="Future.exe";
             g.Info.Protected=true;Check(!ready(),"protected");g.Info.Protected=false;

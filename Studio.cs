@@ -256,6 +256,7 @@ partial class Deck {
         navigation.Add(Put(tabs,Btn("Library","\uE8F1",()=>Navigate(0))));
         navigation.Add(Put(tabs,Btn("Launchers","\uECAA",()=>Navigate(1))));
         navigation.Add(Put(tabs,Btn("Settings","\uE713",()=>Navigate(2))));
+        navigation.Add(Put(tabs,Btn("Health","\uE9D9",()=>Navigate(HealthPage))));
         foreach(var b in navigation)PageLink(b,false,true);
         var tools=Get<StackPanel>("utilities");
         var scaling=Put(tools,Btn("LSFG","\uE8A7",OpenScalingApp,false,false,"Open Lossless Scaling via Steam. Existing Auto Scale rules can activate."));
@@ -265,7 +266,17 @@ partial class Deck {
         find.Background=Dark;find.BorderBrush=LineColor;find.Foreground=Muted;find.Padding=new Thickness(11,5,7,5);
         var key=Put((StackPanel)find.Content,Chip("Ctrl K",Muted,InkBrush("#252937")));
         key.Margin=new Thickness(17,0,0,0);key.Padding=new Thickness(6,2,6,2);
-        Put(tools,Btn("To tray","\uE896",MinimizeDeck,false,true,"Hide FrameDeck and keep monitoring")).Margin=new Thickness(6,0,0,0);
+        var hide=Put(tools,Btn("To tray","\uE896",MinimizeDeck,false,true,"Hide FrameDeck and keep monitoring"));
+        hide.Margin=new Thickness(6,0,0,0);
+        view.SizeChanged+=delegate{
+            bool roomy=view.ActualWidth>=1110;
+            ShowPart(key,roomy);
+            foreach(var button in new[]{find,hide}){
+                var row=(StackPanel)button.Content;
+                ShowPart(row.Children[1],roomy);
+                ((TextBlock)row.Children[0]).Margin=new Thickness(0,0,roomy?9:0,0);
+            }
+        };
         Get<Button>("clearFilter").Click+=delegate{if(!busy){filter=0;Filter();search.Focus();}};
         var side=Get<StackPanel>("libraryTools");
         scanning.Add(Put(side,Btn("","\uE72C",Scan,false,true,"Rescan selected drives (F5)")));
@@ -301,6 +312,7 @@ partial class Deck {
         if(pendingNotice!=null){Notify(pendingNotice);pendingNotice=null;}
     }
     void Navigate(int index){
+        if(page==HealthPage&&index!=page)StopAudit();
         if(index!=page)CancelLaunch();
         FlushSearch();CloseFind();
         bool revisit=page!=0&&index==0&&section==SetupTab;
@@ -311,6 +323,7 @@ partial class Deck {
         Get<ScrollViewer>("globalPage").ScrollToTop();
         if(index==1)LauncherPage();
         else if(index==2)SettingsPage();
+        else if(index==HealthPage)LibraryHealth();
         else if(Selected!=null&&profile!=Selected)RefreshDetails();
         else if(!busy&&Visible){
             if(revisit)Section(SetupTab,false);
@@ -322,7 +335,7 @@ partial class Deck {
         if(view==null)return;
         foreach(var b in scanning)b.IsEnabled=!busy;
         Get<Button>("clearFilter").IsEnabled=list.IsEnabled=search.IsEnabled=Get<StackPanel>("filters").IsEnabled=!busy;
-        if(page==2)SettingsPage();else if(page==1)LauncherPage();
+        if(page==2)SettingsPage();else if(page==1)LauncherPage();else if(page==HealthPage)LibraryHealth();
     }
     static string Fold(string phrase){
         return Regex.Replace((phrase??"").ToLowerInvariant(),@"[^\p{L}\p{N}]","");
@@ -452,6 +465,7 @@ partial class Deck {
             items.Add(Tuple.Create(new SearchKey("Open Longshot Launcher"),(Action)(()=>RunLongshot(true))));
         }
         items.Add(Tuple.Create(new SearchKey("Settings   ·   General and Game watch"),(Action)(()=>OpenSettings(0))));
+        items.Add(Tuple.Create(new SearchKey("Setup health   ·   Check settings, conflicts and configured games"),(Action)(()=>Navigate(HealthPage))));
         items.Add(Tuple.Create(new SearchKey("Settings   ·   Libraries, tools and shortcuts"),(Action)(()=>OpenSettings(2))));
         if(Hardware.Current.Legacy)items.Add(Tuple.Create(new SearchKey("Settings   ·   Auto tune, DLSS and Neural Rendering"),(Action)OpenTuningSettings));
         if(games.Any(g=>g.Recomp||g.RecompListing))

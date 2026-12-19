@@ -7,6 +7,10 @@ using System.Linq;
 using System.Threading;
 using System.Windows.Forms;
 
+[assembly:System.Reflection.AssemblyTitle("FrameDeck")]
+[assembly:System.Reflection.AssemblyProduct("FrameDeck")]
+[assembly:System.Reflection.AssemblyFileVersion("1.0.58.0")]
+
 sealed class MonitorHealth {
     internal DateTime Last;
     internal int Checks,Gaps;
@@ -127,7 +131,7 @@ sealed class IdleRequest : IDisposable {
 enum UpdateState { Unknown, Window, Busy, Gameplay, Watcher, Candidate }
 
 partial class Deck {
-    internal const int BuildNumber=57;
+    internal const int BuildNumber=58;
     MonitorHealth health=new MonitorHealth();
     IdleRequest idleListener;
     WatchPulse pulse;
@@ -140,7 +144,7 @@ partial class Deck {
     UpdateState UpdateReadiness(){
         if(IsDisposed||Disposing)return UpdateState.Unknown;
         if(Visible||!Enabled||finder!=null||OwnedForms.Length!=0||openMenu!=null&&openMenu.IsOpen)return UpdateState.Window;
-        if(busy||polling||readingProfiles||readingRecomp||checkingScale||checkingLaunch)return UpdateState.Busy;
+        if(busy||polling||readingProfiles||readingRecomp||checkingScale||checkingLaunch||auditToken!=null)return UpdateState.Busy;
         if(WatchPlaying)return UpdateState.Gameplay;
         if(diskStopped||!inventoryLoaded||games.Count==0||steamWatch==null||watchReady==null||health.Failed||health.Deferred||
             health.Checks==0||health.Overdue(DateTime.UtcNow))return UpdateState.Watcher;

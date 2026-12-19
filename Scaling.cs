@@ -96,6 +96,21 @@ partial class Lossless {
         }
         return false;
     }
+    // The foreground name is a hint, never proof of a renderer. Read the
+    // current profile even when a replacement XML kept its old timestamp.
+    // Only eligible offline games get a game-side settings check.
+    internal bool MatchesHint(Game g,ScalingLink hint){
+        if(hint==null||hint.Issue!=""||!g.AutoScaleScope||hint.File==null||
+           !(hint.ExternalOnly||hint.NeedsProof)||g.HasEncore||g.ListedManaged||g.OtherGenerator||g.Current!=0)return false;
+        var profile=Own(g);
+        if(profile==null||!Auto(profile)||!Equal(Value(profile,"Path"),hint.File)||hint.Target!=OwnedTarget(g)||
+           hint.Shared!=Shared(profile)||StaleShared(g)||Overlaps(g,hint.File))return false;
+        if(!GameFrameSettings.Known(g))return true;
+        g.Install.RequireCurrent(g);
+        var current=InspectLink(g);
+        return current.Issue==""&&current.ExternalOnly==hint.ExternalOnly&&current.NeedsProof==hint.NeedsProof&&
+            current.Stamp==hint.Stamp&&Equal(current.File,hint.File);
+    }
     internal ScalingLink InspectLink(Game g){
         var s=new ScalingLink();
         var identity=g.Install??(g.AutoScaleScope?g.QueuedForScaling:null);
@@ -381,26 +396,17 @@ partial class Deck {
         session.Observe(now,HelperRunning(exe));
         if(!wasFailed&&session.Failed)Notify(g.Name+"   ·   "+session.Message);
         if(!session.Due(now)||!ScalingEnabled)return;
-        if(hint!=null){
-            // No game module access or file edits. Lossless Scaling alone
-            // resolves the window against the exact full path in its settings.
-            if(ScalingApp.Pending||Lossless.Running("LosslessScaling")||!CanHint(Home,steamWatch,hint,link)||
-                profileWrite!=File.GetLastWriteTimeUtc(Lossless.FileName))return;
-            string confirmKey;Game confirmHint;
-            Compare.ExternalFocus(games,out confirmKey,out confirmHint);
-            if(confirmHint!=hint||key!=confirmKey)return;
-            session.Sent(now);
-            try{ScalingApp.Open();}
-            catch(Exception){session.Failed=true;Notify("Could not open Lossless Scaling through Steam.");}
-            return;
-        }
+        if(hint!=null&&(ScalingApp.Pending||Lossless.Running("LosslessScaling")||!CanHint(Home,steamWatch,hint,link)||
+            profileWrite!=File.GetLastWriteTimeUtc(Lossless.FileName)))return;
         var inventory=games;var watch=steamWatch;
         string home=Home;
         session.Message="Checking the focused game and its profile…";
         checkingScale=true;
         var check=new BackgroundWorker();
         check.DoWork+=delegate(object sender,DoWorkEventArgs e){
-            e.Result=VerifyStart(g,helper,exe,home,link);
+            if(hint==null)e.Result=VerifyStart(g,helper,exe,home,link);
+            else if(!new Lossless(Lossless.FileName).MatchesHint(g,link))
+                e.Result="Profile or graphics settings changed. Check Game setup before starting LSFG.";
         };
         check.RunWorkerCompleted+=delegate(object sender,RunWorkerCompletedEventArgs e){
             check.Dispose();checkingScale=false;
@@ -411,7 +417,13 @@ partial class Deck {
                 if(e.Error!=null){session.Wait(DateTime.UtcNow,"Waiting to recheck. "+e.Error.Message);return;}
                 if(e.Result!=null){session.Wait(DateTime.UtcNow,(string)e.Result);return;}
                 string confirm;
-                if(profileWrite!=File.GetLastWriteTimeUtc(Lossless.FileName)||!ScalingEnabled||!AutoInstall.Full(home)||!InstallWatch.Allowed(home,g)||!AutoInstall.AllowsFocus(home,g,link)||g.TuningPaused||
+                if(profileWrite!=File.GetLastWriteTimeUtc(Lossless.FileName)||!ScalingEnabled||Hardware.Current.AvoidExternal(g))return;
+                if(hint!=null){
+                    Game confirmHint;
+                    if(!CanHint(home,watch,hint,link))return;
+                    Compare.ExternalFocus(inventory,out confirm,out confirmHint);
+                    if(confirmHint!=hint||confirm!=key)return;
+                }else if(!AutoInstall.Full(home)||!InstallWatch.Allowed(home,g)||!AutoInstall.AllowsFocus(home,g,link)||g.TuningPaused||
                     Compare.ExternalFocus(inventory,out confirm)!=g||confirm!=key)return;
                 if(Lossless.Running("LosslessScaling")){
                     if(HelperRunning(exe))session.Observe(DateTime.UtcNow,true);
