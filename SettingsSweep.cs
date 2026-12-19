@@ -137,14 +137,8 @@ static partial class GraphicsSwitch {
             yield return g.At("xinput1_3.dll");
             yield break;
         }
-        if(files.Length==1&&DisplayFile(files[0])&&!Catalog.Under(files[0],g.Root))
-            yield return Path.Combine(g.Root,"Config","Default"+Path.GetFileName(files[0]));
+        foreach(var source in IniSources(g,files))yield return source;
         if(files.Length==1)foreach(var source in StructuredSources(g,files[0]))yield return source;
-        if(!files.Any(file=>Eq(Path.GetFileName(file),"GameUserSettings.ini")))yield break;
-        foreach(string root in new[]{g.Root,Project(g)}.Where(x=>x!=null).Distinct(StringComparer.OrdinalIgnoreCase)){
-            yield return Path.Combine(root,"Config","DefaultGameUserSettings.ini");
-            yield return Path.Combine(root,"Config","DefaultEngine.ini");
-        }
     }
     // A visible page checks only known names. Probe both sides of an
     // Unreal override even if Engine.ini has yet to be created. Never

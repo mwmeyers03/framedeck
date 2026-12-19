@@ -91,7 +91,7 @@ static class Router {
         }
     }
     static Lossless Read(){return File.Exists(Lossless.FileName)?new Lossless(Lossless.FileName):null;}
-    static void SaveExternal(string home,Game g,string exe,int target,Lossless expected=null){
+    static void SaveExternal(string home,Game g,string exe,int target,Lossless expected=null,GraphicsSwitch.MatchFile plan=null){
         var ls=expected??Read();
         if(ls==null)throw new IOException("Open Lossless Scaling once to create settings.");
         if(ls.SharedBlocked)throw new IOException("Review the shared games profile in Lossless Scaling first.");
@@ -99,7 +99,10 @@ static class Router {
             throw new IOException("The saved filters changed. Review the game profile before continuing.");
         ls.Edit(g,exe,ls.PreferredTarget(g,target),false,true);
         if(expected==null)ls.Save();
-        else AutoInstall.SaveManual(home,g,ls,exe,false,ls.Save);
+        else AutoInstall.SaveManual(home,g,ls,exe,false,delegate{
+            GameFrameSettings.VerifyFallback(g,plan);
+            ls.Save();
+        });
         g.ReadProfile(Read());
     }
     internal static void ManualEncore(string home,Game g,string zip,bool trial){
@@ -178,11 +181,13 @@ static class Router {
             string exe=g.Exe;
             int rate=0;
             Lossless settings=null;
+            GraphicsSwitch.MatchFile plan=null;
             if(fallback){
                 if(!g.HasEncore)throw new IOException("Rescan the installed Encore setup before switching generators.");
                 rate=Lossless.Nominal(Benchmark.Rate());
                 settings=Read();
                 CheckFallback(g,exe,settings,rate);
+                plan=GameFrameSettings.PreviewFallback(g);
                 settings.RequireUnchanged();
                 session.Pause();
                 // The helper can rewrite filters on exit. Recheck the install
@@ -203,7 +208,7 @@ static class Router {
                     throw new IOException("Exit Lossless Scaling from the tray before switching generators.");
             }
             string graphics="";
-            if(GameFrameSettings.Known(g))graphics=GameFrameSettings.Restore(g,fallback);
+            if(GameFrameSettings.Known(g)||plan!=null)graphics=GameFrameSettings.Restore(g,fallback,plan);
             else if(fallback&&g.AppId=="3669870")throw new IOException("This CONTROL build changed. Restore originals and check in-game FG first.");
             AutoInstall.Hold(home,g,true);
             string backup=g.HasEncore?Encore.Remove(g,false):null;
@@ -213,7 +218,7 @@ static class Router {
                 if(fallback){
                     if(!String.Equals(exe,g.Exe,StringComparison.OrdinalIgnoreCase)||Lossless.NewConflict(g,exe))
                         throw new IOException("The game changed. Review the installation before using LSFG.");
-                    SaveExternal(home,g,exe,rate,settings);
+                    SaveExternal(home,g,exe,rate,settings,plan);
                 }
             }catch(Exception ex){
                 if(!fallback||backup==null)throw;

@@ -49,20 +49,6 @@ static partial class GraphicsSwitch {
             .Select(m=>Normalize(m.Groups["key"].Value)).Where(k=>Regex.IsMatch(k,
                 @"^(?:b?(?:use|enable)?(?:vsync|fullscreen|dlss)|resolution[xy]?|screenwidth|screenheight|texturequality|shadowquality|dlssquality|refreshrate|displaymode)$")).ToArray();
     }
-    static MatchFile DisplayDefault(Game g,string user){
-        // A shared filename alone is weak evidence. Require the same section
-        // and at least two other graphics keys in both layouts.
-        if(!DisplayFile(user)||String.IsNullOrEmpty(g.Root)||Catalog.Under(user,g.Root))return null;
-        string source=Path.Combine(g.Root,"Config","Default"+Path.GetFileName(user));
-        if(!File.Exists(source))return null;
-        bool bom;
-        string defaults=Read(source,out bom,true),issue;
-        var option=Parse(source,defaults,out issue);
-        if(option==null||option.Enabled||issue!=""||!DisplaySection(option.Section))return null;
-        string current=Read(user,out bom);
-        if(Neighbors(defaults,option.Section).Intersect(Neighbors(current,option.Section)).Count()<2)return null;
-        return Plan(user,current,option.Key,option.On,option.Section,"the game's "+Path.GetFileName(source),false);
-    }
     static Match Unique(string text,string section){
         var matches=Header.Matches(text).Cast<Match>().Where(m=>Eq(m.Groups["section"].Value.Trim(),section)).ToArray();
         if(matches.Length>1)throw new IOException("Multiple graphics sections. User settings preserved.");
@@ -112,10 +98,10 @@ static partial class GraphicsSwitch {
     static bool DuplicateConsole(string text){
         return Header.Matches(text).Cast<Match>().Where(m=>Eq(m.Groups["section"].Value.Trim(),ConsoleSection)).Skip(1).Any();
     }
-    static MatchFile EnginePlan(string user,string reason){
+    static MatchFile EnginePlan(string user,string reason,string restored=null,bool removed=false){
         string path=Path.Combine(Path.GetDirectoryName(user),"Engine.ini");
-        bool bom,create=!Game.Exists(path);
-        string text=create?"":Read(path,out bom);
+        bool bom,create=restored==null?!Game.Exists(path):removed;
+        string text=restored??(create?"":Read(path,out bom));
         return DuplicateConsole(text)?null:Plan(path,text,StreamlineKey,"1",ConsoleSection,reason,create);
     }
     const string HookName="ffviihook";
@@ -148,33 +134,7 @@ static partial class GraphicsSwitch {
     internal static MatchFile Missing(Game g,string[] files,MatchFile fallback){
         if(g.AppId=="2909400")return RebirthPlan(g,files);
         if(files.Length==1&&(JsonDisplay(files[0])||XmlDisplay(files[0])))return StructuredDefault(g,files[0],fallback);
-        if(files.Length==1&&DisplayFile(files[0]))return DisplayDefault(g,files[0])??fallback;
-        var users=files.Where(p=>Eq(Path.GetFileName(p),"GameUserSettings.ini")&&
-            Regex.IsMatch(p,@"(?i)\\Saved\\Config\\Windows(?:NoEditor|Client)?\\GameUserSettings\.ini$")).ToArray();
-        if(users.Length!=1)return fallback;
-        string user=users[0],dir=Path.GetDirectoryName(user);
-        if(files.Any(p=>Eq(Path.GetFileName(p),"Engine.ini")&&!Eq(Path.GetDirectoryName(p),dir)))return fallback;
-        bool bom;
-        string current=Read(user,out bom);
-        if(!Header.Matches(current).Cast<Match>().Any(m=>UserSection(m.Groups["section"].Value)))return fallback;
-        if(Regex.IsMatch(current,@"(?i)dlss[._ -]*(?:frame[._ -]*gen|fg)|frame[._ -]*generation"))return fallback;
-        MatchFile selected=null;
-        foreach(string root in new[]{g.Root,Project(g)}.Where(x=>x!=null).Distinct(StringComparer.OrdinalIgnoreCase)){
-            foreach(string name in new[]{"DefaultGameUserSettings.ini","DefaultEngine.ini"}){
-                string source=Path.Combine(root,"Config",name);
-                if(!File.Exists(source))continue;
-                string defaults=Read(source,out bom,true),issue;
-                var declared=Parse(source,defaults,out issue);
-                if(issue!="")return fallback;
-                if(declared==null)continue;
-                if(selected!=null||declared.Enabled)return fallback;
-                if(name=="DefaultGameUserSettings.ini")selected=FromDefaults(user,current,defaults);
-                else if(declared.Key==StreamlineKey&&declared.Section==ConsoleSection&&declared.Before=="0"&&Unique(defaults,ConsoleSection)!=null)
-                    selected=EnginePlan(user,"the game's DefaultEngine.ini");
-                if(selected==null)return fallback;
-            }
-        }
-        return selected??fallback;
+        return IniPreference(g,files,null)??fallback;
     }
 
     // Distinguish adding a line from editing an existing value. If the game
@@ -231,11 +191,16 @@ static partial class GraphicsSwitch {
     static string Binding(MatchFile entry,string id,bool created,string text,bool bom,string record=null){
         var hash=TrialOutput.Digest(entry.Path.ToUpperInvariant(),id,entry.Key,entry.On,entry.Section,created?"new":"old",bom?"bom":"plain",text);
         if(XmlDisplay(entry.Path))hash=XmlBinding(entry,hash);
-        else if(!JsonDisplay(entry.Path))return hash;
+        else if(!JsonDisplay(entry.Path)){
+            // Existing INI receipts used only the original file and key. Keep
+            // undo available but never replay a legacy intent as a new edit.
+            if(record!=null?record.Length==64:entry.Declaration==null)return hash;
+        }
         // A retry must see the same defaults. Undo instead validates the
         // original receipt, even after a game update removes those defaults.
         string proof=record==null?entry.Declaration:record.Length==129?record.Substring(0,64):null;
-        if(created||!Regex.IsMatch(proof??"",@"\A[A-F0-9]{64}\z"))throw new IOException("Cannot match the graphics declaration.");
+        if(created&&!Eq(Path.GetFileName(entry.Path),"Engine.ini")||!Regex.IsMatch(proof??"",@"\A[A-F0-9]{64}\z"))
+            throw new IOException("Cannot match the graphics declaration.");
         return proof+"."+TrialOutput.Digest(hash,proof);
     }
     // An interrupted write may leave only an intent. Never retry a completed

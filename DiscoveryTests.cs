@@ -132,7 +132,7 @@ static class DiscoveryTests {
         File.WriteAllText(second,"[ConsoleVariables]\nr.Streamline.DLSSG.Enable=0\n");
         Check(infer().Create&&infer().Path==engine,"project declares a Streamline override");
         File.WriteAllText(first,defaults);
-        Check(infer()==noKey,"two defaults conflict");
+        Check(infer().GeneratorRisk&&!infer().Insert,"two defaults conflict");
         File.WriteAllText(second,"[Other]\nSize=3\n");
         var plan=infer();
         Check(plan!=null&&plan.Insert&&GraphicsSwitch.Pending(plan,id),"missing setting inferred from declared default");
@@ -255,6 +255,7 @@ static class DiscoveryTests {
             RebirthTests.Follow(g,user);
             JsonPreferenceTests.Native(g,home);
             XmlPreferenceTests.Native(g,home);
+            IniPreferenceTests.Native(g,home,user,defaults,section);
             SettingsSweepTests.Native(g,home,user,defaults,section);
             using(var blocked=File.Open(user,FileMode.Open,FileAccess.Read,FileShare.None)){
                 Check(!watch.Changes(builds,games,home).Any()&&watch.Notice(install.Key)==WatchNotice.Unreadable,"locked settings have an explanation");
@@ -443,6 +444,7 @@ static class DiscoveryTests {
             DisplayDefault(home);
             JsonPreferenceTests.Run(home);
             XmlPreferenceTests.Run(home);
+            IniPreferenceTests.Run(home);
             Missing(home);
             Interrupted(home);
             UndoPreference(home);

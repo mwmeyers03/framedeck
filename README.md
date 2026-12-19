@@ -12,6 +12,16 @@ Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
 
+## Version 55 · Check what happens when you switch to LSFG
+
+Removing a line from a settings file can turn frame generation back on if a game update changed the default. **Use LSFG** now previews what the game would inherit before it pauses Lossless Scaling or removes an INI or CFG line that FrameDeck added from the game's defaults.
+
+* FrameDeck checks the game and project Config folders for a single matching off setting. It compares the key, section, value format and destination, including the relationship between Unreal’s GameUserSettings.ini and Engine.ini. The switch stops if the declaration disappears, changes or conflicts with another generator. FrameDeck checks again after restoring the preference and before saving the external profile.
+* The normal external profile check also looks for active defaults. An explicit off setting can override its own matching default in one profile. It cannot clear a different generator. A game with no detected settings does not require a defaults file just to use external scaling.
+* **Undo DLSS FG** remains available with a matching backup even if the default is gone. This action restores the preference and pauses automatic edits. It never starts LSFG. Existing backups remain supported. Rebirth and CONTROL keep their separate checks.
+
+These checks cover recognized settings files. A game can use other settings or ignore a preference. Check the active generator during play before relying on the FPS estimate.
+
 ## Version 54 · Add a missing DLSS frame generation setting in XML
 
 With **Game watch** and **Enable DLSS FG in game settings** on, FrameDeck can add a missing XML switch after an eligible game closes. **Game setup → Check files** shows the key and the matching game file. If the game ships `Config/DefaultVideo.xml` with a disabled DLSS FG element, for example, FrameDeck can add just that element to your `Video.xml` and set it to true.

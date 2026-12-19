@@ -236,6 +236,7 @@ static class GameFrameSettings {
         }else{
             var entry=GraphicsSwitch.Find(g);
             if(!entry.GeneratorRisk)return;
+            if(entry.Conflict)throw new IOException(entry.Problem);
             if(GraphicsSwitch.CanRestore(entry,g.AppId))
                 throw new IOException("Use Undo DLSS FG in Game setup before saving an LSFG profile.");
         }
@@ -260,16 +261,45 @@ static class GameFrameSettings {
             throw new IOException("DLSS FG edits are paused. Check the saved setting. "+ex.Message,ex);
         }
     }
+    // Check before pausing Lossless Scaling. If removing an added INI line,
+    // carry the expected post-undo layout and default through the whole switch.
+    internal static GraphicsSwitch.MatchFile PreviewFallback(Game g){
+        if(!Known(g)||Control(g))return null;
+        var entry=GraphicsSwitch.Find(g);
+        if(!entry.GeneratorRisk)return null;
+        if(entry.Conflict)throw new IOException(entry.Problem);
+        if(!GraphicsSwitch.CanRestore(entry,g.AppId))
+            throw new IOException("No matching FrameDeck backup. Turn off in-game frame generation before switching to LSFG.");
+        return GraphicsSwitch.RequireDeclaredOff(g,entry);
+    }
+    internal static void VerifyFallback(Game g,GraphicsSwitch.MatchFile plan){
+        if(plan==null){RequireExternalClear(g);return;}
+        if(!Known(g))throw new IOException("Game identity changed during the LSFG switch. Rescan first.");
+        g.Install.RequireCurrent(g);
+        RequireSame(plan,GraphicsSwitch.Find(g));
+    }
     internal static string Restore(Game g,bool fallback){
+        return Restore(g,fallback,fallback?PreviewFallback(g):null);
+    }
+    internal static string Restore(Game g,bool fallback,GraphicsSwitch.MatchFile plan){
         try{
             if(!Control(g)){
+                if(plan!=null&&!Known(g))throw new IOException("The installation changed before switching to LSFG.");
                 if(!Known(g))return "";
                 var entry=GraphicsSwitch.Find(g);
                 if(fallback&&entry.Conflict&&entry.GeneratorRisk)throw new IOException(entry.Problem);
+                if(plan!=null&&!entry.Enabled)throw new IOException("Frame generation settings changed before the LSFG switch.");
                 if(entry.Key!=null&&entry.Enabled){
-                    if(fallback)GraphicsSwitch.RequireDeclaredOff(g,entry);
-                    bool restored=Change(g,entry,true,null,fallback);
+                    if(fallback)RequirePlan(plan,GraphicsSwitch.RequireDeclaredOff(g,entry));
+                    bool restored=Change(g,entry,true,null,fallback,plan);
                     if(!restored&&fallback)throw new IOException("Check in-game DLSS FG before switching to LSFG. Your own setting was preserved.");
+                    if(fallback){
+                        try{VerifyFallback(g,plan);}
+                        catch(IOException ex){
+                            if(Game.DiskFault(ex))throw;
+                            throw new IOException("The graphics setting was restored. LSFG setup stopped before removing Encore. "+ex.Message,ex);
+                        }
+                    }
                     return restored?"Graphics preference restored.":"Existing DLSS FG preference preserved.";
                 }
                 return "";
@@ -304,16 +334,20 @@ static class GameFrameSettings {
         Lossless.CheckConflict(g);
         Lossless.CheckExe(g,g.Exe);
     }
-    static bool Change(Game g,GraphicsSwitch.MatchFile entry,bool restore,string autoHome,bool fallback=false){
+    static void RequirePlan(GraphicsSwitch.MatchFile expected,GraphicsSwitch.MatchFile actual){
+        if(expected==null&&actual==null)return;
+        RequireSame(expected,actual);
+    }
+    static bool Change(Game g,GraphicsSwitch.MatchFile entry,bool restore,string autoHome,bool fallback=false,GraphicsSwitch.MatchFile plan=null){
         return GraphicsSwitch.Write(entry,g.AppId,restore,delegate{
             Check(g,restore,autoHome);
             var current=GraphicsSwitch.Find(g);
             RequireSame(entry,current);
-            if(fallback)GraphicsSwitch.RequireDeclaredOff(g,current);
+            if(fallback)RequirePlan(plan,GraphicsSwitch.RequireDeclaredOff(g,current));
         });
     }
     internal static void RequireSame(GraphicsSwitch.MatchFile entry,GraphicsSwitch.MatchFile current){
-        if(current.Path!=entry.Path||current.Key!=entry.Key||current.Problem!=""||current.Insert!=entry.Insert||
+        if(entry==null||current==null||current.Path!=entry.Path||current.Key!=entry.Key||current.Problem!=""||current.Insert!=entry.Insert||
             current.Section!=entry.Section||current.Evidence!=entry.Evidence||current.On!=entry.On||
             current.Create!=entry.Create||current.Declaration!=entry.Declaration||current.XmlEdit!=entry.XmlEdit||
             !entry.Enabled&&current.ReaderIssue!="")

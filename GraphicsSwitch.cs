@@ -13,6 +13,7 @@ static partial class GraphicsSwitch {
     internal sealed class MatchFile {
         internal string Path,Key,Before,On,Text,Problem="";
         internal string Section="",Evidence="",Declaration,ReaderIssue="",XmlEdit;
+        internal string[] Inputs;
         internal bool Conflict,Insert,Create;
         internal int Offset;
         internal bool Enabled {get{return Key!=null&&Before==On;}}
@@ -144,7 +145,7 @@ static partial class GraphicsSwitch {
                 // Count an XML mode as inactive only if it is one complete
                 // scalar the existing reader recognizes as explicitly off.
                 if(displayXml&&GeneratorLabel(k)&&XmlOff(v))possibleModes--;
-                if((k.Contains("framegen")||k.Contains("frameinterpolation")||k.Contains("dlssfg")||
+                if((!xml&&!json&&IniMode(k,v)||k.Contains("framegen")||k.Contains("frameinterpolation")||k.Contains("dlssfg")||
                     k.Contains("fsrfg")||k.Contains("fsr3fg")||k.Contains("xefg")||k=="rfidelityfxfienabled"||
                     k=="benablefsr3"||k=="rstreamlinedlssgmode")&&
                     v!="false"&&v!="0"&&v!="off"&&v!="\"off\""&&v!="disabled")
@@ -207,6 +208,11 @@ static partial class GraphicsSwitch {
     }
     internal static MatchFile Find(Game g,string[] files){
         var entry=Find(files);
+        if(entry.Enabled)entry.Inputs=files;
+        if(!entry.Enabled&&(entry.Key!=null||entry.Problem==DisabledSR)&&!entry.GeneratorRisk){
+            var defaults=Declaration(g,files,entry);
+            if(defaults!=null&&defaults.Conflict)return defaults;
+        }
         if(entry.Key!=null&&!entry.Conflict&&Normalize(entry.Key)=="rstreamlinedlssgenable"){
             if(!Eq(Path.GetFileName(entry.Path),"Engine.ini")||!Eq(entry.Section,ConsoleSection))
                 entry.ReaderIssue="Streamline overrides require Engine.ini and the ConsoleVariables section.";

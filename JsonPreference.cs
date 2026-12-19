@@ -92,14 +92,16 @@ static partial class GraphicsSwitch {
     // Removing a previously added property exposes the current default.
     // Preflight that default before dismantling Encore for an LSFG switch.
     // A standalone undo still works if the game no longer ships the file.
-    internal static void RequireDeclaredOff(Game g,MatchFile entry){
-        if((!JsonDisplay(entry.Path)&&!XmlDisplay(entry.Path))||!Added(entry,g.AppId))return;
+    internal static MatchFile RequireDeclaredOff(Game g,MatchFile entry){
+        if(!JsonDisplay(entry.Path)&&!XmlDisplay(entry.Path))return IniFallback(g,entry);
+        if(!Added(entry,g.AppId))return null;
         bool ambiguous,bom;
         string source=StructuredSource(g,entry.Path,out ambiguous);
         var declared=source==null?null:Structured(entry.Path,Read(source,out bom,true));
         if(ambiguous||declared==null||declared.Flag!=entry.Key||declared.Enabled||
             declared.Layout!=null&&!XmlFallback(declared,entry.Text))
             throw new IOException("Cannot confirm that the game defaults to DLSS FG off. Check the settings before switching to LSFG.");
+        return null;
     }
     static MatchFile StructuredDefault(Game g,string user,MatchFile fallback){
         bool ambiguous;
