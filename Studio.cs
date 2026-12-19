@@ -712,6 +712,7 @@ partial class Deck {
         if(rebuilt&&!preserveProfile||prev!=Selected||Selected==null||profile!=Selected)RefreshDetails();
     }
     void RetireLibrary(){
+        playWindow=null;
         appGeneration++;appsLoaded=false;updatePicker=null;launcherApps.Clear();
         if(typing!=null)typing.Stop();
         lastGame=null;profile=null;updatePage=null;section=0;

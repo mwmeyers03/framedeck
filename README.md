@@ -12,6 +12,14 @@ Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
 
+## Version 49 · Quieter background checks during play
+
+Game watch now postpones periodic library scans when it recognizes a game in the foreground. This works with Steam alone or other launchers enabled, on any graphics adapter, even with automatic tuning off. **Settings → Game watch** shows when checks are waiting. The timer checks again when the window closes and allows about eight seconds for a brief Alt+Tab. A longer switch away can resume scanning while the game stays open.
+
+* FrameDeck compares the foreground process name with known game executables and selected players such as Longshot, Lichii and Eden. The scheduling check reads no window titles or game files. Common launcher shells and generic names are ignored. Menus or unrelated apps with the same name may delay a scan, and unfamiliar games may be missed.
+* This pause affects periodic inventory work. Startup, manual scans, live monitoring, renderer learning and Lossless Scaling startup keep their existing rules. If a game opens during a scan, FrameDeck checks for activity again before queued setup. The hint never authorizes a change.
+* A pause adds no completed checks or false gaps. After play, the two-minute overdue timer starts again. In `--status`, `playing` indicates a scheduling pause. It cannot confirm actual gameplay or generated frames.
+
 ## Version 48 · Fewer repeated settings reads
 
 Game watch checks for new graphics files on every inventory pass. For up to 256 eligible installations, it can reuse a recent result when no edit is due and the files still match. It checks file identity, size, timestamps, access, relevant defaults and active backup records. The cache stays in memory. No file contents or paths are saved to disk by this feature.

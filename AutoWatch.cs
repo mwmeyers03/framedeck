@@ -10,6 +10,8 @@ partial class Deck {
     DateTime watchDue,coverageDue=DateTime.MaxValue;
     bool polling,waitingForProfiles;
     bool inventoryLoaded;
+    PlayGuard playWindow;
+    bool WatchPlaying {get{return lastGame!=null||playWindow!=null;}}
     System.Threading.EventWaitHandle watchReady;
     void MarkWatchReady(bool ready){
         if(!ready){
@@ -27,6 +29,7 @@ partial class Deck {
     }
     void StopWatch(){
         AdaptiveCoverage.Set(Home,false);
+        playWindow=null;
         scalingRetry=DateTime.MaxValue;coverageDue=DateTime.MaxValue;waitingForProfiles=false;
         foreach(var game in games.Where(g=>g.AutoScaleScope)){
             game.AutoScaleScope=false;
@@ -78,6 +81,7 @@ partial class Deck {
         if(view!=null&&page==2&&Visible)SettingsPage();
     }
     void WatchError(Exception error){
+        playWindow=null;
         MarkWatchReady(false);watchStatus="Game watch paused. "+error.Message;
         if(Game.DiskFault(error))HaltMonitoring();
         watchDue=DateTime.UtcNow.AddMinutes(2);
@@ -106,36 +110,44 @@ partial class Deck {
         ReportWatch(steamWatch.Status,false);
     }
     void PollSteam(){
-        if(!inventoryLoaded||steamWatch==null||polling||busy||diskStopped||finder!=null||!Enabled||DateTime.UtcNow<watchDue)return;
+        if(!inventoryLoaded||steamWatch==null||polling||busy||diskStopped)return;
+        DateTime now=DateTime.UtcNow;
+        if(playWindow!=null&&!playWindow.Holding(now))playWindow=null;
+        watchDue=health.NextCheck(now,watchDue,WatchPlaying);
+        if(finder!=null||!Enabled||now<watchDue)return;
         var current=steamWatch;var inventory=games;string common=DefaultRoot(),home=Home;
-        watchDue=DateTime.UtcNow.AddSeconds(30);polling=true;
+        watchDue=now.AddSeconds(30);polling=true;
         var check=new BackgroundWorker();
-        bool retryCoverage=false;
+        bool tuning=lastGame!=null;
+        var prior=playWindow;
         check.DoWork+=delegate(object sender,DoWorkEventArgs e){
             var saved=InstallWatch.Load(home);
             if(!AutoInstall.Full(home)||saved==null||current.Other!=saved.Other||!current.Drives.SequenceEqual(saved.Drives))
                 throw new IOException("Review Auto setup and selected drives.");
-            if(lastGame!=null&&current.Other&&watchReady!=null){e.Result=null;return;}
-            e.Result=current.Changes(current.Snapshot(common),inventory,home);
-            retryCoverage=(DateTime.UtcNow>=coverageDue||waitingForProfiles&&File.Exists(Lossless.FileName))&&!InstallWatch.ActiveGame(inventory);
+            e.Result=WatchPass.Check(tuning,()=>PlayGuard.Observe(inventory,prior),
+                ()=>current.Changes(current.Snapshot(common),inventory,home),
+                ()=>DateTime.UtcNow>=coverageDue||waitingForProfiles&&File.Exists(Lossless.FileName),
+                ()=>InstallWatch.ActiveGame(inventory)||Lossless.ActiveProfileRunning());
         };
         check.RunWorkerCompleted+=delegate(object sender,RunWorkerCompletedEventArgs e){
             check.Dispose();polling=false;
             if(IsDisposed||steamWatch!=current||diskStopped||busy||games!=inventory)return;
             if(e.Error!=null){WatchError(e.Error);return;}
-            health.Record(DateTime.UtcNow,e.Result==null);
-            if(e.Result==null)return;
+            var pass=(WatchPass)e.Result;
+            playWindow=pass.Play;
+            var queue=pass.Queue;
+            pass.Record(health,DateTime.UtcNow);
+            if(queue==null)return;
             MarkWatchReady(true);
-            var queue=(List<SteamInstall>)e.Result;
             tray.Text="FrameDeck  •  Game watch  •  "+DateTime.Now.ToString("HH:mm:ss");
-            if(queue.Count==0&&retryCoverage&&lastGame==null&&!checkingLaunch&&finder==null&&Enabled&&OwnedForms.Length==0&&
+            if(queue.Count==0&&pass.RetryCoverage&&!WatchPlaying&&!checkingLaunch&&finder==null&&Enabled&&OwnedForms.Length==0&&
                 (openMenu==null||!openMenu.IsOpen)){
                 LoadLibrary(true);return;
             }
             if(queue.Count==0){
                 watchStatus=current.HasDeferred?"Waiting to retry a game. Other games are still checked.":"";ReportWatch(watchStatus==""?current.Status:watchStatus,false);return;
             }
-            if(lastGame!=null){
+            if(WatchPlaying||pass.Waiting){
                 watchStatus=current.Waiting(queue);
                 ReportWatch(watchStatus,false);return;
             }

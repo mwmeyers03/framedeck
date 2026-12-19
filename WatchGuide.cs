@@ -146,7 +146,7 @@ partial class Deck {
             if(profile!=g||Selected!=g||watch!=steamWatch)return;
             var notice=watch==null?null:watch.Notice(key);
             var now=DateTime.UtcNow;
-            bool late=!health.Deferred&&lastGame==null&&!polling&&!busy&&health.Overdue(now);
+            bool late=!WatchPlaying&&!polling&&!busy&&health.Overdue(now);
             bool elapsed=notice!=null&&notice.Until<=now;
             if(card!=null&&stale==unavailable()&&saved==g.Preference&&shown==notice&&failed==health.Failed&&overdue==late&&elapsed==expired)return;
             saved=g.Preference;stale=unavailable();

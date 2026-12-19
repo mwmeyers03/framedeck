@@ -11,18 +11,29 @@ sealed class MonitorHealth {
     internal DateTime Last;
     internal int Checks,Gaps;
     internal bool Failed,Deferred;
+    DateTime resumed;
+    // Wake the first pass after a hold, preserving an error's retry deadline.
+    internal DateTime NextCheck(DateTime now,DateTime due,bool playing){
+        if(!Deferred||playing||resumed!=default(DateTime))return due;
+        resumed=now;
+        return Failed?due:now;
+    }
     internal void Record(DateTime now,bool skipped){
-        if(skipped){Deferred=true;return;}
-        if(!Deferred&&Overdue(now))Gaps++;
+        if(skipped){Deferred=true;resumed=default(DateTime);return;}
+        if(Overdue(now))Gaps++;
+        resumed=default(DateTime);
         Last=now;Checks++;Failed=Deferred=false;
     }
-    internal bool Overdue(DateTime now){return Checks>0&&now-Last>TimeSpan.FromMinutes(2);}
+    internal bool Overdue(DateTime now){
+        var since=Deferred?resumed:Last;
+        return since!=default(DateTime)&&now-since>TimeSpan.FromMinutes(2);
+    }
     internal string State(DateTime now,bool enabled,bool stopped,bool playing,bool scanning){
         if(stopped)return "Stopped after a disk error";
         if(!enabled)return "Off";
         if(Failed)return "Check failed";
         if(playing&&Deferred)return "Waiting for gameplay to finish";
-        if(Overdue(now)&&!Deferred)return "Check overdue";
+        if(Overdue(now))return "Check overdue";
         if(scanning)return "Scanning";
         if(Deferred)return "Resuming after gameplay";
         return Checks==0?"Waiting for first check":"Watching";
@@ -116,13 +127,13 @@ sealed class IdleRequest : IDisposable {
 enum UpdateState { Unknown, Window, Busy, Gameplay, Watcher, Candidate }
 
 partial class Deck {
-    internal const int BuildNumber=48;
+    internal const int BuildNumber=49;
     MonitorHealth health=new MonitorHealth();
     IdleRequest idleListener;
     WatchPulse pulse;
     void PublishPulse(){
         if(pulse==null)return;
-        try{pulse.Publish(health,steamWatch!=null,diskStopped,lastGame!=null,busy||polling,UpdateReadiness());}
+        try{pulse.Publish(health,steamWatch!=null,diskStopped,WatchPlaying,busy||polling,UpdateReadiness());}
         catch(Exception){pulse.Dispose();pulse=null;}
     }
     // A candidate still needs the process checks below immediately before exit.
@@ -130,8 +141,8 @@ partial class Deck {
         if(IsDisposed||Disposing)return UpdateState.Unknown;
         if(Visible||!Enabled||finder!=null||OwnedForms.Length!=0||openMenu!=null&&openMenu.IsOpen)return UpdateState.Window;
         if(busy||polling||readingProfiles||readingRecomp||checkingScale||checkingLaunch)return UpdateState.Busy;
-        if(lastGame!=null||health.Deferred)return UpdateState.Gameplay;
-        if(diskStopped||!inventoryLoaded||games.Count==0||steamWatch==null||watchReady==null||health.Failed||
+        if(WatchPlaying)return UpdateState.Gameplay;
+        if(diskStopped||!inventoryLoaded||games.Count==0||steamWatch==null||watchReady==null||health.Failed||health.Deferred||
             health.Checks==0||health.Overdue(DateTime.UtcNow))return UpdateState.Watcher;
         return UpdateState.Candidate;
     }
@@ -158,12 +169,22 @@ sealed class WatchPulse : IDisposable {
         try{data=map.CreateViewAccessor();}
         catch{map.Dispose();throw;}
     }
+    internal static int Code(MonitorHealth health,bool enabled,bool stopped,bool playing,bool scanning,DateTime now){
+        if(stopped)return 1;
+        if(!enabled)return 2;
+        if(health.Failed)return 3;
+        if(!health.Deferred)return scanning?5:0;
+        if(playing)return 4;
+        // Last remains the last real inventory. During resume the age of
+        // that check includes play, so use the independent resume deadline.
+        return health.Overdue(now)?7:6;
+    }
     internal void Publish(MonitorHealth health,bool enabled,bool stopped,bool playing,bool scanning,UpdateState update=UpdateState.Unknown){
         DateTime now=DateTime.UtcNow;
         data.Write(0,++sequence);Thread.MemoryBarrier();
         data.Write(8,now.Ticks);data.Write(16,health.Last.Ticks);
         data.Write(24,health.Checks);data.Write(28,health.Gaps);
-        data.Write(32,stopped?1:!enabled?2:health.Failed?3:playing&&health.Deferred?4:scanning?5:0);
+        data.Write(32,Code(health,enabled,stopped,playing,scanning,now));
         data.Write(36,Deck.BuildNumber);data.Write(40,(int)update);
         Thread.MemoryBarrier();data.Write(0,++sequence);
     }
@@ -173,7 +194,8 @@ sealed class WatchPulse : IDisposable {
         if(state==2)return "disabled";
         if(state==3)return "failed";
         if(state==4)return "playing";
-        if(checkAge>120)return "overdue";
+        if(state==6)return "scanning";
+        if(state==7||checkAge>120)return "overdue";
         if(state==5)return "scanning";
         return checkAge<0?"starting":"watching";
     }
@@ -199,7 +221,7 @@ sealed class WatchPulse : IDisposable {
                 string status=Status(state,age,elapsed);
                 Console.WriteLine("status="+status+" heartbeat_seconds="+age+" check_seconds="+elapsed+" checks="+count+" gaps="+gaps+
                     " build="+build+" update="+UpdateLabel(status,build,(UpdateState)update));
-                return status=="watching"||status=="playing"||status=="scanning"&&count>0?0:1;
+                return count>0&&(status=="watching"||status=="playing"||status=="scanning")?0:1;
             }
         }
         return 3;

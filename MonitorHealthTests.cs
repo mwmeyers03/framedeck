@@ -62,6 +62,17 @@ static class MonitorHealthTests {
             WatchPulse.UpdateLabel("overdue",Deck.BuildNumber,UpdateState.Candidate)=="watcher","reject expired or incompatible update snapshots");
         using(var me=Process.GetCurrentProcess())
         using(var pulse=new WatchPulse()){
+            var first=new MonitorHealth();
+            first.Record(now,true);
+            pulse.Publish(first,true,false,true,false,UpdateState.Gameplay);
+            Check(WatchPulse.Report(me.Id)==1,"paused before first check is not ready");
+            first.Record(now.AddHours(-1),false);
+            first.Record(now,true);
+            pulse.Publish(first,true,false,true,false,UpdateState.Gameplay);
+            Check(WatchPulse.Report(me.Id)==0,"long session is an intentional hold");
+            first.NextCheck(DateTime.UtcNow,DateTime.UtcNow.AddSeconds(25),false);
+            pulse.Publish(first,true,false,false,true,UpdateState.Busy);
+            Check(WatchPulse.Report(me.Id)==0,"old inventory age excluded while resuming");
             tracker.Record(DateTime.UtcNow,false);
             pulse.Publish(tracker,true,false,false,false,UpdateState.Candidate);
             Check(WatchPulse.Report(me.Id)==0,"fresh shared snapshot");

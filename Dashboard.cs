@@ -768,11 +768,12 @@ partial class Deck {
     }
     void RefreshHealth(){
         if(healthTitle==null)return;
-        string state=health.State(DateTime.UtcNow,steamWatch!=null,diskStopped,lastGame!=null,polling||busy);
+        string state=health.State(DateTime.UtcNow,steamWatch!=null,diskStopped,WatchPlaying,polling||busy);
         healthTitle.Text="Game watch    ·    "+state;
         healthTitle.Foreground=state=="Watching"?Green:state=="Check failed"||state=="Check overdue"||diskStopped?Amber:Purple;
         healthDetail.Text=diskStopped?"Check your drives before scanning again.":steamWatch==null?"Turn on Watch Steam installs below to check for new games in the background.":
             health.Failed||health.Overdue(DateTime.UtcNow)?health.Summary():
+            health.Deferred&&WatchPlaying?"Library checks will resume automatically. Live monitoring stays available.":
             health.Checks==0?"Waiting for the first library check.":"Last checked "+health.Last.ToLocalTime().ToString("t")+"    ·    "+(WatchingStores?"Steam and other launchers":"Steam only");
         var sweep=steamWatch==null?null:steamWatch.LastSweep;
         string detail=sweep==null||diskStopped||health.Failed?"":sweep.Summary;
