@@ -66,9 +66,9 @@ static class DiscoveryTests {
     static void Rebirth(string home){
         string root=Directory.CreateDirectory(Path.Combine(home,"RebirthFixture")).FullName;
         string dir=Directory.CreateDirectory(Path.Combine(root,@"End\Binaries\Win64")).FullName;
-        var game=new Game{AppId="2909400",Install=new SteamInstall{Build="23447986"},Root=root,Dir=dir,
+        var game=new Game{AppId="2909400",Install=new SteamInstall{Id="2909400",Root=root,Build="23447986"},Root=root,Dir=dir,
             Exe=Path.Combine(dir,"ff7rebirth_.exe"),Plugin=Path.Combine(root,@"Engine\Plugins\StreamlineSubset\Binaries\ThirdParty\Win64")};
-        Check(!GraphicsSwitch.RebirthLayout(game),"missing INI reader");
+        Check(GraphicsSwitch.RebirthLayoutIssue(game).Contains("No xinput1_3.dll"),"missing INI reader");
         // Only an inert header and a name marker. Nothing is loaded.
         string file=game.At("xinput1_3.dll");
         using(var w=new BinaryWriter(File.Create(file))){
@@ -76,11 +76,12 @@ static class DiscoveryTests {
             w.Write(0x4550);w.Write((ushort)0x8664);w.BaseStream.Position=86;
             w.Write((ushort)0x2002);w.Write((ushort)0x20b);w.BaseStream.SetLength(129);
         }
-        Check(!GraphicsSwitch.RebirthLayout(game),"foreign reader filename");
+        Check(GraphicsSwitch.RebirthLayoutIssue(game).Contains("no FFVIIHook marker"),"foreign reader filename");
         using(var w=new BinaryWriter(File.Open(file,FileMode.Append)))w.Write(Encoding.Unicode.GetBytes("FFVIIHook"));
-        Check(GraphicsSwitch.RebirthLayout(game),"recognized reader layout");
+        Check(GraphicsSwitch.RebirthLayoutIssue(game)=="","recognized reader layout");
+        RebirthTests.Run(game,home);
         game.Install.Build="future";
-        Check(!GraphicsSwitch.RebirthLayout(game),"untested Rebirth build");
+        Check(GraphicsSwitch.RebirthLayoutIssue(game).Contains("23447986"),"untested Rebirth build");
         Console.WriteLine("PASS Rebirth layout, INI reader marker, unrelated controller proxy and build change");
     }
     static void DisplayDefault(string home){
@@ -124,7 +125,7 @@ static class DiscoveryTests {
         Func<GraphicsSwitch.MatchFile> infer=()=>GraphicsSwitch.Missing(game,new[]{user},noKey);
         Check(infer()==noKey,"no project evidence");
         game.AppId="2909400";
-        Check(infer().Problem.Contains("FFVIIHook")&&!File.Exists(engine),"unrecognized Rebirth setup left alone");
+        Check(infer().ReaderIssue.Contains("Steam installation")&&!File.Exists(engine),"unrecognized Rebirth setup left alone");
         game.AppId=id;
         string sources=Directory.CreateDirectory(Path.Combine(root,"Config")).FullName;
         string first=Path.Combine(sources,"DefaultGameUserSettings.ini"),second=Path.Combine(sources,"DefaultEngine.ini");
@@ -251,6 +252,7 @@ static class DiscoveryTests {
             Check(!watch.Changes(builds,games,home).Any()&&watch.Notice(install.Key)==WatchNotice.SettingsChanged&&
                 g.FGState==FgSetting.WaitingFile,"watch observes without mutating the visible profile");
             PostPlayTests.Native(g,user,home,watch);
+            RebirthTests.Follow(g,user);
             JsonPreferenceTests.Native(g,home);
             SettingsSweepTests.Native(g,home,user,defaults,section);
             using(var blocked=File.Open(user,FileMode.Open,FileAccess.Read,FileShare.None)){

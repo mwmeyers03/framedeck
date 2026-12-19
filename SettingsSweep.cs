@@ -90,6 +90,10 @@ sealed class SettingsSweep {
         files=null;return null;
     }
     static void Add(List<string> values,string path){
+        values.Add(path);
+        values.Add(Identity(path));
+    }
+    internal static string Identity(string path){
         var flags=File.GetAttributes(path);
         if((flags&(FileAttributes.Offline|FileAttributes.System|FileAttributes.ReparsePoint|FileAttributes.Directory))!=0)
             throw new IOException("Cannot reuse this observation.");
@@ -100,9 +104,8 @@ sealed class SettingsSweep {
             Compare.FileId id;
             if(!Compare.GetFileInformationByHandle(stream.SafeFileHandle,out id))
                 throw new IOException("Cannot identify the settings file.",Marshal.GetHRForLastWin32Error());
-            values.Add(path);
-            values.Add(id.volume+"/"+id.indexHigh+"/"+id.indexLow+"/"+id.created+"/"+id.written+"/"+
-                id.sizeHigh+"/"+id.sizeLow+"/"+id.attributes);
+            return id.volume+"/"+id.indexHigh+"/"+id.indexLow+"/"+id.created+"/"+id.written+"/"+
+                id.sizeHigh+"/"+id.sizeLow+"/"+id.attributes;
         }
     }
 }
@@ -142,5 +145,31 @@ static partial class GraphicsSwitch {
             yield return Path.Combine(root,"Config","DefaultGameUserSettings.ini");
             yield return Path.Combine(root,"Config","DefaultEngine.ini");
         }
+    }
+    // A visible page checks only known names. Probe both sides of an
+    // Unreal override even if Engine.ini has yet to be created. Never
+    // walk a backup directory, or open an archived receipt.
+    internal static IEnumerable<string> RelatedFiles(Game g,string file,string expected=null){
+        // A launcher may write another file first, or leave a stray profile.
+        // Notice the real Rebirth pair even before either file is selected.
+        if(g.AppId=="2909400"&&!String.IsNullOrEmpty(expected)&&Path.IsPathRooted(expected)&&!expected.StartsWith(@"\\")&&
+            (String.IsNullOrEmpty(file)||!Eq(Path.GetDirectoryName(file),Path.GetDirectoryName(expected))||
+             !Eq(Path.GetFileName(file),"GameUserSettings.ini")&&!Eq(Path.GetFileName(file),"Engine.ini"))){
+            yield return expected;
+            yield return Path.Combine(Path.GetDirectoryName(expected),"Engine.ini");
+        }
+        if(String.IsNullOrEmpty(file)||g.AppId=="3669870"||!Path.IsPathRooted(file))yield break;
+        var files=new List<string>{file};
+        string name=Path.GetFileName(file),dir=Path.GetDirectoryName(file);
+        if(Eq(name,"GameUserSettings.ini")||Eq(name,"Engine.ini")){
+            if(System.Text.RegularExpressions.Regex.IsMatch(dir,@"(?i)\\Saved\\Config\\Windows(?:NoEditor|Client)?$"))
+                files.Add(Path.Combine(dir,Eq(name,"Engine.ini")?"GameUserSettings.ini":"Engine.ini"));
+        }
+        foreach(var path in files){
+            if(path!=file)yield return path;
+            string backup=Backup(new MatchFile{Path=path},g.AppId);
+            foreach(var suffix in liveSuffixes)yield return backup+suffix;
+        }
+        foreach(var source in Declarations(g,files.ToArray()))yield return source;
     }
 }

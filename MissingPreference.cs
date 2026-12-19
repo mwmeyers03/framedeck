@@ -108,28 +108,14 @@ static partial class GraphicsSwitch {
         if(option==null||option.Enabled||problem!=""||Unique(defaults,option.Section)==null)return null;
         return Plan(user,original,option.Key,option.On,option.Section,"the game's DefaultGameUserSettings.ini",false);
     }
+    static bool DuplicateConsole(string text){
+        return Header.Matches(text).Cast<Match>().Where(m=>Eq(m.Groups["section"].Value.Trim(),ConsoleSection)).Skip(1).Any();
+    }
     static MatchFile EnginePlan(string user,string reason){
         string path=Path.Combine(Path.GetDirectoryName(user),"Engine.ini");
         bool bom,create=!Game.Exists(path);
-        return Plan(path,create?"":Read(path,out bom),StreamlineKey,"1",ConsoleSection,reason,create);
-    }
-    static bool RebirthReader(Game g,string user){
-        return Eq(user,GameGraphics.IniPath(g.AppId))&&RebirthLayout(g);
-    }
-    internal static bool RebirthLayout(Game g){
-        if(g.AppId!="2909400"||g.Install==null||g.Install.Build!="23447986"||g.Launcher!=null||!g.ListedTitle||
-           !Eq(g.Exe,Path.Combine(g.Root,@"End\Binaries\Win64\ff7rebirth_.exe"))||
-           !Eq(g.Dir,Path.GetDirectoryName(g.Exe))||!Eq(g.Plugin,Path.Combine(g.Root,@"Engine\Plugins\StreamlineSubset\Binaries\ThirdParty\Win64")))return false;
-        // The default hook filename can also belong to unrelated software.
-        // Require an identifying marker as well. Never load or install a DLL.
-        string file=g.At("xinput1_3.dll");
-        if(!SteamInstall.Regular(file))return false;
-        Game.CheckPath(g.Dir);
-        using(var r=new BinaryReader(File.OpenRead(file))){
-            if(r.BaseStream.Length>8388608||!Game.X64(r,true))return false;
-            r.BaseStream.Position=0;
-            return HookMarker(r.BaseStream);
-        }
+        string text=create?"":Read(path,out bom);
+        return DuplicateConsole(text)?null:Plan(path,text,StreamlineKey,"1",ConsoleSection,reason,create);
     }
     const string HookName="ffviihook";
     static bool MarkerAt(byte[] bytes,int start,int end,int stride){
@@ -159,8 +145,9 @@ static partial class GraphicsSwitch {
         return false;
     }
     internal static MatchFile Missing(Game g,string[] files,MatchFile fallback){
+        if(g.AppId=="2909400")return RebirthPlan(g,files);
         if(files.Length==1&&JsonDisplay(files[0]))return JsonDefault(g,files[0],fallback);
-        if(files.Length==1&&g.AppId!="2909400"&&DisplayFile(files[0]))return DisplayDefault(g,files[0])??fallback;
+        if(files.Length==1&&DisplayFile(files[0]))return DisplayDefault(g,files[0])??fallback;
         var users=files.Where(p=>Eq(Path.GetFileName(p),"GameUserSettings.ini")&&
             Regex.IsMatch(p,@"(?i)\\Saved\\Config\\Windows(?:NoEditor|Client)?\\GameUserSettings\.ini$")).ToArray();
         if(users.Length!=1)return fallback;
@@ -170,10 +157,6 @@ static partial class GraphicsSwitch {
         string current=Read(user,out bom);
         if(!Header.Matches(current).Cast<Match>().Any(m=>UserSection(m.Groups["section"].Value)))return fallback;
         if(Regex.IsMatch(current,@"(?i)dlss[._ -]*(?:frame[._ -]*gen|fg)|frame[._ -]*generation"))return fallback;
-        if(g.AppId=="2909400"){
-            if(!RebirthReader(g,user))return new MatchFile{Path=user,Problem="Rebirth needs Engine.ini support. Compatible FFVIIHook setup not identified. No DLSS FG override written."};
-            return EnginePlan(user,"Rebirth's experimental FFVIIHook profile")??fallback;
-        }
         MatchFile selected=null;
         foreach(string root in new[]{g.Root,Project(g)}.Where(x=>x!=null).Distinct(StringComparer.OrdinalIgnoreCase)){
             foreach(string name in new[]{"DefaultGameUserSettings.ini","DefaultEngine.ini"}){
@@ -199,6 +182,7 @@ static partial class GraphicsSwitch {
         return Backup(entry,id)+(created?".created":".inserted");
     }
     internal static string RequestKey(Game g,MatchFile entry){
+        if(entry.ReaderIssue!=""||Unfinished(entry,g.AppId))return null;
         string id=g.AppId;
         string backup=Added(entry,id)?AddedBackup(entry,id,Game.Exists(AddedBackup(entry,id,true))):Backup(entry,id);
         return GenerationRequest.Bind(g,entry.Path,entry.Key,entry.Section,entry.Before,backup);

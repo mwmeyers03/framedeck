@@ -65,6 +65,9 @@ sealed class WatchGuide {
             bool restricted=g.Blocked||g.Info.Protected||g.Info.Multiplayer||g.Info.NeedsNetwork;
             if(!restricted&&GameFrameSettings.RouteAvailable(g,gpu)){
                 if(unavailable)return new WatchGuide("Waiting for settings","The most recent check couldn’t confirm the saved preference.");
+                if(g.Preference!=null&&g.Preference.State==g.FGState&&g.Preference.ReaderIssue!="")
+                    return new WatchGuide(g.Preference.Undo?"Override needs review":"Override unavailable",
+                        g.Preference.ReaderIssue+(g.Preference.Undo?" Undo DLSS FG is still available.":""));
                 if(g.FGState==FgSetting.Saved)return new WatchGuide("DLSS FG requested","The saved setting is on. Actual generation depends on the game.");
                 if(g.FGState==FgSetting.Conflict||g.FGState==FgSetting.Preserved)
                     return new WatchGuide("Settings preserved","Check the existing graphics choices above before making changes.");

@@ -12,6 +12,14 @@ Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
 
+## Version 51 · See what is holding up a Rebirth override
+
+Open **Game setup → Check files** for Final Fantasy VII Rebirth. FrameDeck now explains which requirement is missing for its experimental Engine.ini override. The check distinguishes a different Steam build, an unexpected game or Streamline folder, a missing or ambiguous player profile and an unrecognized or locked FFVIIHook file.
+
+* Only Steam build **23447986** has a recognized layout. FrameDeck checks for an existing 64-bit `xinput1_3.dll` beside the game executable and a matching FFVIIHook marker. It never installs or loads this file. A marker cannot establish compatibility or prove the game read the setting.
+* If the reader disappears, a saved override stays on disk. FrameDeck stops linking later timing to that request and keeps **Undo DLSS FG** available when the original backup still matches. An interrupted write with a matching backup can also be undone. An enabled setting still blocks stacking LSFG.
+* With **Game setup** or **Session report** visible, the selected game can pick up a newly created Engine.ini, changed defaults, active backup records and the Rebirth reader after play. FrameDeck checks file metadata first and waits for stable results. Other locations or a game update may require **F5**.
+
 ## Version 50 · Fill in a missing JSON frame generation setting
 
 With **Game watch** and **Enable DLSS FG in game settings** on, FrameDeck can now add a missing DLSS Frame Generation switch to a matching JSON file when an eligible game closes. **Game setup → Check files** shows the proposed key and the game file that declares it. The existing GPU, offline eligibility, file verification and generator conflict checks still apply.

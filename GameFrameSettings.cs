@@ -104,14 +104,14 @@ static class GameFrameSettings {
     internal sealed class Preference {
         internal bool Undo,Request,Held;
         internal FgSetting State;
-        internal string Binding,Text,File;
+        internal string Binding,Text,File,ReaderIssue="";
         internal void Apply(Game g){
             g.CanUndoFG=Undo;g.CanRequestFG=Request;g.FGEditsPaused=Held;
             g.FGState=State;
         }
         internal bool Same(Preference other){
             return other!=null&&Undo==other.Undo&&Request==other.Request&&Held==other.Held&&
-                State==other.State&&Text==other.Text&&Binding==other.Binding&&File==other.File;
+                State==other.State&&Text==other.Text&&Binding==other.Binding&&File==other.File&&ReaderIssue==other.ReaderIssue;
         }
     }
     internal static Preference Capture(Game g){
@@ -130,18 +130,19 @@ static class GameFrameSettings {
         Inspect(g,snapshot);
         return snapshot.Binding;
     }
+    internal static string DescribeSwitch(Game g,GraphicsSwitch.MatchFile entry,Preference snapshot){
+        snapshot.File=entry.Path;
+        snapshot.ReaderIssue=entry.ReaderIssue;
+        snapshot.Undo=GraphicsSwitch.CanRestore(entry,g.AppId);
+        snapshot.Request=GraphicsSwitch.Pending(entry,g.AppId);
+        snapshot.State=State(entry,snapshot.Request,g.AppId);
+        snapshot.Binding=snapshot.Undo&&g.HasEncore?GraphicsSwitch.RequestKey(g,entry):null;
+        return GraphicsSwitch.Status(entry,g.AppId,snapshot.Undo);
+    }
     static string Inspect(Game g,Preference snapshot){
         if(!Known(g))return "";
         snapshot.Held=AutoInstall.GraphicsHeld(RuntimeSet.Home,g);
-        if(!Control(g)){
-            var entry=GraphicsSwitch.Find(g);
-            snapshot.File=entry.Path;
-            snapshot.Undo=GraphicsSwitch.CanRestore(entry,g.AppId);
-            snapshot.Request=GraphicsSwitch.Pending(entry,g.AppId);
-            snapshot.State=State(entry,snapshot.Request);
-            if(snapshot.Undo&&g.HasEncore)snapshot.Binding=GraphicsSwitch.RequestKey(g,entry);
-            return GraphicsSwitch.Status(entry,g.AppId,snapshot.Undo);
-        }
+        if(!Control(g))return DescribeSwitch(g,GraphicsSwitch.Find(g),snapshot);
         snapshot.File=ControlFile;
         if(!File.Exists(ControlFile)){
             snapshot.State=FgSetting.WaitingFile;
@@ -176,16 +177,17 @@ static class GameFrameSettings {
         if(mode=="1")Value(input,"m_fDLSSFGTargetFrameRate");
         return mode;
     }
-    static FgSetting State(GraphicsSwitch.MatchFile entry,bool pending){
+    static FgSetting State(GraphicsSwitch.MatchFile entry,bool pending,string id){
         return entry.Conflict?FgSetting.Conflict:entry.Path==null?FgSetting.WaitingFile:
-            entry.Key==null||entry.Problem!=""?FgSetting.Unsupported:entry.Enabled?FgSetting.Saved:
+            entry.Key==null||entry.Problem!=""||entry.ReaderIssue!=""?FgSetting.Unsupported:
+            entry.Enabled&&!GraphicsSwitch.Unfinished(entry,id)?FgSetting.Saved:
             pending?FgSetting.Ready:FgSetting.Preserved;
     }
     internal static FgSetting Observe(Game g,string home,string[] files=null){
         if(!Known(g)||AutoInstall.GraphicsHeld(home,g))return FgSetting.Unchecked;
         if(!Control(g)){
             var entry=files==null?GraphicsSwitch.Find(g):GraphicsSwitch.Find(g,files);
-            return State(entry,GraphicsSwitch.Pending(entry,g.AppId));
+            return State(entry,GraphicsSwitch.Pending(entry,g.AppId),g.AppId);
         }
         if(!File.Exists(ControlFile))return FgSetting.WaitingFile;
         var mode=ControlMode(Read(Bytes(ControlFile)));
@@ -311,7 +313,7 @@ static class GameFrameSettings {
     internal static void RequireSame(GraphicsSwitch.MatchFile entry,GraphicsSwitch.MatchFile current){
         if(current.Path!=entry.Path||current.Key!=entry.Key||current.Problem!=""||current.Insert!=entry.Insert||
             current.Section!=entry.Section||current.Evidence!=entry.Evidence||current.On!=entry.On||
-            current.Create!=entry.Create||current.Declaration!=entry.Declaration)
+            current.Create!=entry.Create||current.Declaration!=entry.Declaration||!entry.Enabled&&current.ReaderIssue!="")
             throw new IOException("The active graphics settings or game defaults changed.");
     }
     internal static bool Apply(Game g,int target,bool restore=false,string autoHome=null){

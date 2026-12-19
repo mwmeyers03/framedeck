@@ -12,7 +12,7 @@ static partial class GraphicsSwitch {
     const string DisabledSR="DLSS is explicitly disabled. Upscaling choice preserved.";
     internal sealed class MatchFile {
         internal string Path,Key,Before,On,Text,Problem="";
-        internal string Section="",Evidence="",Declaration;
+        internal string Section="",Evidence="",Declaration,ReaderIssue="";
         internal bool Conflict,Insert,Create;
         internal int Offset;
         internal bool Enabled {get{return Key!=null&&Before==On;}}
@@ -180,21 +180,33 @@ static partial class GraphicsSwitch {
     }
     internal static MatchFile Find(Game g,string[] files){
         var entry=Find(files);
-        if(entry.Key!=null&&Normalize(entry.Key)=="rstreamlinedlssgenable"&&!CanRestore(entry,g.AppId)){
-            if(!Eq(Path.GetFileName(entry.Path),"Engine.ini")||!Eq(entry.Section,ConsoleSection)||
-               g.AppId=="2909400"&&!RebirthReader(g,Path.Combine(Path.GetDirectoryName(entry.Path),"GameUserSettings.ini")))
-                entry.Problem="Streamline setting requires a recognized Engine.ini reader and ConsoleVariables section.";
+        if(entry.Key!=null&&!entry.Conflict&&Normalize(entry.Key)=="rstreamlinedlssgenable"){
+            if(!Eq(Path.GetFileName(entry.Path),"Engine.ini")||!Eq(entry.Section,ConsoleSection))
+                entry.ReaderIssue="Streamline overrides require Engine.ini and the ConsoleVariables section.";
+            else if(DuplicateConsole(entry.Text)){
+                entry.Conflict=true;
+                entry.Problem="Engine.ini contains multiple ConsoleVariables sections. Review the existing override.";
+            }
+            else if(g.AppId=="2909400"){
+                string unused;
+                entry.ReaderIssue=Eq(entry.Key,StreamlineKey)?RebirthPrerequisite(g,files,out unused):
+                    "Rebirth’s Engine.ini uses an unrecognized Streamline key. The saved value was preserved.";
+            }
         }
         if(entry.Key!=null||entry.Conflict)return entry;
         return Missing(g,files,entry);
     }
     internal static string Status(MatchFile entry,string id,bool? canUndo=null){
         string prefix=entry.Path==null?"":Path.GetFileName(entry.Path)+" · ";
+        if(entry.ReaderIssue!="")return prefix+(entry.Enabled?"Override saved, activation unverified. ":"")+entry.ReaderIssue;
         if(entry.Enabled&&entry.Problem==""&&(Added(entry,id)||Game.Exists(Backup(entry,id)))&&!(canUndo??CanRestore(entry,id)))
             return prefix+"DLSS FG is saved on. Backup no longer matches. Review before restoring.";
-        if(entry.Key!=null&&entry.Problem==""&&Game.Exists(Backup(entry,id)+".pending")&&!(canUndo??CanRestore(entry,id)))
+        if(entry.Key!=null&&entry.Problem==""&&Unfinished(entry,id)){
+            if(canUndo??CanRestore(entry,id))
+                return prefix+"Setup was interrupted after saving. Undo DLSS FG is available. Activation is unverified.";
             return prefix+(RetryAddition(entry,id)?"Interrupted before saving. Safe to retry this DLSS FG setting.":
                 "Interrupted setup. Settings changed or a backup already exists. Review before retrying.");
+        }
         if(entry.Key!=null&&entry.Problem==""&&!entry.Enabled&&!Pending(entry,id))
             return prefix+"DLSS FG preference changed since setup. Automatic edits paused for this file.";
         if(entry.Insert)return prefix+"Can add "+entry.Key+" using "+entry.Evidence+".";
@@ -205,8 +217,9 @@ static partial class GraphicsSwitch {
         if(!Regex.IsMatch(id??"",@"\A[0-9]{1,32}\z"))throw new IOException("Missing game identifier.");
         return entry.Path+".FrameDeck-DLSSFG-"+id+".bak";
     }
+    internal static bool Unfinished(MatchFile entry,string id){return Game.Exists(Backup(entry,id)+".pending");}
     internal static bool Pending(MatchFile entry,string id){
-        return entry.Key!=null&&entry.Problem==""&&!entry.Enabled&&!Game.Exists(Backup(entry,id))&&(!Added(entry,id)||RetryAddition(entry,id));
+        return entry.Key!=null&&entry.Problem==""&&entry.ReaderIssue==""&&!entry.Enabled&&!Game.Exists(Backup(entry,id))&&(!Added(entry,id)||RetryAddition(entry,id));
     }
     static string PreviousToken(MatchFile entry,string original){
         var prior=Parse(entry.Path,original);
@@ -215,7 +228,7 @@ static partial class GraphicsSwitch {
         return prior.Before;
     }
     internal static bool Write(MatchFile entry,string id,bool restore,Action recheck){
-        if(entry.Key==null||entry.Problem!=""||entry.Enabled!=restore)return false;
+        if(entry.Key==null||entry.Problem!=""||entry.Enabled!=restore||!restore&&entry.ReaderIssue!="")return false;
         if(entry.Insert||Added(entry,id))return WriteAddition(entry,id,restore,recheck);
         string path=entry.Path,backup=Backup(entry,id);
         if(restore!=Game.Exists(backup))return false;

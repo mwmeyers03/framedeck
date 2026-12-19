@@ -100,13 +100,24 @@ sealed class PostPlay {
         try{return Stamp(path);}
         catch(Exception ex){if(Game.DiskFault(ex))throw;return "unavailable";}
     }
+    static string SettingStamp(string path){
+        if(path==null)return "-";
+        try{return SettingsSweep.Identity(path);}
+        catch(FileNotFoundException){return "-";}
+        catch(DirectoryNotFoundException){return "-";}
+        catch(IOException ex){if(Game.DiskFault(ex))throw;return "unavailable";}
+        catch(UnauthorizedAccessException){return "unavailable";}
+    }
+    internal static string RelatedStamp(Game g,string file,string expected=null){
+        return String.Join("|",GraphicsSwitch.RelatedFiles(g,file,expected).Select(SettingStamp));
+    }
     internal static string Fingerprint(Game g,GameFrameSettings.Preference setting,bool timing,WatchNotice notice){
         if(g.CheckedFiles==null||Installation(g)!=g.CheckedFiles)throw new IOException("Game files changed.");
         string file=setting==null?null:setting.File;
         string prefix=timing?g.At("rtx-encore-logs"):null;
         return TrialOutput.Digest(g.CheckedFiles,g.Launcher==null?Stamp(g.Install.FileName,true):null,
-            String.Join("|",GraphicsSwitch.JsonSources(g,file).Select(OptionalStamp)),
-            file,OptionalStamp(file),notice==WatchNotice.SettingsChanged?"change":notice==WatchNotice.Unreadable?"locked":null,
+            RelatedStamp(g,file,g.AppId=="2909400"?GameGraphics.IniPath(g.AppId):null),
+            file,SettingStamp(file),notice==WatchNotice.SettingsChanged?"change":notice==WatchNotice.Unreadable?"locked":null,
             timing?OptionalStamp(Path.Combine(prefix,"rtx-encore-status.json")):null,
             timing?OptionalStamp(Path.Combine(prefix,"rtx-encore.log")):null,
             timing?OptionalStamp(Path.Combine(prefix,"rtx-encore_perf.csv")):null,
