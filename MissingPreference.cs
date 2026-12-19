@@ -167,6 +167,11 @@ static partial class GraphicsSwitch {
     static string AddedBackup(MatchFile entry,string id,bool created){
         return Backup(entry,id)+(created?".created":".inserted");
     }
+    internal static string RequestKey(Game g,MatchFile entry){
+        string id=g.AppId;
+        string backup=Added(entry,id)?AddedBackup(entry,id,Game.Exists(AddedBackup(entry,id,true))):Backup(entry,id);
+        return GenerationRequest.Bind(g,entry.Path,entry.Key,entry.Section,entry.Before,backup);
+    }
     static bool Added(MatchFile entry,string id){
         return Game.Exists(AddedBackup(entry,id,false))||Game.Exists(AddedBackup(entry,id,true))||
             Game.Exists(Backup(entry,id)+".receipt")||Game.Exists(Backup(entry,id)+".pending");

@@ -93,22 +93,44 @@ static class GameFrameSettings {
         }finally{if(File.Exists(tmp))File.Delete(tmp);}
     }
     internal static string ReadSetting(Game g){
-        g.CanUndoFG=g.CanRequestFG=g.FGEditsPaused=false;
+        string unused;
+        return ReadSetting(g,out unused);
+    }
+    sealed class Preference {
+        internal bool Undo,Request,Held;
+        internal string Binding;
+    }
+    internal static string ReadSetting(Game g,out string binding){
+        var snapshot=new Preference();
+        string text=Inspect(g,snapshot);
+        binding=snapshot.Binding;
+        g.CanUndoFG=snapshot.Undo;g.CanRequestFG=snapshot.Request;g.FGEditsPaused=snapshot.Held;
+        return text;
+    }
+    internal static string CurrentBinding(Game g){
+        var snapshot=new Preference();
+        Inspect(g,snapshot);
+        return snapshot.Binding;
+    }
+    static string Inspect(Game g,Preference snapshot){
         if(!Known(g))return "";
-        g.FGEditsPaused=AutoInstall.GraphicsHeld(RuntimeSet.Home,g);
+        snapshot.Held=AutoInstall.GraphicsHeld(RuntimeSet.Home,g);
         if(!Control(g)){
             var entry=GraphicsSwitch.Find(g);
-            g.CanUndoFG=GraphicsSwitch.CanRestore(entry,g.AppId);
-            g.CanRequestFG=GraphicsSwitch.Pending(entry,g.AppId);
-            return GraphicsSwitch.Status(entry,g.AppId,g.CanUndoFG);
+            snapshot.Undo=GraphicsSwitch.CanRestore(entry,g.AppId);
+            snapshot.Request=GraphicsSwitch.Pending(entry,g.AppId);
+            if(snapshot.Undo&&g.HasEncore)snapshot.Binding=GraphicsSwitch.RequestKey(g,entry);
+            return GraphicsSwitch.Status(entry,g.AppId,snapshot.Undo);
         }
         if(!File.Exists(ControlFile))return "Waiting for the game's first graphics settings file.";
         string input=Read(Bytes(ControlFile));
         Edit(input,240);
         var mode=Value(input,"m_eDLSSFGMode");
         int rate=BackupRate();
-        g.CanUndoFG=rate!=0&&mode=="1"&&Edit(input,rate,Read(Bytes(ControlFile+".FrameDeck-DLSS-"+rate+".bak")))!=input;
-        g.CanRequestFG=rate==0&&mode=="0";
+        snapshot.Undo=rate!=0&&mode=="1"&&Edit(input,rate,Read(Bytes(ControlFile+".FrameDeck-DLSS-"+rate+".bak")))!=input;
+        snapshot.Request=rate==0&&mode=="0";
+        if(snapshot.Undo&&g.HasEncore)snapshot.Binding=GenerationRequest.Bind(g,ControlFile,"m_eDLSSFGMode","58","1/"+rate,
+            ControlFile+".FrameDeck-DLSS-"+rate+".bak");
         return mode=="1"?"Saved in game · DLSS FG on · "+Value(input,"m_fDLSSFGTargetFrameRate").Replace(".0","")+" FPS target":
             mode=="0"?"Saved in game · DLSS FG off":"Check the generation mode in game.";
     }
@@ -137,20 +159,27 @@ static class GameFrameSettings {
             if(!Known(g))return "";
             if(AutoInstall.GraphicsHeld(autoHome??RuntimeSet.Home,g))return "DLSS FG edits paused for this game. Use Allow edits in Game setup.";
             if(autoHome!=null&&!Automatic(autoHome))return "Automatic graphics preferences are off.";
+            bool edited=false;
             if(!Control(g)){
                 var entry=GraphicsSwitch.Find(g);
                 if(!GraphicsSwitch.Pending(entry,g.AppId))return GraphicsSwitch.Status(entry,g.AppId);
                 if(!Change(g,entry,false,autoHome))return "Existing graphics preference preserved.";
+                edited=true;
             }else if(Pending(g,autoHome??RuntimeSet.Home)){
                 var display=DisplayTarget.Primary(false);
                 if(!display.Known||display.Target<60||display.Target>600){
                     retry=true;return "Waiting for a supported display refresh rate.";
                 }
-                if(!Apply(g,display.Target,false,autoHome)&&Pending(g,autoHome??RuntimeSet.Home)){
+                edited=Apply(g,display.Target,false,autoHome);
+                if(!edited&&Pending(g,autoHome??RuntimeSet.Home)){
                     retry=true;return "The graphics setting was busy. Waiting for a fresh check.";
                 }
             }
-            return ReadSetting(g);
+            string binding;
+            var status=ReadSetting(g,out binding);
+            if(edited&&g.HasEncore&&!GenerationRequest.Record(g,binding,DateTime.UtcNow))
+                return status+" Could not save the time of this request. Session evidence will be shown separately.";
+            return status;
         }catch(Exception ex){if(Game.DiskFault(ex))throw;retry=true;return "Graphics settings unchanged or need review. "+ex.Message;}
     }
     internal static void RequireExternalClear(Game g){

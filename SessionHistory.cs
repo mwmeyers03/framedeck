@@ -15,6 +15,10 @@ sealed class SessionHistory {
     public int Target;
     public double GpuMedian=-1,SimMedian=-1,LoadMedian=-1;
     public int Batches,Hitches,PacerOverlaps,CommonFactor;
+    // Most recent continuous, focused stretch, distinct from the aggregate.
+    internal int ObservedFactor;
+    internal double ObservedSeconds,ObservedEnd;
+    internal bool LaterChange;
     public Insights Dominant;
     public double DominantPercent;
     const int LogCap=32*1024*1024,TimingCap=32*1024*1024,HeaderCap=384*1024;
@@ -22,9 +26,10 @@ sealed class SessionHistory {
     static readonly CultureInfo Invariant=CultureInfo.InvariantCulture;
     const string Mismatch="Encore logs do not match this launch. Wait for fresh gameplay data.";
 
-    static DateTime Start(Live.Owner owner){
+    internal static DateTime Start(Live.Owner owner){
         DateTime time;
-        if(owner==null||owner.id<=0||!DateTime.TryParse(owner.startedAt,Invariant,
+        if(owner==null||owner.id<=0||owner.startedAt==null||owner.startedAt.Length<19||owner.startedAt[4]!='-'||
+            owner.startedAt[7]!='-'||!DateTime.TryParse(owner.startedAt,Invariant,
             DateTimeStyles.AssumeUniversal|DateTimeStyles.AdjustToUniversal,out time)||time.Year<2000||time.Year>9900)throw new IOException(Mismatch);
         return time;
     }
@@ -41,7 +46,20 @@ sealed class SessionHistory {
         if(actual==null||actual.process.id!=expected.id||Start(actual.process)!=start||
             !String.Equals(actual.process.executable,expected.executable,StringComparison.OrdinalIgnoreCase))throw new IOException(Mismatch);
     }
-    public static SessionHistory Read(Game g,Live session,CancellationToken cancel){
+    // Appends are expected. A replaced file, or a truncated and regrown
+    // stream at the same path, invalidates the original snapshot.
+    internal static void VerifyStream(FileStream opened,long size,byte[] anchor){
+        Compare.FileId a,b;
+        if(anchor==null||opened.Length<size||!Compare.GetFileInformationByHandle(opened.SafeFileHandle,out a)||
+            !SteamInstall.Regular(opened.Name))throw new IOException(Mismatch);
+        using(var current=new FileStream(opened.Name,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)){
+            if(current.Length<size||!Compare.GetFileInformationByHandle(current.SafeFileHandle,out b)||!a.Same(b))
+                throw new IOException(Mismatch);
+            var tail=Compare.Anchor(current,size);
+            if(tail==null||!anchor.SequenceEqual(tail))throw new IOException(Mismatch);
+        }
+    }
+    public static SessionHistory Read(Game g,Live session,CancellationToken cancel,bool brief=false){
         cancel.ThrowIfCancellationRequested();
         if(g==null||g.Deferred||g.Blocked||g.Incomplete||!g.HasEncore||String.IsNullOrEmpty(g.Dir)||
             String.IsNullOrEmpty(g.Exe)||g.Dir.Length<3||g.Dir[1]!=':'||g.Dir[2]!='\\'||!Path.IsPathRooted(g.Exe)||
@@ -53,15 +71,21 @@ sealed class SessionHistory {
         Verify(g,dir,owner,start);
         var log=LocalFile(dir,"rtx-encore.log");
         var csv=LocalFile(dir,"rtx-encore_perf.csv");
-        if(csv.LastWriteTimeUtc<start.AddSeconds(-1)||csv.LastWriteTimeUtc>DateTime.UtcNow.AddSeconds(5))throw new IOException(Mismatch);
+        DateTime end=DateTime.UtcNow.AddSeconds(5);
+        if(csv.LastWriteTimeUtc<start.AddSeconds(-1)||csv.LastWriteTimeUtc>end||
+            log.LastWriteTimeUtc<start.AddSeconds(-1)||log.LastWriteTimeUtc>end||
+            session.Stamp<start.AddSeconds(-1)||session.Stamp>end)throw new IOException(Mismatch);
+        int logLimit=brief?1024*1024:LogCap,csvLimit=brief?768*1024:TimingCap;
         const FileShare share=FileShare.ReadWrite|FileShare.Delete;
         using(var a=new FileStream(log.FullName,FileMode.Open,FileAccess.Read,share))
         using(var b=new FileStream(csv.FullName,FileMode.Open,FileAccess.Read,share)){
             long la=a.Length,lb=b.Length;
-            var result=Parse(owner,Lines(a,la,LogCap,HeaderCap,cancel),Lines(b,lb,TimingCap,0,cancel),
-                la>LogCap||lb>TimingCap,cancel,g.ReportTarget(session,session.Running(g)));
+            byte[] anchorA=Compare.Anchor(a,la),anchorB=Compare.Anchor(b,lb);
+            var result=Parse(owner,Lines(a,la,logLimit,HeaderCap,cancel),Lines(b,lb,csvLimit,0,cancel),
+                la>logLimit||lb>csvLimit,cancel,brief?0:g.ReportTarget(session,session.Running(g)),end);
             cancel.ThrowIfCancellationRequested();
-            if(a.Length<la||b.Length<lb)throw new IOException(Mismatch);
+            Game.CheckPath(dir);
+            VerifyStream(a,la,anchorA);VerifyStream(b,lb,anchorB);
             Verify(g,dir,owner,start);
             return result;
         }
@@ -69,8 +93,12 @@ sealed class SessionHistory {
     // A long session needs its launch markers plus a bounded tail. Ignore torn final
     // records and refuse to allocate an arbitrarily long line from a malformed log.
     static IEnumerable<string> Lines(FileStream f,long length,int limit,int header,CancellationToken cancel){
-        if(length>limit&&header>0)
-            foreach(var line in Block(f,0,header,cancel))yield return line;
+        if(length>limit&&header>0){
+            // Keep launch identity and the CSV origin only. Never splice
+            // foreground samples from the start into an unrelated tail.
+            foreach(var line in Block(f,0,header,cancel))
+                if(line.Contains("[GPU-PERF] enabled ")||line.Contains("rtx-encore_perf.csv: QPC frequency"))yield return line;
+        }
         int size=length>limit?limit-header:(int)length;
         foreach(var line in Block(f,length-size,size,cancel))yield return line;
     }
@@ -171,37 +199,47 @@ sealed class SessionHistory {
         return frame.Time>=0&&frame.Time<1e12&&frame.Ms>0&&frame.Ms<=5000;
     }
     // Times below are seconds relative to process start, including across midnight.
-    internal static SessionHistory Parse(Live.Owner owner,IEnumerable<string> log,IEnumerable<string> csv,bool partial,CancellationToken token,int target=0){
+    internal static SessionHistory Parse(Live.Owner owner,IEnumerable<string> log,IEnumerable<string> csv,bool partial,CancellationToken token,int target=0,DateTime? throughUtc=null){
         token.ThrowIfCancellationRequested();
         DateTime start=Start(owner);
         var points=new List<Point>();var batches=new List<Batch>();var timeouts=new List<double>();
         var spans=new List<Span>();Span span=null;
         bool matched=false;
         double origin=-1,lastPoint=-1;
-        int rows=0;
+        int rows=0,lastSample=-1;
         foreach(string line in log){
             if((++rows&127)==0)token.ThrowIfCancellationRequested();
             if(rows>500000)throw new IOException("Excessive diagnostic records.");
-            if(line.Length<25||line[0]!='[')continue;
+            if(line.Length<25||line[0]!='['){
+                if(line.Contains("[GPU-PERF]"))throw new IOException(Mismatch);
+                continue;
+            }
             bool perf=line.Contains("[GPU-PERF] "),clock=line.Contains("[PERF] "),batch=line.Contains("[FLIP-METERING] window ");
             bool timeout=!perf&&!clock&&!batch&&line.IndexOf("timed out",StringComparison.OrdinalIgnoreCase)>=0&&
                 line.IndexOf("pacer",StringComparison.OrdinalIgnoreCase)>=0;
             if(!perf&&!clock&&!batch&&!timeout)continue;
             DateTime stamp;
-            if(!DateTime.TryParseExact(line.Substring(1,23),"yyyy-MM-dd HH:mm:ss.fff",
-                Invariant,DateTimeStyles.AssumeLocal|DateTimeStyles.AdjustToUniversal,out stamp))continue;
+            if(line[24]!=']'||!DateTime.TryParseExact(line.Substring(1,23),"yyyy-MM-dd HH:mm:ss.fff",
+                Invariant,DateTimeStyles.None,out stamp)||TimeZoneInfo.Local.IsAmbiguousTime(stamp)||TimeZoneInfo.Local.IsInvalidTime(stamp)){
+                if(perf||clock)throw new IOException(Mismatch);
+                continue;
+            }
+            stamp=stamp.ToUniversalTime();
+            if(throughUtc.HasValue&&stamp>throughUtc.Value)throw new IOException(Mismatch);
             double t=(stamp-start).TotalSeconds;
             if(line.Contains("[GPU-PERF] enabled ")){
-                if(matched||Number(line," pid=")!=owner.id||t< -1||t>120)throw new IOException(Mismatch);
+                if(matched||Game.TelemetryInt(line,"pid")!=owner.id||t< -1||t>120)throw new IOException(Mismatch);
                 matched=true;
             }else if(clock&&line.Contains("rtx-encore_perf.csv: QPC frequency")){
                 if(origin>=0||t<0||t>600)throw new IOException(Mismatch);
                 origin=t;
             }else if(line.Contains("[GPU-PERF] sample=")){
-                if(t<lastPoint||t<0)throw new IOException(Mismatch);
-                lastPoint=t;
-                int m=Factor(Number(line," fg_actual_multiplier="));
-                if(m==0||Number(line," foreground=")!=1||Number(line," fg_on=")!=1){span=null;continue;}
+                int sample=Game.TelemetryInt(line,"sample");
+                if(!matched||t<=lastPoint||t<0||sample<0||sample<=lastSample)throw new IOException(Mismatch);
+                if(sample!=lastSample+1)span=null;
+                lastPoint=t;lastSample=sample;
+                int m=Game.Evidence(line);
+                if(m==0||Game.TelemetryInt(line,"foreground")!=1){span=null;continue;}
                 if(span==null||span.Factor!=m||t-span.End>2.5){span=new Span(t,m);spans.Add(span);}
                 span.End=t;
                 bool fresh=line.Contains(" latency_state=fresh ");
@@ -215,6 +253,7 @@ sealed class SessionHistory {
         }
         if(!matched||origin<0)throw new IOException(Mismatch);
         if(points.Count==0)throw new IOException("Waiting for focused frame generation telemetry.");
+        var finalFocus=span;
         var frames=new Frames();var segments=new List<Span>();
         int prev=-1;double last=-1;span=null;
         rows=0;
@@ -232,7 +271,8 @@ sealed class SessionHistory {
             if(f.Factor==0)continue;
             f.Time=t;frames.Add(f);
         }
-        if(last<0||Math.Abs(origin+last*.001-lastPoint)>20)throw new IOException(Mismatch);
+        if(last<0||Math.Abs(origin+last*.001-lastPoint)>20||
+           throughUtc.HasValue&&origin+last*.001>(throughUtc.Value-start).TotalSeconds)throw new IOException(Mismatch);
         // Intersect continuous CSV runs with corroborated foreground generation.
         // Exclude 3 s at a multiplier transition and 2 s around lost focus.
         var valid=new List<Span>();
@@ -247,7 +287,11 @@ sealed class SessionHistory {
                 if(hi>lo)valid.Add(new Span(lo,a.Factor){End=hi});
             }
         }
-        return Summarize(start,partial,frames,points,batches,timeouts,valid,token,target);
+        var result=Summarize(start,partial,frames,points,batches,timeouts,valid,token,target);
+        result.LaterChange=lastPoint-result.ObservedEnd>4||origin+last*.001-result.ObservedEnd>4||
+            span==null||span.Factor!=result.ObservedFactor||span.Start>result.ObservedEnd||
+            finalFocus==null||finalFocus.Start>result.ObservedEnd||points[points.Count-1].Time!=lastPoint;
+        return result;
     }
     static bool Inside(List<Span> spans,ref int i,double from,double through,int m){
         while(i<spans.Count&&spans[i].End<through)i++;
@@ -289,12 +333,24 @@ sealed class SessionHistory {
         var events=new Queue<Hitch>(6);
         var worst=new List<Hitch>(6);
         timeouts.Sort();
-        int count=0,multiplied=0,pi=0;
+        int count=0,multiplied=0,pi=0,activeSpan=-1,consecutive=0;
+        double since=0;
         i=0;
         foreach(var f in frames.All()){
             if((++n&255)==0)token.ThrowIfCancellationRequested();
             double from=f.Time-f.Ms*.001;
             if(!Inside(spans,ref i,from,f.Time,f.Factor))continue;
+            // A long hang counts in the hitch report but cannot establish
+            // continuous generation. Ignore startup and isolated bursts.
+            if(from<15||f.Ms>250)activeSpan=-1;
+            else{
+                if(i!=activeSpan){activeSpan=i;since=from;consecutive=0;}
+                if(++consecutive>=50&&f.Time-since>=5){
+                    result.ObservedFactor=f.Factor;
+                    result.ObservedSeconds=f.Time-since;
+                    result.ObservedEnd=f.Time;
+                }
+            }
             if(count==0)result.CommonFactor=f.Factor;
             else if(result.CommonFactor!=f.Factor)result.CommonFactor=0;
             count++;multiplied+=f.Factor;result.Seconds+=f.Ms*.001;

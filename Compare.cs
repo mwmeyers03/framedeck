@@ -147,14 +147,14 @@ sealed class Compare {
         }
     }
     [DllImport("kernel32.dll",SetLastError=true)]
-    static extern bool GetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle file,out FileId info);
+    internal static extern bool GetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle file,out FileId info);
     internal sealed class TimingCursor {
         internal long offset;
         internal byte[] anchor;
         internal FileId id;
         internal DateTime began;
     }
-    static byte[] Anchor(FileStream stream,long offset){
+    internal static byte[] Anchor(FileStream stream,long offset){
         byte[] data=new byte[(int)Math.Min(256L,offset)];
         stream.Position=offset-data.Length;
         return stream.Read(data,0,data.Length)==data.Length?data:null;

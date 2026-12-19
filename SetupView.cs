@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -92,6 +93,30 @@ partial class Deck {
             return g.Decision+(GameFrameSettings.Known(g)?"":" Turn on DLSS FG in the game’s graphics menu if it is off.");
         });
     }
+    // Read the selected game's timing files on demand. An ordinary library
+    // scan should not open multi-megabyte logs for every installed title.
+    void SessionCheck(StackPanel panel,Game g){
+        Gap(panel,6);
+        var hint=Put(panel,Txt("Checking recent Encore timing…",13,Muted));
+        CancelHistory();
+        historyRead=new CancellationTokenSource();
+        var token=historyRead.Token;
+        string binding=g.CheckedFGKey;
+        var dispatcher=view.Dispatcher;
+        ThreadPool.QueueUserWorkItem(delegate{
+            string message=null;Exception error=null;
+            try{message=g.SessionProof(binding,token);}
+            catch(OperationCanceledException){return;}
+            catch(Exception ex){error=ex;}
+            if(dispatcher.HasShutdownStarted)return;
+            dispatcher.BeginInvoke(new Action(delegate{
+                if(IsDisposed||Disposing)return;
+                if(error!=null&&Game.DiskFault(error)){HaltMonitoring();return;}
+                if(token.IsCancellationRequested||diskStopped||profile!=g||section!=SetupTab||g.CheckedFGKey!=binding)return;
+                hint.Text=message??"Timing unavailable. Check again after playing.";
+            }));
+        });
+    }
     void GameSetup(Game g){
         var options=Stack();
         var current=Stack();Put(below,Box(current,19));
@@ -103,6 +128,7 @@ partial class Deck {
         Put(current,Txt(gpu.Name+"   ·   "+g.Platform+"   ·   "+Drive(g),13,Muted));
         if(g.FGDescription!=""){Gap(current,10);Put(current,Txt(g.FGDescription,14,White));}
         if(g.GenerationReport!=""){Gap(current,6);Put(current,Txt(g.GenerationReport,13,Muted));}
+        if(g.CanCheckSession)SessionCheck(current,g);
         string caution=LoaderHelp(g);
         if(caution!=""){Gap(current,12);Put(current,Txt(caution,14,Amber));}
         if(g.ReviewScaling){Gap(current,9);Put(current,Txt(g.Scaling.Issue,14,Amber));}

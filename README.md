@@ -12,6 +12,18 @@ Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
 
+## Version 45 · Check what happened after enabling DLSS FG
+
+After playing an eligible Encore game, open **Game setup** or **Session report**. If Game setup was already open, use **Check files** to refresh. FrameDeck reads the selected game's recent timing files in the background. A library scan no longer reads the timing log for every game.
+
+* **After the saved request** means that a matching game launch started after FrameDeck saved the DLSS FG setting. The recorded multiplier came from a sustained interval in that launch. The setting alone cannot establish that it caused the result.
+* **Session history** means FrameDeck found an interval but cannot tie it to a particular settings change. Older installations and manually enabled settings can appear here.
+* **Waiting for timing** can mean there was no later launch or that the records were incomplete. FrameDeck leaves your generator alone. A native setup without Encore does not supply these timing files.
+
+The check matches the executable, process ID, launch clock, foreground samples, actual multiplier and frame timing CSV. It excludes the first 15 seconds, cuts out transitions and needs at least 50 matching frames over five continuous seconds. An unmarked menu can still have focus. The reported multiplier describes a past interval and cannot verify displayed FPS or a 240 FPS target.
+
+For a new Encore setting change, FrameDeck stores the UTC time and a digest in a local `fg-request-<id>.txt` record. It checks the installation, setting and backup again before connecting that change to a session. The record contains no paths or raw log data. Undo and the graphics backup work independently of this record.
+
 ## Version 44 · Undo DLSS FG for one game
 
 Open **Game setup → Undo DLSS FG** while the game is closed. FrameDeck checks that the saved setting still matches its backup, restores the previous preference and pauses further DLSS FG edits for this title. Other graphics settings, installed mods and generator choices stay in place. This works with supported native and Encore settings. **Allow edits** clears just that pause. Existing Game watch permissions and per-game choices still apply.

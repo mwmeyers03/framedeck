@@ -38,14 +38,19 @@ partial class Deck {
         load=delegate{
             if(token.IsCancellationRequested||diskStopped||busy||profile!=g||page!=0||section!=3)return;
             updatePage=null;
+            string binding=g.CheckedFGKey;
             ThreadPool.QueueUserWorkItem(delegate{
                 Live state=null;
                 SessionHistory result=null;Exception error=null;
+                string generation=null;
                 try{
                     token.ThrowIfCancellationRequested();
+                    var request=GenerationRequest.When(g,binding);
                     state=Live.Read(g);
                     if(state==null)throw new IOException("Play with Encore first. FrameDeck needs a session status file and timing logs.");
                     result=SessionHistory.Read(g,state,token);
+                    try{generation=g.DescribeFG(binding,request,SessionHistory.Start(state.process),result);}
+                    catch(Exception ex){if(Game.DiskFault(ex))throw;generation="Check the saved DLSS FG request in Game setup.";}
                 }catch(Exception ex){error=ex;}
                 if(dispatcher.HasShutdownStarted)return;
                 dispatcher.BeginInvoke(new Action(delegate{
@@ -70,6 +75,7 @@ partial class Deck {
                     Stat(metrics,2,result.Target>0?"Batches ≥ "+result.Target:"Target unverified",result.TargetPercent<0?"—":result.TargetPercent.ToString("F0")+"%",result.TargetPercent>=90?Green:White);
                     Stat(metrics,3,"Frames ≥ 50 ms",result.Hitches.ToString("N0"),result.Hitches>0?Amber:White);
                     Divider(facts,14);
+                    if(generation!=null&&g.CheckedFGKey==binding){Put(facts,Txt(generation,13,Muted));Gap(facts,8);}
                     string conclusion="",hint="";
                     if(result.Dominant!=null){
                         var scene=result.Dominant;
