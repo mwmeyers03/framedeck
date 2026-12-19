@@ -1,6 +1,6 @@
 using System;
 using System.Linq;
-using System.Threading;
+using System.Windows.Automation;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -94,30 +94,6 @@ partial class Deck {
             return g.Decision+(GameFrameSettings.Known(g)?"":" Turn on DLSS FG in the game’s graphics menu if it is off.");
         });
     }
-    // Read the selected game's timing files on demand. An ordinary library
-    // scan should not open multi-megabyte logs for every installed title.
-    void SessionCheck(StackPanel panel,Game g){
-        Gap(panel,6);
-        var hint=Put(panel,Txt("Checking recent Encore timing…",13,Muted));
-        CancelHistory();
-        historyRead=new CancellationTokenSource();
-        var token=historyRead.Token;
-        string binding=g.CheckedFGKey;
-        var dispatcher=view.Dispatcher;
-        ThreadPool.QueueUserWorkItem(delegate{
-            string message=null;Exception error=null;
-            try{message=g.SessionProof(binding,token);}
-            catch(OperationCanceledException){return;}
-            catch(Exception ex){error=ex;}
-            if(dispatcher.HasShutdownStarted)return;
-            dispatcher.BeginInvoke(new Action(delegate{
-                if(IsDisposed||Disposing)return;
-                if(error!=null&&Game.DiskFault(error)){HaltMonitoring();return;}
-                if(token.IsCancellationRequested||diskStopped||profile!=g||section!=SetupTab||g.CheckedFGKey!=binding)return;
-                hint.Text=message??"Timing unavailable. Check again after playing.";
-            }));
-        });
-    }
     void GameSetup(Game g){
         var options=Stack();
         var current=Stack();Put(below,Box(current,19));
@@ -128,9 +104,15 @@ partial class Deck {
         Gap(current,6);
         Put(current,Txt(gpu.Name+"   ·   "+g.Platform+"   ·   "+Drive(g),13,Muted));
         if(g.FGDescription!=""){Gap(current,10);Put(current,Txt(g.FGDescription,14,White));}
-        if(g.GenerationReport!=""){Gap(current,6);Put(current,Txt(g.GenerationReport,13,Muted));}
-        if(g.CanCheckSession)SessionCheck(current,g);
-        try{WatchCard(current,options,g,display);}
+        var status=Put(current,Txt(g.GenerationReport,13,Muted));
+        status.Margin=new Thickness(0,6,0,0);
+        ShowPart(status,g.GenerationReport!="");
+        var hint=Put(current,Txt(g.CanCheckSession?"Checking recent Encore timing…":"",13,Muted));
+        hint.Margin=new Thickness(0,6,0,0);ShowPart(hint,g.CanCheckSession);
+        var afterPlay=Put(current,Txt("Game open. This snapshot will refresh after exit.",13,Purple));
+        afterPlay.Margin=new Thickness(0,6,0,0);ShowPart(afterPlay,false);
+        bool unavailable=false;
+        try{WatchCard(current,options,g,display,()=>unavailable);}
         catch(Exception ex){
             if(Game.DiskFault(ex)){HaltMonitoring();return;}
             Put(current,Txt("Game watch status unavailable. Check the saved preferences in Settings.",13,Amber));
@@ -143,7 +125,9 @@ partial class Deck {
             Put(current,Txt("Online or protected game. FrameDeck won’t install an in-game mod. Check the publisher’s rules before using external scaling.",14,Amber));
         }
         Gap(below,14);
-        Put(below,Box(options,20));
+        var bodyStack=Stack();
+        var switches=Put(bodyStack,Stack());
+        Put(bodyStack,options);Put(below,Box(bodyStack,20));
         bool managed=Package.Managed(g);
         bool restore=!g.Deferred&&RuntimeSet.Active(g);
         if(g.Deferred){
@@ -153,7 +137,42 @@ partial class Deck {
             return;
         }
         bool gameChoice=AutoInstall.CanUseGame(g)&&AutoInstall.Choice(Home,g,g.Exe)==ScalingChoice.PreferGame;
-        GraphicsActions(options,g,gameChoice);
+        Action refreshActions=delegate{
+            // Replace only the small settings group. Preserve focus on the same
+            // action if it still exists, never on a different command.
+            var buttons=switches.Children.OfType<DockPanel>().SelectMany(p=>p.Children.OfType<Button>());
+            var focused=buttons.FirstOrDefault(b=>b.IsKeyboardFocusWithin);
+            switches.Children.Clear();
+            GraphicsActions(switches,g,gameChoice);
+            if(AutoInstall.CanUseGame(g)&&!gameChoice&&!managed&&!restore&&!(g.CanUndoFG&&g.External==""))
+                SetupRow(switches,"Use in-game frame generation",gpu.Native&&g.FoundFG?
+                    "Keep LSFG off for this title and use the game’s DLSS FG control. Also available for multiplayer.":
+                    "Keep LSFG off and choose a supported option in the game’s graphics menu. No mod is installed."+(gpu.Legacy?" RTX 30 cards lack official DLSS FG support.":""),
+                    "Use in-game FG",()=>ChooseInGame(g));
+            if(switches.Children.Count!=0)Divider(switches,14);
+            if(focused!=null){
+                var match=buttons.FirstOrDefault(b=>AutomationProperties.GetName(b)==AutomationProperties.GetName(focused));
+                if(match!=null)match.Focus();else if(activeGameLink!=null)activeGameLink.Focus();
+            }
+        };
+        refreshActions();
+        if(g.CanCheckSession||g.CheckedFiles!=null){
+            var shown=g.Preference;
+            var card=updatePage;
+            FollowSession(g,false,data=>{
+                if(data.Warning==null&&shown!=g.Preference){
+                    shown=g.Preference;
+                    status.Text=g.GenerationReport;ShowPart(status,status.Text!="");
+                    refreshActions();
+                }
+                unavailable=data.Warning!=null||data.SettingsUnavailable;
+                switches.IsEnabled=!unavailable;
+                ShowPart(status,!unavailable&&status.Text!="");
+                hint.Text=data.Warning??(data.SettingsUnavailable?"Settings unavailable. Retrying automatically. ":"")+(data.Evidence??"");
+                ShowPart(hint,hint.Text!="");
+                if(card!=null)card();
+            },running=>ShowPart(afterPlay,running));
+        }
         bool update=RuntimeSet.UpgradeCandidate(g);
         if(gpu.Legacy&&!managed&&!restore&&!g.HasEncore&&!g.ReviewLaunch&&!g.BrowseOnly&&!g.Blocked&&!g.Incomplete&&
             !g.Ambiguous&&g.Info.Eligible&&!g.TuningPaused&&g.Install!=null&&!g.OtherGenerator&&
@@ -161,11 +180,6 @@ partial class Deck {
             SetupRow(options,update?"Update for DLSS FG":"Use DLSS FG with Encore",
                 update?g.Upgrade.Summary+" Back up originals and install Encore Dynamic.":
                 "Replace this game's LSFG rule with Encore Dynamic for offline play.",update?"Update & enable":"Use Encore",()=>ChooseEncore(g,update),true);
-        if(AutoInstall.CanUseGame(g)&&!gameChoice&&!managed&&!restore&&!(g.CanUndoFG&&g.External==""))
-            SetupRow(options,"Use in-game frame generation",gpu.Native&&g.FoundFG?
-                "Keep LSFG off for this title and use the game’s DLSS FG control. Also available for multiplayer.":
-                "Keep LSFG off and choose a supported option in the game’s graphics menu. No mod is installed."+(gpu.Legacy?" RTX 30 cards lack official DLSS FG support.":""),
-                "Use in-game FG",()=>ChooseInGame(g));
         if(restore&&!g.HasEncore)SetupRow(options,"Interrupted graphics update","Close the game first. Restore the saved NVIDIA files before playing.","Restore originals",()=>RestoreRuntime(false),true);
         else if(managed&&g.Current<0)SetupRow(options,"Interrupted benchmark","Close the game, then restore the settings saved before the test.","Recover trial",()=>RunBenchmark(null,null),true);
         else if(g.ReviewLaunch||g.RecompCrash||g.Incomplete||g.Ambiguous){

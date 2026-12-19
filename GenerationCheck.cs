@@ -7,6 +7,15 @@ partial class Game {
     internal FgSetting FGState;
     internal bool CanUndoFG,CanRequestFG,FGEditsPaused,CanCheckSession;
     internal string CheckedFGKey;
+    internal string CheckedFiles;
+    internal GameFrameSettings.Preference Preference;
+    string installationReport;
+    internal void ShowPreference(GameFrameSettings.Preference value){
+        value.Apply(this);
+        CheckedFGKey=value.Binding;
+        GenerationReport=installationReport+(value.Text==""?"":"\n"+value.Text);
+        Preference=value;
+    }
     // Accept only one complete integer field. Requested/applied factors are
     // separate from what the plugin actually observed.
     internal static int TelemetryInt(string line,string name){
@@ -39,6 +48,11 @@ partial class Game {
         return GenerationRequest.Describe(request,launch,report);
     }
     internal string SessionProof(string binding,CancellationToken cancel){
+        bool retry;
+        return SessionProof(binding,cancel,out retry);
+    }
+    internal string SessionProof(string binding,CancellationToken cancel,out bool retry){
+        retry=false;
         cancel.ThrowIfCancellationRequested();
         DateTime? request=GenerationRequest.When(this,binding);
         try{
@@ -57,14 +71,16 @@ partial class Game {
         }catch(OperationCanceledException){throw;}
         catch(Exception ex){
             if(DiskFault(ex))throw;
-            return "No matching focused FG timing yet. Use Check files after playing.";
+            retry=true;
+            return "No matching focused FG timing yet. Waiting for complete session files.";
         }
     }
     internal void CheckGeneration(){
         GenerationReport="";
         FGState=FgSetting.Unchecked;
         CanUndoFG=CanRequestFG=FGEditsPaused=CanCheckSession=false;
-        CheckedFGKey=null;
+        CheckedFGKey=CheckedFiles=installationReport=null;
+        Preference=null;
         if(Deferred||BrowseOnly||Incomplete||Blocked||Info.Protected||Ambiguous||!FoundFG)return;
         try{
             if(!FGPair)return;
@@ -78,9 +94,13 @@ partial class Game {
             }else if(!HasEncore&&Hardware.Current.Legacy&&!Encore.Candidate(this)&&Info.Eligible)
                 GenerationReport+="\n"+(Upgrade!=null?Upgrade.Summary+"\n"+Upgrade.Details:
                     UpgradeNote!=""?UpgradeNote:"This plugin pair needs review for Encore.");
-            string saved=GameFrameSettings.ReadSetting(this,out CheckedFGKey);
-            if(saved!="")GenerationReport+="\n"+saved;
+            installationReport=GenerationReport;
             CanCheckSession=managed;
+            if(PostPlay.Eligible(this)){
+                try{CheckedFiles=PostPlay.Installation(this);}
+                catch(Exception ex){if(DiskFault(ex))throw;}
+            }
+            ShowPreference(GameFrameSettings.Capture(this));
         }catch(Exception ex){
             if(Game.DiskFault(ex))throw;
             GenerationReport+="\nCheck installation or settings. "+ex.Message;

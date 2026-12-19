@@ -250,6 +250,7 @@ static class DiscoveryTests {
             File.WriteAllText(user,section+"bEnableDLSSFG=True\n");
             Check(!watch.Changes(builds,games,home).Any()&&watch.Notice(install.Key)==WatchNotice.SettingsChanged&&
                 g.FGState==FgSetting.WaitingFile,"watch observes without mutating the visible profile");
+            PostPlayTests.Native(g,user,home,watch);
             using(var blocked=File.Open(user,FileMode.Open,FileAccess.Read,FileShare.None)){
                 Check(!watch.Changes(builds,games,home).Any()&&watch.Notice(install.Key)==WatchNotice.Unreadable,"locked settings have an explanation");
             }
@@ -265,6 +266,7 @@ static class DiscoveryTests {
             File.AppendAllText(user,"Contrast=3\n");
             Check(GameFrameSettings.ReadSetting(g).Contains("on")&&g.CanUndoFG&&!watch.Revisit(home,g),"native undo offered");
             Check(guide().Title=="DLSS FG requested","saved does not imply gameplay");
+            Check(settings.Describe(g,Hardware.Current,null,DateTime.UtcNow,false,false,true).Title=="Waiting for settings","stale saved state hidden");
             Reject(()=>GameFrameSettings.RequireExternalClear(g),"native DLSS FG plus LSFG");
             string file=Path.Combine(home,"profile.xml");
             var rule=new XElement("Profile",new XElement("Title","FrameDeck "+g.AppId+" - "+g.Name),

@@ -335,7 +335,7 @@ class BenchTests {
         HardwareTests.Run();DisplayTests.Run();TrialOutputTests.Run();LongshotTests.Run();GamePlayTests.Run();CaptureTests.Run();GameArtTests.Run();LauncherPlayTests.Run();FrameReportTests.Run();
         Hardware.Current=Hardware.Classify("NVIDIA GeForce RTX 3080");
         MonitorHealthTests.Run();
-        RecompTests.Run();ScalingTests.Run();global::RendererTests.Run();LauncherIndexTests.Run();DiscoveryTests.Run();WatchGuideTests.Run();InsightTests();SessionHistoryTests.Run();DashboardTests();
+        RecompTests.Run();ScalingTests.Run();global::RendererTests.Run();LauncherIndexTests.Run();DiscoveryTests.Run();WatchGuideTests.Run();PostPlayTests.Run();InsightTests();SessionHistoryTests.Run();DashboardTests();
         RendererTests();
         GraphicsTests();
         AmpereTests();LiveTests();

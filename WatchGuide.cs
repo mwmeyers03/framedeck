@@ -33,7 +33,7 @@ sealed class WatchGuide {
                 Display=display.Known&&display.Target>=60&&display.Target<=600
             };
         }
-        internal WatchGuide Describe(Game g,Hardware gpu,WatchNotice notice,DateTime now,bool failed=false,bool overdue=false){
+        internal WatchGuide Describe(Game g,Hardware gpu,WatchNotice notice,DateTime now,bool failed=false,bool overdue=false,bool unavailable=false){
             if(notice==WatchNotice.BuildChanged)return new WatchGuide("New build detected",notice.Detail);
             if(g.Incomplete||g.Ambiguous||g.RecompCrash||g.RestoreOriginals||g.ReviewTrial||g.HasEncore&&!Deck.VerifiedEncore(g))
                 return new WatchGuide("Review installation","Resolve the installation or launch warning before automatic setup.");
@@ -64,6 +64,7 @@ sealed class WatchGuide {
             if(g.Recomp&&g.RecompMode=="native")return new WatchGuide("Built-in generation selected","Leave external generation off for this game.");
             bool restricted=g.Blocked||g.Info.Protected||g.Info.Multiplayer||g.Info.NeedsNetwork;
             if(!restricted&&GameFrameSettings.RouteAvailable(g,gpu)){
+                if(unavailable)return new WatchGuide("Waiting for settings","The most recent check couldn’t confirm the saved preference.");
                 if(g.FGState==FgSetting.Saved)return new WatchGuide("DLSS FG requested","The saved setting is on. Actual generation depends on the game.");
                 if(g.FGState==FgSetting.Conflict||g.FGState==FgSetting.Preserved)
                     return new WatchGuide("Settings preserved","Check the existing graphics choices above before making changes.");
@@ -105,7 +106,7 @@ partial class Deck {
         steamWatch.RequestReview(g.Install.Key);
         watchDue=DateTime.MinValue;
     }
-    void WatchCard(StackPanel parent,StackPanel options,Game g,DisplayTarget display){
+    void WatchCard(StackPanel parent,StackPanel options,Game g,DisplayTarget display,Func<bool> unavailable){
         uint id;
         if(g.Deferred||g.Desktop||g.BrowseOnly||g.Install==null||!UInt32.TryParse(g.AppId,out id)||g.AppId=="993090")return;
         var watch=steamWatch;
@@ -122,6 +123,7 @@ partial class Deck {
         var title=Put(lines,Txt("",15,Purple,true));Gap(lines,4);
         var detail=Put(lines,Txt("",13,Muted));
         WatchNotice shown=null;
+        GameFrameSettings.Preference saved=null;
         WatchGuide card=null;
         var action=Btn("Settings",null,delegate{
             if(busy||diskStopped||Selected!=g||checkingLaunch||watch!=steamWatch||card==null)return;
@@ -139,16 +141,17 @@ partial class Deck {
         });
         action.Margin=new Thickness(14,0,0,0);
         Put(parent,Pair(lines,action));
-        bool failed=false,overdue=false,expired=false;
+        bool failed=false,overdue=false,expired=false,stale=false;
         updatePage=delegate{
             if(profile!=g||Selected!=g||watch!=steamWatch)return;
             var notice=watch==null?null:watch.Notice(key);
             var now=DateTime.UtcNow;
             bool late=!health.Deferred&&lastGame==null&&!polling&&!busy&&health.Overdue(now);
             bool elapsed=notice!=null&&notice.Until<=now;
-            if(card!=null&&shown==notice&&failed==health.Failed&&overdue==late&&elapsed==expired)return;
+            if(card!=null&&stale==unavailable()&&saved==g.Preference&&shown==notice&&failed==health.Failed&&overdue==late&&elapsed==expired)return;
+            saved=g.Preference;stale=unavailable();
             shown=notice;failed=health.Failed;overdue=late;expired=elapsed;
-            card=state.Describe(g,Hardware.Current,notice,now,failed,overdue);
+            card=state.Describe(g,Hardware.Current,notice,now,failed,overdue,stale);
             title.Text="Game watch   ·   "+card.Title;detail.Text=card.Detail;
             string verb=card.Sooner?"Check sooner":"Settings";
             action.Content=verb;

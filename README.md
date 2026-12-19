@@ -12,6 +12,14 @@ Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
 
+## Version 47 · Automatic refresh after play
+
+Leave **Game setup** or **Session report** open while you play. For a checked, eligible installation, the visible page detects when the game closes, waits for two matching file checks and updates in place. If you hide FrameDeck, checks for this page resume when you return. The report keeps your **Worst** or **Recent** selection. **Refresh** still takes an immediate snapshot during play.
+
+* Game setup shows the latest recognized DLSS FG preference and available undo controls. If the game had no settings file yet, FrameDeck also looks for one periodically while the page is open. This read-only refresh grants no permission to edit files. Game watch and your existing automation preferences govern changes.
+* Encore timing can still appear as session history while settings are locked. Linking a report to a saved request requires the matching request, install, settings and later launch. The target stays unverified when FrameDeck did not observe the display for that session. Focused samples may include menus.
+* Automatic refresh needs a matching build and graphics files. A similarly named running process can delay the check. Use **F5** to rescan after an update. **Check files** is available for a manual recheck.
+
 ## Version 46 · See why a game is waiting
 
 Open **Game setup → Game watch** for an installed game. The status explains what FrameDeck is waiting for, including a first settings file, a supported graphics switch, an idle game, a known GPU or a saved preference. When a global setting is responsible, **Settings** takes you to that control. A newer build gets a separate check.
@@ -22,7 +30,7 @@ Open **Game setup → Game watch** for an installed game. The status explains wh
 
 ## Version 45 · Check what happened after enabling DLSS FG
 
-After playing an eligible Encore game, open **Game setup** or **Session report**. If Game setup was already open, use **Check files** to refresh. FrameDeck reads the selected game's recent timing files in the background. A library scan no longer reads the timing log for every game.
+After playing an eligible Encore game, open **Game setup** or **Session report**. FrameDeck reads the selected game's recent timing files in the background. A library scan no longer reads the timing log for every game.
 
 * **After the saved request** means that a matching game launch started after FrameDeck saved the DLSS FG setting. The recorded multiplier came from a sustained interval in that launch. The setting alone cannot establish that it caused the result.
 * **Session history** means FrameDeck found an interval but cannot tie it to a particular settings change. Older installations and manually enabled settings can appear here.

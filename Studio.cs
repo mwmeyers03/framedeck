@@ -704,7 +704,7 @@ partial class Deck {
                     list.ScrollIntoView(list.SelectedItem);
                 }
             }
-            if(prev!=Selected&&(replacement==null||replacement!=Selected||section!=SetupTab))section=0;
+            if(prev!=Selected&&(replacement==null||replacement!=Selected||section!=SetupTab&&!(section==3&&UsableEncore(replacement))))section=0;
             count.Text=results.Count==games.Count?games.Count.ToString():results.Count+" / "+games.Count;
             count.ToolTip=FilterLabel()+" · "+String.Join("  ",drives);
         }finally{filling=false;}

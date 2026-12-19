@@ -100,18 +100,30 @@ static class GameFrameSettings {
         string unused;
         return ReadSetting(g,out unused);
     }
-    sealed class Preference {
+    // Workers capture settings without mutating the displayed game.
+    internal sealed class Preference {
         internal bool Undo,Request,Held;
         internal FgSetting State;
-        internal string Binding;
+        internal string Binding,Text,File;
+        internal void Apply(Game g){
+            g.CanUndoFG=Undo;g.CanRequestFG=Request;g.FGEditsPaused=Held;
+            g.FGState=State;
+        }
+        internal bool Same(Preference other){
+            return other!=null&&Undo==other.Undo&&Request==other.Request&&Held==other.Held&&
+                State==other.State&&Text==other.Text&&Binding==other.Binding&&File==other.File;
+        }
+    }
+    internal static Preference Capture(Game g){
+        var snapshot=new Preference();
+        snapshot.Text=Inspect(g,snapshot);
+        return snapshot;
     }
     internal static string ReadSetting(Game g,out string binding){
-        var snapshot=new Preference();
-        string text=Inspect(g,snapshot);
+        var snapshot=Capture(g);
         binding=snapshot.Binding;
-        g.CanUndoFG=snapshot.Undo;g.CanRequestFG=snapshot.Request;g.FGEditsPaused=snapshot.Held;
-        g.FGState=snapshot.State;
-        return text;
+        snapshot.Apply(g);
+        return snapshot.Text;
     }
     internal static string CurrentBinding(Game g){
         var snapshot=new Preference();
@@ -123,12 +135,14 @@ static class GameFrameSettings {
         snapshot.Held=AutoInstall.GraphicsHeld(RuntimeSet.Home,g);
         if(!Control(g)){
             var entry=GraphicsSwitch.Find(g);
+            snapshot.File=entry.Path;
             snapshot.Undo=GraphicsSwitch.CanRestore(entry,g.AppId);
             snapshot.Request=GraphicsSwitch.Pending(entry,g.AppId);
             snapshot.State=State(entry,snapshot.Request);
             if(snapshot.Undo&&g.HasEncore)snapshot.Binding=GraphicsSwitch.RequestKey(g,entry);
             return GraphicsSwitch.Status(entry,g.AppId,snapshot.Undo);
         }
+        snapshot.File=ControlFile;
         if(!File.Exists(ControlFile)){
             snapshot.State=FgSetting.WaitingFile;
             return "Waiting for the game's first graphics settings file.";

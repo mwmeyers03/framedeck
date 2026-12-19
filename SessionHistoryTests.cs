@@ -93,6 +93,7 @@ static class SessionHistoryTests {
         File.WriteAllLines(Path.Combine(dir,"rtx-encore_perf.csv"),Csv(false));
         Check(GenerationRequest.Record(game,binding,start.AddSeconds(-10))&&
             game.SessionProof(binding,CancellationToken.None).Contains("After the saved request"),"saved setting through launch verification");
+        PostPlayTests.Encore(game,binding);
         string manifest=game.Install.FileName,prior=File.ReadAllText(manifest);
         try{
             DiscoveryTests.Manifest(manifest,"102");

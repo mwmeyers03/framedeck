@@ -55,12 +55,18 @@ static partial class GraphicsSwitch {
         foreach(string folder in new[]{g.Root,Project(g)}.Where(p=>p!=null).Distinct(StringComparer.OrdinalIgnoreCase))
             foreach(string sub in subfolders.Where(s=>s.StartsWith(@"Saved\")))yield return Path.Combine(folder,sub);
     }
-    internal static IEnumerable<string> Files(IEnumerable<string> folders){
+    internal static bool FirstFile(Game g,int budget){
+        // Sparse discovery for a visible game that had no settings at all.
+        // Stop at the first candidate. The normal reader validates the set.
+        return Files(Folders(g),budget).Any();
+    }
+    internal static IEnumerable<string> Files(IEnumerable<string> folders,int budget=Int32.MaxValue){
         int count=0;
         foreach(string dir in folders.Distinct(StringComparer.OrdinalIgnoreCase)){
             if(!Directory.Exists(dir))continue;
             Game.CheckPath(dir);
             foreach(string file in Directory.EnumerateFiles(dir)){
+                if(--budget<0)throw new IOException("Too many files for a quick settings check.");
                 bool engine=Path.GetFileName(file).Equals("Engine.ini",StringComparison.OrdinalIgnoreCase)&&
                     Regex.IsMatch(dir,@"(?i)\\Saved\\Config\\Windows(?:NoEditor|Client)?$");
                 if(!engine&&(!names.Contains(Path.GetFileNameWithoutExtension(file))||

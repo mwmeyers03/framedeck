@@ -10,8 +10,8 @@ sealed class WatchNotice {
     internal static readonly WatchNotice Queued=new WatchNotice("Waiting for the next setup check.");
     internal static readonly WatchNotice Closing=new WatchNotice("Waiting for games or active scaling to close.");
     internal static readonly WatchNotice BuildChanged=new WatchNotice("The game was updated. This view still shows the previous build. Press F5 to rescan.");
-    internal static readonly WatchNotice SettingsChanged=new WatchNotice("The graphics file changed since the last scan. Choose Check files below for the latest settings.");
-    internal static readonly WatchNotice Unreadable=new WatchNotice("The graphics file could not be checked safely. Close the game and choose Check files.");
+    internal static readonly WatchNotice SettingsChanged=new WatchNotice("The graphics file changed. Checking again after the game closes.");
+    internal static readonly WatchNotice Unreadable=new WatchNotice("The graphics file could not be checked safely. Close the game to allow another check.");
     internal WatchNotice(string detail,DateTime until=default(DateTime)){Detail=detail;Until=until;}
     internal static string Reason(string message){
         // Never echo a file name, store response or exception into the card.
@@ -30,9 +30,21 @@ sealed class WatchNotice {
 sealed partial class InstallWatch {
     readonly object noticeGate=new object();
     readonly Dictionary<string,WatchNotice> notices=new Dictionary<string,WatchNotice>();
+    long pass;
     readonly HashSet<string> resume=new HashSet<string>(),expedite=new HashSet<string>();
     internal WatchNotice Notice(string key){
-        lock(noticeGate){WatchNotice item;return notices.TryGetValue(key,out item)?item:null;}
+        long ignored;
+        return Notice(key,out ignored);
+    }
+    internal WatchNotice Notice(string key,out long revision){
+        lock(noticeGate){revision=pass;WatchNotice item;return notices.TryGetValue(key,out item)?item:null;}
+    }
+    internal void ReadBack(string key,long revision,WatchNotice expected){
+        if(expected!=WatchNotice.SettingsChanged&&expected!=WatchNotice.Unreadable)return;
+        lock(noticeGate){
+            WatchNotice item;
+            if(pass==revision&&notices.TryGetValue(key,out item)&&item==expected)notices.Remove(key);
+        }
     }
     internal void RequestReview(string key){
         lock(noticeGate){resume.Add(key);notices.Remove(key);}
@@ -60,6 +72,7 @@ sealed partial class InstallWatch {
     void Publish(List<SteamInstall> queue,Dictionary<string,WatchNotice> findings){
         var active=new HashSet<string>(queue.Select(x=>x.Key));
         lock(noticeGate){
+            pass++;
             foreach(var key in notices.Keys.Where(k=>!active.Contains(k)&&!backoff.ContainsKey(k)).ToList())notices.Remove(key);
             foreach(var item in findings)notices[item.Key]=item.Value;
             foreach(var key in active){
