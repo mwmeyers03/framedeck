@@ -70,6 +70,7 @@ static partial class GraphicsSwitch {
     }
     static string Addition(MatchFile entry){
         if(JsonDisplay(entry.Path))return JsonAddition(entry);
+        if(XmlDisplay(entry.Path))return XmlAddition(entry);
         string text=entry.Text;
         string nl=text.Contains("\r\n")||text==""?"\r\n":"\n";
         var header=Unique(text,entry.Section);
@@ -146,7 +147,7 @@ static partial class GraphicsSwitch {
     }
     internal static MatchFile Missing(Game g,string[] files,MatchFile fallback){
         if(g.AppId=="2909400")return RebirthPlan(g,files);
-        if(files.Length==1&&JsonDisplay(files[0]))return JsonDefault(g,files[0],fallback);
+        if(files.Length==1&&(JsonDisplay(files[0])||XmlDisplay(files[0])))return StructuredDefault(g,files[0],fallback);
         if(files.Length==1&&DisplayFile(files[0]))return DisplayDefault(g,files[0])??fallback;
         var users=files.Where(p=>Eq(Path.GetFileName(p),"GameUserSettings.ini")&&
             Regex.IsMatch(p,@"(?i)\\Saved\\Config\\Windows(?:NoEditor|Client)?\\GameUserSettings\.ini$")).ToArray();
@@ -214,6 +215,7 @@ static partial class GraphicsSwitch {
     static string BeforeAddition(MatchFile entry,bool create,string original){
         if(create&&original!="")throw new IOException("Unexpected file creation marker.");
         if(!create&&JsonDisplay(entry.Path))return UndoJson(entry,original);
+        if(!create&&XmlDisplay(entry.Path))return UndoXml(entry,original);
         var recipe=Plan(entry.Path,original,entry.Key,entry.On,entry.Key==StreamlineKey?ConsoleSection:entry.Section,"backup",create);
         if(recipe==null)throw new IOException("Cannot match the saved section. User changes preserved.");
         var expected=Addition(recipe);
@@ -228,7 +230,8 @@ static partial class GraphicsSwitch {
     }
     static string Binding(MatchFile entry,string id,bool created,string text,bool bom,string record=null){
         var hash=TrialOutput.Digest(entry.Path.ToUpperInvariant(),id,entry.Key,entry.On,entry.Section,created?"new":"old",bom?"bom":"plain",text);
-        if(!JsonDisplay(entry.Path))return hash;
+        if(XmlDisplay(entry.Path))hash=XmlBinding(entry,hash);
+        else if(!JsonDisplay(entry.Path))return hash;
         // A retry must see the same defaults. Undo instead validates the
         // original receipt, even after a game update removes those defaults.
         string proof=record==null?entry.Declaration:record.Length==129?record.Substring(0,64):null;

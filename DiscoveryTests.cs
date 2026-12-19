@@ -254,6 +254,7 @@ static class DiscoveryTests {
             PostPlayTests.Native(g,user,home,watch);
             RebirthTests.Follow(g,user);
             JsonPreferenceTests.Native(g,home);
+            XmlPreferenceTests.Native(g,home);
             SettingsSweepTests.Native(g,home,user,defaults,section);
             using(var blocked=File.Open(user,FileMode.Open,FileAccess.Read,FileShare.None)){
                 Check(!watch.Changes(builds,games,home).Any()&&watch.Notice(install.Key)==WatchNotice.Unreadable,"locked settings have an explanation");
@@ -441,6 +442,7 @@ static class DiscoveryTests {
             Rebirth(home);
             DisplayDefault(home);
             JsonPreferenceTests.Run(home);
+            XmlPreferenceTests.Run(home);
             Missing(home);
             Interrupted(home);
             UndoPreference(home);

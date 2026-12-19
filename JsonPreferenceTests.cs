@@ -110,9 +110,9 @@ static class JsonPreferenceTests {
         File.Move(backup+".receipt",backup+".pending");
         Check(GraphicsSwitch.CanRestore(find(),Id),"interruption after commit");
         File.Move(backup+".pending",backup+".receipt");
-        GraphicsSwitch.RequireJsonFallback(game,find());
+        GraphicsSwitch.RequireDeclaredOff(game,find());
         File.WriteAllText(source,Defaults.Replace("false","true"));
-        Reject(()=>GraphicsSwitch.RequireJsonFallback(game,find()),"LSFG switch would expose an active default");
+        Reject(()=>GraphicsSwitch.RequireDeclaredOff(game,find()),"LSFG switch would expose an active default");
         File.WriteAllText(source,Defaults);
         File.WriteAllText(backup+".inserted",Saved.Replace("High","Low"),bom);
         Check(!GraphicsSwitch.CanRestore(find(),Id),"tampered backup");
@@ -127,7 +127,7 @@ static class JsonPreferenceTests {
         Check(!GraphicsSwitch.CanRestore(find(),Id),"changed property type");
         File.Delete(source);
         File.WriteAllText(user,enabled,bom);
-        Reject(()=>GraphicsSwitch.RequireJsonFallback(game,find()),"missing default before LSFG switch");
+        Reject(()=>GraphicsSwitch.RequireDeclaredOff(game,find()),"missing default before LSFG switch");
         string edited=Saved.Replace("High","Ultra").Replace("false,","false,\"Brightness\":75,");
         File.WriteAllText(user,enabled.Replace("High","Ultra").Replace("false,","false,\"Brightness\":75,"),bom);
         Check(GraphicsSwitch.CanRestore(find(),Id)&&GraphicsSwitch.Write(find(),Id,true,delegate{})&&

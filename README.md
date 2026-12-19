@@ -12,6 +12,16 @@ Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
 
+## Version 54 · Add a missing DLSS frame generation setting in XML
+
+With **Game watch** and **Enable DLSS FG in game settings** on, FrameDeck can add a missing XML switch after an eligible game closes. **Game setup → Check files** shows the key and the matching game file. If the game ships `Config/DefaultVideo.xml` with a disabled DLSS FG element, for example, FrameDeck can add just that element to your `Video.xml` and set it to true.
+
+* This requires one player file outside the game folder and one matching default in the game or project. Supported names are Graphics, GraphicsSettings, Video, VideoSettings, Display and Renderer with an `.xml` extension. Both files must select DLSS and share at least two display controls. The parent, sibling order, spelling and value formats must match.
+* A switch can use boolean text or a single **value** or **enabled** attribute. Profiles, comments, duplicate fields, competing modes and custom structures prevent insertion. Existing hardware, game eligibility and file checks still apply. FFVII Rebirth keeps its [separate Engine.ini requirements](#version-51--see-what-is-holding-up-a-rebirth-override).
+* **Undo DLSS FG** removes the added element and pauses automatic edits. It preserves unrelated value changes when the layout and backup still match. Moving or rewriting the element can prevent automatic undo. Switching to LSFG also requires a current matching default with DLSS FG off.
+
+The saved switch records a request. Check **Session report** after play for evidence that the game generated frames.
+
 ## Version 53 · Keep the frame rate chart tied to the right launch
 
 **Overview** and **Performance** now clear old timing and advice when a launch changes or the files disagree. FrameDeck retries automatically. After switching apps you can still see a recent focused sample while the same logs continue to grow.

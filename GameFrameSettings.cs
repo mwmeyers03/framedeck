@@ -267,8 +267,8 @@ static class GameFrameSettings {
                 var entry=GraphicsSwitch.Find(g);
                 if(fallback&&entry.Conflict&&entry.GeneratorRisk)throw new IOException(entry.Problem);
                 if(entry.Key!=null&&entry.Enabled){
-                    if(fallback)GraphicsSwitch.RequireJsonFallback(g,entry);
-                    bool restored=Change(g,entry,true,null);
+                    if(fallback)GraphicsSwitch.RequireDeclaredOff(g,entry);
+                    bool restored=Change(g,entry,true,null,fallback);
                     if(!restored&&fallback)throw new IOException("Check in-game DLSS FG before switching to LSFG. Your own setting was preserved.");
                     return restored?"Graphics preference restored.":"Existing DLSS FG preference preserved.";
                 }
@@ -304,16 +304,19 @@ static class GameFrameSettings {
         Lossless.CheckConflict(g);
         Lossless.CheckExe(g,g.Exe);
     }
-    static bool Change(Game g,GraphicsSwitch.MatchFile entry,bool restore,string autoHome){
+    static bool Change(Game g,GraphicsSwitch.MatchFile entry,bool restore,string autoHome,bool fallback=false){
         return GraphicsSwitch.Write(entry,g.AppId,restore,delegate{
             Check(g,restore,autoHome);
-            RequireSame(entry,GraphicsSwitch.Find(g));
+            var current=GraphicsSwitch.Find(g);
+            RequireSame(entry,current);
+            if(fallback)GraphicsSwitch.RequireDeclaredOff(g,current);
         });
     }
     internal static void RequireSame(GraphicsSwitch.MatchFile entry,GraphicsSwitch.MatchFile current){
         if(current.Path!=entry.Path||current.Key!=entry.Key||current.Problem!=""||current.Insert!=entry.Insert||
             current.Section!=entry.Section||current.Evidence!=entry.Evidence||current.On!=entry.On||
-            current.Create!=entry.Create||current.Declaration!=entry.Declaration||!entry.Enabled&&current.ReaderIssue!="")
+            current.Create!=entry.Create||current.Declaration!=entry.Declaration||current.XmlEdit!=entry.XmlEdit||
+            !entry.Enabled&&current.ReaderIssue!="")
             throw new IOException("The active graphics settings or game defaults changed.");
     }
     internal static bool Apply(Game g,int target,bool restore=false,string autoHome=null){

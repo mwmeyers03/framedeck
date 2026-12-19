@@ -12,7 +12,7 @@ static partial class GraphicsSwitch {
     const string DisabledSR="DLSS is explicitly disabled. Upscaling choice preserved.";
     internal sealed class MatchFile {
         internal string Path,Key,Before,On,Text,Problem="";
-        internal string Section="",Evidence="",Declaration,ReaderIssue="";
+        internal string Section="",Evidence="",Declaration,ReaderIssue="",XmlEdit;
         internal bool Conflict,Insert,Create;
         internal int Offset;
         internal bool Enabled {get{return Key!=null&&Before==On;}}
@@ -82,6 +82,7 @@ static partial class GraphicsSwitch {
     static readonly Regex XmlValue=new Regex(@"<(?<key>[a-zA-Z0-9_.-]+)(?:\s*>\s*(?<value>[a-zA-Z0-9_.-]+)\s*</\k<key>\s*>|\s+(?:value|enabled)\s*=\s*""(?<value>[a-zA-Z0-9_.-]+)""\s*/>)");
     static readonly Regex Explicit=new Regex(@"^(?:m?b)?(?:(?:enable|use)?(?:nvidia)?dlss(?:framegen(?:eration)?|fg)|(?:nvidia)?dlss(?:framegen(?:eration)?|fg)enabled|rstreamlinedlssgenable)$");
     static string Normalize(string name){return name.Replace("_","").Replace(".","").Replace("-","").ToLowerInvariant();}
+    static bool XmlOff(string value){return value=="false"||value=="0"||value=="off"||value=="disabled";}
     internal static MatchFile Parse(string file,string text){
         string issue;
         return Parse(file,text,out issue);
@@ -91,13 +92,32 @@ static partial class GraphicsSwitch {
         if(text.IndexOf('\0')>=0)throw new IOException("Unsupported settings encoding.");
         bool xml=Path.GetExtension(file).Equals(".xml",StringComparison.OrdinalIgnoreCase);
         bool json=Path.GetExtension(file).Equals(".json",StringComparison.OrdinalIgnoreCase)||text.TrimStart().StartsWith("{");
+        bool customXml=false,displayXml=xml&&XmlDisplay(file);
+        int possibleModes=0;
         if(xml){
             try{
+                var namesSeen=new HashSet<string>();
                 using(var reader=XmlReader.Create(new StringReader(text),new XmlReaderSettings{
-                    DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null,MaxCharactersInDocument=524288}))
-                    while(reader.Read())if(reader.Depth>32||reader.NodeType==XmlNodeType.CDATA||
-                        reader.NodeType==XmlNodeType.ProcessingInstruction||reader.NodeType==XmlNodeType.Comment&&reader.Value.Contains("<"))
-                        throw new IOException("Custom graphics XML preserved.");
+                    DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null,MaxCharactersInDocument=524288})){
+                    while(reader.Read()){
+                        if(reader.Depth>32||reader.NodeType==XmlNodeType.CDATA||
+                            reader.NodeType==XmlNodeType.ProcessingInstruction||reader.NodeType==XmlNodeType.Comment&&reader.Value.Contains("<"))
+                            throw new IOException("Custom graphics XML preserved.");
+                        if(!displayXml)continue;
+                        if(reader.NodeType==XmlNodeType.Element){
+                            string name=Normalize(reader.LocalName);
+                            if(reader.NamespaceURI!=""||UnsafeScope(name)||!namesSeen.Add(name))customXml=true;
+                            if(!Explicit.IsMatch(name)&&GeneratorLabel(name))possibleModes++;
+                            while(reader.MoveToNextAttribute()){
+                                if(reader.Name!="value"&&reader.Name!="enabled")customXml=true;
+                                if(GeneratorLabel(reader.Value)||GeneratorLabel(reader.LocalName)&&!XmlOff(reader.Value.ToLowerInvariant()))
+                                    issue="Another graphics mode needs review.";
+                            }
+                            reader.MoveToElement();
+                        }else if(reader.NodeType==XmlNodeType.Text&&GeneratorLabel(reader.Value))
+                            issue="Another graphics mode needs review.";
+                    }
+                }
             }catch(XmlException){throw new IOException("Could not validate graphics XML.");}
         }else if(json){
             if(!text.TrimStart().StartsWith("{")||!text.TrimEnd().EndsWith("}")||text.Contains(@"\u"))
@@ -121,6 +141,9 @@ static partial class GraphicsSwitch {
             var token=entry.Groups["value"];
             string v=token.Value.ToLowerInvariant();
             if(!Explicit.IsMatch(k)){
+                // Count an XML mode as inactive only if it is one complete
+                // scalar the existing reader recognizes as explicitly off.
+                if(displayXml&&GeneratorLabel(k)&&XmlOff(v))possibleModes--;
                 if((k.Contains("framegen")||k.Contains("frameinterpolation")||k.Contains("dlssfg")||
                     k.Contains("fsrfg")||k.Contains("fsr3fg")||k.Contains("xefg")||k=="rfidelityfxfienabled"||
                     k=="benablefsr3"||k=="rstreamlinedlssgmode")&&
@@ -144,6 +167,10 @@ static partial class GraphicsSwitch {
                 throw new IOException("Multiple profiles or default graphics values. Keeping your settings.");
             result=new MatchFile{Path=file,Text=text,Key=key,Before=token.Value,Offset=token.Index,On=on,Section=section};
         }
+        if(possibleModes>0)issue="Another graphics mode needs review.";
+        // Preserve legacy undo for existing explicit preferences. The smaller
+        // XML insertion grammar applies only to a missing control.
+        if(customXml&&result!=null)result.ReaderIssue="Custom XML layout. Frame generation edits paused.";
         if(result!=null)result.Problem=issue;
         return result;
     }
