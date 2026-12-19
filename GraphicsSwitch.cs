@@ -11,7 +11,7 @@ using System.Xml;
 static partial class GraphicsSwitch {
     const string DisabledSR="DLSS is explicitly disabled. Upscaling choice preserved.";
     internal sealed class MatchFile {
-        internal string Path,Key,Before,On,Text,Problem="";
+        internal string Path,Key,Before,On,Text,Problem="",ProblemFile;
         internal string Section="",Evidence="",Declaration,ReaderIssue="",XmlEdit;
         internal string[] Inputs;
         internal bool Conflict,Insert,Create;
@@ -56,10 +56,18 @@ static partial class GraphicsSwitch {
         foreach(string folder in new[]{g.Root,Project(g)}.Where(p=>p!=null).Distinct(StringComparer.OrdinalIgnoreCase))
             foreach(string sub in subfolders.Where(s=>s.StartsWith(@"Saved\")))yield return Path.Combine(folder,sub);
     }
-    internal static bool FirstFile(Game g,int budget){
-        // Sparse discovery for a visible game that had no settings at all.
-        // Stop at the first candidate. The normal reader validates the set.
-        return Files(Folders(g),budget).Any();
+    internal static IEnumerable<string> PlayerFiles(Game g,int budget=Int32.MaxValue){
+        return Files(Folders(g),budget);
+    }
+    internal sealed class SettingsConflict : IOException {
+        internal SettingsConflict(string message):base(message){}
+        internal SettingsConflict(string first,string second):base(
+            Eq(Path.GetFileName(first),Path.GetFileName(second))?
+            "Multiple profiles contain a DLSS FG switch in "+Path.GetFileName(first)+". Settings left alone.":
+            Path.GetFileName(first)+" and "+Path.GetFileName(second)+" both contain a DLSS FG switch. Settings left alone."){}
+    }
+    internal sealed class ProbeLimit : IOException {
+        internal ProbeLimit():base("Too many files for a quick settings check."){}
     }
     internal static IEnumerable<string> Files(IEnumerable<string> folders,int budget=Int32.MaxValue,Action<string> visit=null){
         int count=0;
@@ -67,13 +75,13 @@ static partial class GraphicsSwitch {
             if(!Directory.Exists(dir))continue;
             Game.CheckPath(dir);
             foreach(string file in Directory.EnumerateFiles(dir)){
-                if(--budget<0)throw new IOException("Too many files for a quick settings check.");
+                if(--budget<0)throw new ProbeLimit();
                 if(visit!=null)visit(file);
                 bool engine=Path.GetFileName(file).Equals("Engine.ini",StringComparison.OrdinalIgnoreCase)&&
                     Regex.IsMatch(dir,@"(?i)\\Saved\\Config\\Windows(?:NoEditor|Client)?$");
                 if(!engine&&(!names.Contains(Path.GetFileNameWithoutExtension(file))||
                    !Regex.IsMatch(Path.GetExtension(file),@"(?i)^\.(ini|cfg|json|xml)$")))continue;
-                if(++count>24)throw new IOException("Multiple settings folders. Check graphics settings in game.");
+                if(++count>24)throw new SettingsConflict("More than 24 graphics files found. Automatic edits paused for this game.");
                 yield return file;
             }
         }
@@ -162,7 +170,7 @@ static partial class GraphicsSwitch {
                 }
                 continue;
             }
-            if(result!=null)throw new IOException("Multiple DLSS FG controls. No automatic change.");
+            if(result!=null)throw new SettingsConflict("Multiple DLSS FG controls. No automatic change.");
             string on=null;
             if(v=="true"||v=="false")on=v=="true"?token.Value:token.Value=="False"?"True":token.Value=="FALSE"?"TRUE":"true";
             if(!json&&(k.StartsWith("benable")||k.StartsWith("buse")||k=="rstreamlinedlssgenable")&&(v=="0"||v=="1"))on="1";
@@ -192,24 +200,24 @@ static partial class GraphicsSwitch {
     }
     internal static MatchFile Find(IEnumerable<string> files){
         MatchFile found=null,first=null;
-        string conflict="";
+        string conflict="",origin=null;
         foreach(string file in files){
             bool bom;string issue;
             var entry=Parse(file,Read(file,out bom),out issue);
-            if(issue!=""&&(issue!=DisabledSR||conflict==""))conflict=issue;
+            if(issue!=""&&(issue!=DisabledSR||conflict=="")){conflict=issue;origin=file;}
             if(first==null)first=new MatchFile{Path=file,Problem="No explicit DLSS FG switch in the detected settings."};
             if(entry==null)continue;
-            if(found!=null)throw new IOException("Multiple games or profiles match. Settings left alone.");
+            if(found!=null)throw new SettingsConflict(found.Path,entry.Path);
             found=entry;
         }
         if(conflict!=""){
             var item=found??first;
-            item.Problem=conflict;item.Conflict=true;return item;
+            item.Problem=conflict;item.ProblemFile=origin;item.Conflict=true;return item;
         }
         return found??first??new MatchFile{Problem="Waiting for a supported graphics file. Some games create one on first exit."};
     }
     internal static MatchFile Find(Game g){
-        return Find(g,Files(Folders(g)).ToArray());
+        return Find(g,PlayerFiles(g).ToArray());
     }
     internal static MatchFile Find(Game g,string[] files){
         var entry=Find(files);
@@ -239,7 +247,8 @@ static partial class GraphicsSwitch {
         return Missing(g,files,entry);
     }
     internal static string Status(MatchFile entry,string id,bool? canUndo=null){
-        string prefix=entry.Path==null?"":Path.GetFileName(entry.Path)+" · ";
+        string source=entry.ReaderIssue!=""?entry.Path:entry.ProblemFile??entry.Path;
+        string prefix=source==null?"":Path.GetFileName(source)+" · ";
         if(entry.ReaderIssue!="")return prefix+(entry.Enabled?"Override saved, activation unverified. ":"")+entry.ReaderIssue;
         if(entry.Enabled&&entry.Problem==""&&(Added(entry,id)||Game.Exists(Backup(entry,id)))&&!(canUndo??CanRestore(entry,id)))
             return prefix+"DLSS FG is saved on. Backup no longer matches. Review before restoring.";

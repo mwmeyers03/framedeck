@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 
 static class PostPlayTests {
@@ -53,13 +54,15 @@ static class PostPlayTests {
         var early=new PostPlayGate();early.Complete("no-file");
         var waiting=new GameFrameSettings.Preference{State=FgSetting.WaitingFile};
         var now=DateTime.UtcNow;
-        Reject(()=>GraphicsSwitch.FirstFile(g,0),"quick search budget exhausted");
-        early.CheckFirstFile(g,waiting,now,0);
-        early.CheckFirstFile(g,waiting,now.AddSeconds(5));
-        Check(!early.Due("no-file",false,false,now)&&!early.Due("no-file",false,false,now),"budget miss preserves current report and delays rediscovery");
-        early.CheckFirstFile(g,waiting,now.AddSeconds(31));
-        Check(!early.Due("no-file",false,false,DateTime.UtcNow)&&early.Due("no-file",false,false,DateTime.UtcNow),"discover first settings file even if exit was missed");
+        Reject(()=>GraphicsSwitch.PlayerFiles(g,0).Any(),"quick search budget exhausted");
+        early.CheckInventory(g,waiting,now,0);
+        early.CheckInventory(g,waiting,now.AddSeconds(5));
+        Check(early.Discovered==null&&!early.Due("no-file",false,false,now),"budget miss preserves current report and delays rediscovery");
+        early.CheckInventory(g,waiting,now.AddSeconds(31));
+        Check(early.Discovered.Single()==user,"discover first settings file even if exit was missed");
         g.CheckedFiles=PostPlay.Installation(g);
+        var first=PostPlay.Fingerprint(g,waiting,false,null,early);
+        Check(first!=PostPlay.Fingerprint(g,waiting,false,null)&&!early.Due(first,false,false,now)&&early.Due(first,false,false,now),"debounce first file");
         long before;var hint=watch.Notice(g.Install.Key,out before);
         var data=PostPlay.Read(g,false,false,true,CancellationToken.None);
         Check(g.FGState==FgSetting.WaitingFile&&data.Setting.State==FgSetting.Saved&&
@@ -109,6 +112,7 @@ static class PostPlayTests {
         }finally{File.SetLastWriteTimeUtc(dll,time);}
         Check(File.ReadAllText(user)==old&&Directory.GetFiles(Path.GetDirectoryName(user)).Length==1,"no edit or backup");
         Console.WriteLine("PASS native post-play readback, exact notice, cancellation, scope and changed runtime");
+        Siblings(g,user,home);
         var previous=g.Install;
         try{
             foreach(var store in new[]{"Epic","GOG"}){
@@ -126,6 +130,135 @@ static class PostPlayTests {
         }
         Console.WriteLine("PASS Epic and GOG post-exit settings and launcher identity change");
     }
+    static void Siblings(Game g,string user,string home){
+        string dir=Path.GetDirectoryName(user),other=Path.Combine(dir,"Video.json");
+        string unused=Path.Combine(dir,"savegame.json"),old=File.ReadAllText(user);
+        string alternate=Directory.CreateDirectory(Path.Combine(g.Root,@"Saved\Config\WindowsClient")).FullName;
+        string duplicate=Path.Combine(alternate,Path.GetFileName(user));
+        var gate=new PostPlayGate();
+        var prior=GameFrameSettings.Capture(g);
+        bool running;
+        Func<bool,PostPlay> tick=force=>PostPlay.Poll(g,gate,prior,null,false,false,force,()=>false,CancellationToken.None,out running);
+        try{
+            Check(tick(true).Setting.Same(prior),"initial read");
+            File.WriteAllText(unused,"unrelated");
+            var copy=gate.Copy();
+            copy.CheckInventory(g,prior,DateTime.UtcNow);
+            Check(copy.Discovered==null,"unrelated name ignored");
+            File.WriteAllText(other,@"{""FrameGeneration"":true}");
+            copy.CheckInventory(g,prior,DateTime.UtcNow.AddSeconds(31));
+            Check(copy.Discovered.Single()==other&&gate.Discovered==null,"discarded probe cannot consume new sibling");
+            Check(tick(false)==null&&gate.Discovered.Single()==other,"new sibling waits");
+            File.WriteAllText(other,@"{""FrameGeneration"":false}");
+            Check(tick(false)==null,"sibling still changing");
+            var saved=tick(false).Setting;
+            Check(saved.State==FgSetting.Saved&&saved.Text==prior.Text&&!saved.Same(prior)&&saved.Inputs.Length==2,"attach secondary despite identical visible text");
+            prior=saved;
+            Check(gate.Discovered==null&&tick(false)==null,"accepted once");
+            File.WriteAllText(other,@"{""FrameGeneration"":true}");
+            Check(tick(false)==null,"conflict waits");
+            prior=tick(false).Setting;
+            Check(prior.State==FgSetting.Conflict&&!prior.Undo&&!prior.Request&&prior.Binding==null&&tick(false)==null,"secondary conflict withdraws controls");
+            Check(prior.File==user&&prior.Text.StartsWith("Video.json"),"name the source of the conflict without redirecting the primary preference");
+            Reject(()=>GameFrameSettings.RequireExternalClear(g),"conflict blocks external generator");
+            string xml=Path.Combine(dir,"Graphics.xml");
+            try{
+                File.WriteAllText(xml,@"<Graphics version=""1""><DLSSFG>false</DLSSFG></Graphics>");
+                var custom=GraphicsSwitch.Find(new[]{xml,other});
+                Check(custom.ProblemFile==other&&custom.ReaderIssue!=""&&GraphicsSwitch.Status(custom,g.AppId).StartsWith("Graphics.xml"),
+                    "a primary XML reader warning retains its own label alongside a JSON conflict");
+            }finally{File.Delete(xml);}
+            File.Delete(other);
+            Check(tick(false)==null,"disappearance waits");
+            prior=tick(false).Setting;
+            Check(prior.State==FgSetting.Saved&&prior.Inputs.Length==1&&tick(false)==null,"recovers after removal");
+            Console.WriteLine("PASS secondary preference discovery, stable metadata, conflict and removal without relaunch");
+            File.WriteAllText(user,old.Replace("True","False"));
+            prior=tick(true).Setting;
+            Check(prior.Request,"single switch ready");
+            File.WriteAllText(other,@"{""DLSSFrameGeneration"":true}");
+            gate.CheckInventory(g,prior,DateTime.UtcNow.AddMinutes(1));
+            Check(tick(false)==null,"multiple switches wait");
+            prior=tick(false).Setting;
+            Check(prior.State==FgSetting.Conflict&&!prior.Request&&!prior.Undo&&prior.Text.Contains("Video.json")&&
+                prior.Text.Contains("GameUserSettings.ini")&&tick(false)==null,"identify both conflicting switches");
+            Reject(()=>GraphicsSwitch.Find(g),"normal writer still rejects duplicate");
+            Reject(()=>GameFrameSettings.RequireExternalClear(g),"duplicate blocks external generator");
+            var watch=new InstallWatch{Drives=new[]{Path.GetPathRoot(home)}};
+            watch.Done.Add(g.Install.Key);
+            var entries=new List<SteamInstall>{g.Install};
+            var games=new List<Game>{g};
+            watch.Changes(entries,games,home);
+            Check(!watch.Changes(entries,games,home).Any()&&watch.Notice(g.Install.Key)==WatchNotice.SettingsChanged,"watch identifies change");
+            var originalState=g.FGState;
+            try{
+                g.FGState=prior.State;
+                Check(!watch.Changes(entries,games,home).Any()&&watch.Notice(g.Install.Key)==null&&watch.LastSweep.Reused==1,
+                    "stable conflict doesn't repeatedly wake the page or hide its explanation");
+            }finally{g.FGState=originalState;}
+            File.Delete(other);
+            File.WriteAllText(duplicate,old);
+            gate.CheckInventory(g,prior,DateTime.UtcNow.AddMinutes(2));
+            Check(tick(false)==null,"new profile waits");
+            prior=tick(false).Setting;
+            Check(prior.State==FgSetting.Conflict&&prior.Text.Contains("Multiple profiles")&&!prior.Request,"two profiles");
+            File.Delete(duplicate);
+            Check(tick(false)==null&&tick(false).Setting.Request,"recover action");
+            Console.WriteLine("PASS duplicate switch explanation, secondary player profiles, writer refusal and recovery");
+            File.Delete(unused);
+            File.WriteAllText(other,@"{""DLSSFrameGeneration"":true}");
+            var quick=new PostPlayGate();
+            var waiting=new GameFrameSettings.Preference{State=FgSetting.WaitingFile};
+            quick.Complete(PostPlay.Fingerprint(g,waiting,false,null));
+            quick.CheckInventory(g,waiting,DateTime.UtcNow,1);
+            Func<PostPlay> sample=()=>PostPlay.Poll(g,quick,waiting,null,false,false,false,()=>false,CancellationToken.None,out running);
+            Check(quick.Discovered.Length==1&&sample()==null&&sample().Setting.State==FgSetting.Conflict,
+                "truncated hint still checks all switches before offering an action");
+            File.Delete(other);
+            File.WriteAllText(user,old+old);
+            Check(GameFrameSettings.Capture(g).State==FgSetting.Conflict&&GameFrameSettings.Observe(g,home)==FgSetting.Conflict,
+                "single file with duplicate controls");
+            File.WriteAllText(user,old);
+            prior=tick(true).Setting;
+            var excess=(from name in new[]{"graphics","VideoSettings","settings","options","user","config"}
+                        from ext in new[]{"ini","json","cfg","xml"} select Path.Combine(dir,name+"."+ext)).ToArray();
+            try{
+                foreach(string file in excess)File.WriteAllText(file,"");
+                gate.CheckInventory(g,prior,DateTime.UtcNow.AddMinutes(3));
+                Check(tick(false)==null,"over limit waits for readback");
+                prior=tick(false).Setting;
+                Check(prior.State==FgSetting.Conflict&&prior.Text.Contains("24")&&prior.Inputs.Length==0&&!prior.Request&&
+                    GameFrameSettings.Observe(g,home)==FgSetting.Conflict,"too many files disable actions without losing report");
+                gate.CheckInventory(g,prior,DateTime.UtcNow.AddMinutes(4));
+                Check(tick(false)==null&&tick(false)==null,"over limit stays quiet");
+                Reject(()=>GameFrameSettings.RequireExternalClear(g),"over limit blocks external");
+            }finally{foreach(string file in excess)File.Delete(file);}
+            gate.CheckInventory(g,prior,DateTime.UtcNow.AddMinutes(5));
+            Check(tick(false)==null&&tick(false).Setting.State==FgSetting.Saved,"below limit refresh");
+            Console.WriteLine("PASS first hit within a limited search, complete validation, over-limit hold and recovery");
+            File.WriteAllText(user,old.Replace("True","False"));
+            var secondary=Path.Combine(home,"Video.json");
+            var source=Path.Combine(g.Root,@"Config\DefaultVideo.json");
+            var setting=new GameFrameSettings.Preference{File=user,Inputs=new[]{user,secondary}};
+            File.WriteAllText(secondary,"{}");
+            try{
+                var before=PostPlay.Fingerprint(g,setting,false,null);
+                Check(GameFrameSettings.Observe(g,home,setting.Inputs)==FgSetting.Ready,"primary switch is off before late default");
+                File.WriteAllText(source,@"{""DLSSFrameGeneration"":true}");
+                Check(before!=PostPlay.Fingerprint(g,setting,false,null)&&
+                    GameFrameSettings.Observe(g,home,setting.Inputs)==FgSetting.Conflict,"secondary default changes eligibility");
+                File.Delete(source);
+                Check(before==PostPlay.Fingerprint(g,setting,false,null),"default removed");
+                using(File.Open(secondary,FileMode.Open,FileAccess.Read,FileShare.None))
+                    Check(before!=PostPlay.Fingerprint(g,setting,false,null),"secondary locked");
+                Check(before==PostPlay.Fingerprint(g,setting,false,null),"secondary unlocked");
+            }finally{File.Delete(source);File.Delete(secondary);}
+            Console.WriteLine("PASS secondary shipped defaults, lock changes and removal invalidate visible snapshot");
+        }finally{
+            File.Delete(duplicate);File.Delete(other);File.Delete(unused);
+            File.WriteAllText(user,old);
+        }
+    }
     internal static void Encore(Game game,string binding){
         game.CheckedFiles=PostPlay.Installation(game);
         var current=GameFrameSettings.Capture(game);
@@ -135,6 +268,16 @@ static class PostPlayTests {
         var full=PostPlay.Read(game,true,true,true,CancellationToken.None);
         Check(full.Report.ObservedFactor==4&&full.Evidence.Contains("After the saved request")&&
             full.Session.process.id==456&&full.Report.Target==0,"full local report, no assumed monitor");
+        var other=Path.Combine(Path.GetDirectoryName(current.File),"graphics.xml");
+        try{
+            File.WriteAllText(other,"<Graphics><DLSSFG>false</DLSSFG></Graphics>");
+            var history=PostPlay.Read(game,true,true,true,CancellationToken.None);
+            Check(history.Report.ObservedFactor==4&&history.Evidence.Contains("Session history")&&!history.SettingsUnavailable&&
+                history.Setting.State==FgSetting.Conflict&&!history.Setting.Undo&&history.Setting.Binding==null,
+                "conflicting XML retains history, withdraws undo and separates timing from the prior request");
+        }finally{File.Delete(other);}
+        Check(GameFrameSettings.Capture(game).Same(current),"original request eligible after duplicate gone");
+        Console.WriteLine("PASS competing XML separates session history from saved Encore request and preserves rollback");
         using(var locked=File.Open(current.File,FileMode.Open,FileAccess.Read,FileShare.None)){
             var history=PostPlay.Read(game,true,true,true,CancellationToken.None);
             Check(history.Report.ObservedFactor==4&&history.Evidence.Contains("Session history")&&history.SettingsUnavailable&&

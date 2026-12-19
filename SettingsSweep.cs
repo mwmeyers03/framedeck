@@ -144,7 +144,7 @@ static partial class GraphicsSwitch {
     // A visible page checks only known names. Probe both sides of an
     // Unreal override even if Engine.ini has yet to be created. Never
     // walk a backup directory, or open an archived receipt.
-    internal static IEnumerable<string> RelatedFiles(Game g,string file,string expected=null){
+    internal static IEnumerable<string> RelatedFiles(Game g,string file,string expected=null,string[] inputs=null){
         // A launcher may write another file first, or leave a stray profile.
         // Notice the real Rebirth pair even before either file is selected.
         if(g.AppId=="2909400"&&!String.IsNullOrEmpty(expected)&&Path.IsPathRooted(expected)&&!expected.StartsWith(@"\\")&&
@@ -153,18 +153,28 @@ static partial class GraphicsSwitch {
             yield return expected;
             yield return Path.Combine(Path.GetDirectoryName(expected),"Engine.ini");
         }
-        if(String.IsNullOrEmpty(file)||g.AppId=="3669870"||!Path.IsPathRooted(file))yield break;
-        var files=new List<string>{file};
-        string name=Path.GetFileName(file),dir=Path.GetDirectoryName(file);
-        if(Eq(name,"GameUserSettings.ini")||Eq(name,"Engine.ini")){
-            if(System.Text.RegularExpressions.Regex.IsMatch(dir,@"(?i)\\Saved\\Config\\Windows(?:NoEditor|Client)?$"))
-                files.Add(Path.Combine(dir,Eq(name,"Engine.ini")?"GameUserSettings.ini":"Engine.ini"));
+        if(g.AppId=="3669870")yield break;
+        var files=new List<string>();
+        if(!String.IsNullOrEmpty(file)&&Path.IsPathRooted(file)){
+            files.Add(file);
+            string name=Path.GetFileName(file),dir=Path.GetDirectoryName(file);
+            if(Eq(name,"GameUserSettings.ini")||Eq(name,"Engine.ini")){
+                if(System.Text.RegularExpressions.Regex.IsMatch(dir,@"(?i)\\Saved\\Config\\Windows(?:NoEditor|Client)?$"))
+                    files.Add(Path.Combine(dir,Eq(name,"Engine.ini")?"GameUserSettings.ini":"Engine.ini"));
+            }
         }
         foreach(var path in files){
             if(path!=file)yield return path;
             string backup=Backup(new MatchFile{Path=path},g.AppId);
             foreach(var suffix in liveSuffixes)yield return backup+suffix;
         }
-        foreach(var source in Declarations(g,files.ToArray()))yield return source;
+        // Secondary files affect conflicts and inference. Only the selected
+        // preference and Unreal pair need active rollback records checked.
+        if(inputs!=null)foreach(var path in inputs){
+            if(files.Contains(path,StringComparer.OrdinalIgnoreCase))continue;
+            files.Add(path);
+            yield return path;
+        }
+        if(files.Count!=0)foreach(var source in Declarations(g,files.ToArray()))yield return source;
     }
 }

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -12,16 +13,35 @@ sealed class PostPlayGate {
     int failures;
     string locked,unreadable;
     int timingRetries;
-    DateTime missingDue;
-    internal void CheckFirstFile(Game g,GameFrameSettings.Preference setting,DateTime now,int budget=512){
-        if(setting==null||setting.File!=null||setting.State!=FgSetting.WaitingFile||now<missingDue)return;
-        missingDue=now.AddSeconds(30);
-        try{if(GraphicsSwitch.FirstFile(g,budget))played=true;}
-        catch(Exception ex){
+    DateTime inventoryDue;
+    // Only this page's selected game. Check names infrequently, then include
+    // new files in BOTH stability samples until the full reader accepts them.
+    // Arrays are replaced, never mutated, so a discarded Copy is harmless.
+    internal string[] Discovered {get;private set;}
+    internal void CheckInventory(Game g,GameFrameSettings.Preference setting,DateTime now,int budget=512){
+        if(setting==null||g.AppId=="3669870"||now<inventoryDue)return;
+        bool overLimit=setting.Inputs.Length==0&&setting.State==FgSetting.Conflict;
+        if(!overLimit&&setting.Inputs.Length==0&&setting.State!=FgSetting.WaitingFile)return;
+        inventoryDue=now.AddSeconds(30);
+        var added=new List<string>();
+        try{
+            foreach(var file in GraphicsSwitch.PlayerFiles(g,budget).Except(setting.Inputs,StringComparer.OrdinalIgnoreCase))
+                added.Add(file);
+            if(overLimit)played=true; // Back under the limit, possibly zero files.
+        }catch(GraphicsSwitch.ProbeLimit){
+            // Keep earlier hits as hints only. The normal reader always
+            // checks the full set before exposing an action.
+            if(overLimit||added.Count==0)return;
+        }catch(GraphicsSwitch.SettingsConflict){
+            if(!overLimit)played=true;
+            return;
+        }catch(Exception ex){
             // An inconclusive quick search cannot invalidate a known session.
             // The normal exit check still runs even if this directory is large.
             if(Game.DiskFault(ex))throw;
+            return;
         }
+        Discovered=added.Count==0?null:added.ToArray();
     }
     internal PostPlayGate Copy(){return (PostPlayGate)MemberwiseClone();}
     internal bool Due(string stamp,bool running,bool explicitRead,DateTime now){
@@ -34,7 +54,7 @@ sealed class PostPlayGate {
     }
     internal void Complete(string stamp){
         accepted=stamp;pending=null;played=false;failures=0;retryAt=DateTime.MinValue;
-        locked=unreadable=null;timingRetries=0;
+        locked=unreadable=null;timingRetries=0;Discovered=null;
     }
     internal bool RetrySettingsOnly(string stamp){return locked!=null&&stamp==locked;}
     internal void Finish(PostPlay data,string stamp,DateTime now){
@@ -108,15 +128,21 @@ sealed class PostPlay {
         catch(IOException ex){if(Game.DiskFault(ex))throw;return "unavailable";}
         catch(UnauthorizedAccessException){return "unavailable";}
     }
-    internal static string RelatedStamp(Game g,string file,string expected=null){
-        return String.Join("|",GraphicsSwitch.RelatedFiles(g,file,expected).Select(SettingStamp));
+    internal static string RelatedStamp(Game g,string file,string expected=null,string[] inputs=null){
+        return String.Join("|",GraphicsSwitch.RelatedFiles(g,file,expected,inputs)
+            .Distinct(StringComparer.OrdinalIgnoreCase).Select(path=>path+"="+SettingStamp(path)));
     }
-    internal static string Fingerprint(Game g,GameFrameSettings.Preference setting,bool timing,WatchNotice notice){
+    internal static string Fingerprint(Game g,GameFrameSettings.Preference setting,bool timing,WatchNotice notice,
+        PostPlayGate gate=null,bool probe=false){
         if(g.CheckedFiles==null||Installation(g)!=g.CheckedFiles)throw new IOException("Game files changed.");
+        if(probe)gate.CheckInventory(g,setting,DateTime.UtcNow);
+        var discovered=gate==null?null:gate.Discovered;
         string file=setting==null?null:setting.File;
+        var inputs=setting==null?null:setting.Inputs;
+        if(discovered!=null)inputs=inputs==null?discovered:inputs.Concat(discovered).ToArray();
         string prefix=timing?g.At("rtx-encore-logs"):null;
         return TrialOutput.Digest(g.CheckedFiles,g.Launcher==null?Stamp(g.Install.FileName,true):null,
-            RelatedStamp(g,file,g.AppId=="2909400"?GameGraphics.IniPath(g.AppId):null),
+            RelatedStamp(g,file,g.AppId=="2909400"?GameGraphics.IniPath(g.AppId):null,inputs),
             file,SettingStamp(file),notice==WatchNotice.SettingsChanged?"change":notice==WatchNotice.Unreadable?"locked":null,
             timing?OptionalStamp(Path.Combine(prefix,"rtx-encore-status.json")):null,
             timing?OptionalStamp(Path.Combine(prefix,"rtx-encore.log")):null,
@@ -182,14 +208,14 @@ sealed class PostPlay {
         bool full,bool timing,bool force,Func<bool> active,CancellationToken token,out bool running){
         token.ThrowIfCancellationRequested();
         running=active();
-        string stamp=running&&!force?"":Fingerprint(g,prior,timing,notice);
-        if(!running&&!force)gate.CheckFirstFile(g,prior,DateTime.UtcNow);
+        string stamp=running&&!force?"":Fingerprint(g,prior,timing,notice,gate,!force);
+        token.ThrowIfCancellationRequested();
         if(!gate.Due(stamp,running,force,DateTime.UtcNow))return null;
         var data=Read(g,full,timing,true,token,!force&&gate.RetrySettingsOnly(stamp));
         token.ThrowIfCancellationRequested();
         if(running)return data; // Explicit live snapshot, still due after exit.
         string accepted=data==null||data.SettingsUnavailable?stamp:Fingerprint(g,data.Setting,timing,null);
-        string after=Fingerprint(g,prior,timing,notice);
+        string after=Fingerprint(g,prior,timing,notice,gate);
         running=active();
         if(!gate.Stable(stamp,after,running))return null;
         gate.Finish(data,accepted,DateTime.UtcNow);

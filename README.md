@@ -12,6 +12,14 @@ Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
 
+## Version 57 · See when a second graphics file changes setup
+
+Leave **Game setup** or **Session report** open for an eligible game. After the game closes, FrameDeck checks for changes to all recognized graphics files for that title, including defaults tied to a second file. If two files declare a DLSS FG switch, the page names both files or flags multiple profiles. It withdraws the edit and undo actions until the conflict clears. A session can still show timing without attributing it to a saved request.
+
+* While the game is closed, a quick check looks for newly created settings about every 30 seconds. Known files are checked by metadata first. A change needs two stable checks before automatic readback. This refresh does not edit settings or launch anything.
+* The quick check examines up to 512 filenames in the selected game’s supported locations. Use **Check files** for a full check if a new file is beyond that limit. FrameDeck pauses automatic preference edits if it finds more than 24 matching files. **F5** rescans an updated installation.
+* This release keeps the existing hardware, eligibility and per-game requirements, including [Rebirth’s experimental Engine.ini override](#version-51--see-what-is-holding-up-a-rebirth-override). A saved switch alone cannot confirm generated frames.
+
 ## Version 56 · Keep LSFG checks in sync with JSON and XML settings
 
 When **Use LSFG** would remove a DLSS FG setting that FrameDeck added to a JSON or XML file, FrameDeck previews the file after undo. It checks the expected contents and the game’s default before pausing Lossless Scaling, again during rollback and just before saving the external profile.

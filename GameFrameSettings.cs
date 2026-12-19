@@ -105,13 +105,17 @@ static class GameFrameSettings {
         internal bool Undo,Request,Held;
         internal FgSetting State;
         internal string Binding,Text,File,ReaderIssue="";
+        // Retain names only. A second file can change eligibility even if
+        // the selected switch and its displayed text have not changed.
+        internal string[] Inputs=new string[0];
         internal void Apply(Game g){
             g.CanUndoFG=Undo;g.CanRequestFG=Request;g.FGEditsPaused=Held;
             g.FGState=State;
         }
         internal bool Same(Preference other){
             return other!=null&&Undo==other.Undo&&Request==other.Request&&Held==other.Held&&
-                State==other.State&&Text==other.Text&&Binding==other.Binding&&File==other.File&&ReaderIssue==other.ReaderIssue;
+                State==other.State&&Text==other.Text&&Binding==other.Binding&&File==other.File&&ReaderIssue==other.ReaderIssue&&
+                Inputs.SequenceEqual(other.Inputs,StringComparer.OrdinalIgnoreCase);
         }
     }
     internal static Preference Capture(Game g){
@@ -142,7 +146,20 @@ static class GameFrameSettings {
     static string Inspect(Game g,Preference snapshot){
         if(!Known(g))return "";
         snapshot.Held=AutoInstall.GraphicsHeld(RuntimeSet.Home,g);
-        if(!Control(g))return DescribeSwitch(g,GraphicsSwitch.Find(g),snapshot);
+        if(!Control(g)){
+            GraphicsSwitch.MatchFile entry;
+            try{
+                snapshot.Inputs=GraphicsSwitch.PlayerFiles(g).ToArray();
+                entry=GraphicsSwitch.Find(g,snapshot.Inputs);
+            }catch(GraphicsSwitch.SettingsConflict ex){
+                // Display a conflict without granting any action. Writers
+                // and external scaling checks still reject the ambiguity.
+                snapshot.File=snapshot.Inputs.FirstOrDefault();
+                snapshot.State=FgSetting.Conflict;
+                return ex.Message;
+            }
+            return DescribeSwitch(g,entry,snapshot);
+        }
         snapshot.File=ControlFile;
         if(!File.Exists(ControlFile)){
             snapshot.State=FgSetting.WaitingFile;
@@ -186,8 +203,10 @@ static class GameFrameSettings {
     internal static FgSetting Observe(Game g,string home,string[] files=null){
         if(!Known(g)||AutoInstall.GraphicsHeld(home,g))return FgSetting.Unchecked;
         if(!Control(g)){
-            var entry=files==null?GraphicsSwitch.Find(g):GraphicsSwitch.Find(g,files);
-            return State(entry,GraphicsSwitch.Pending(entry,g.AppId),g.AppId);
+            try{
+                var entry=files==null?GraphicsSwitch.Find(g):GraphicsSwitch.Find(g,files);
+                return State(entry,GraphicsSwitch.Pending(entry,g.AppId),g.AppId);
+            }catch(GraphicsSwitch.SettingsConflict){return FgSetting.Conflict;}
         }
         if(!File.Exists(ControlFile))return FgSetting.WaitingFile;
         var mode=ControlMode(Read(Bytes(ControlFile)));
