@@ -12,6 +12,16 @@ Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
 
+## Version 50 · Fill in a missing JSON frame generation setting
+
+With **Game watch** and **Enable DLSS FG in game settings** on, FrameDeck can now add a missing DLSS Frame Generation switch to a matching JSON file when an eligible game closes. **Game setup → Check files** shows the proposed key and the game file that declares it. The existing GPU, offline eligibility, file verification and generator conflict checks still apply.
+
+* For example, a game might ship `Config/DefaultVideo.json` with `"DLSS_FG_Enabled": false` while your `Video.json` omits it. FrameDeck can copy the property's spelling and set it to `true` when both files select DLSS and the other field names and types agree, including at least two display settings. It leaves your resolution and quality choices alone.
+* This works with a single flat JSON file named Graphics, GraphicsSettings, Video, VideoSettings, Display or Renderer outside the install folder. The default must be unique. Nested data, profiles, ambiguous modes, conflicting generators, duplicate keys and unfamiliar layouts prevent inference. FFVII Rebirth still uses its separate [Engine.ini checks](#version-43--fill-in-missing-dlss-frame-generation-settings).
+* **Undo DLSS FG** removes the added property and pauses automatic preference changes for that game. It preserves later edits to other values if the original layout still matches. A rewritten property, changed schema or mismatched backup can require review. Switching directly to LSFG also requires the game's current default for that property to be off.
+
+A saved setting shows what FrameDeck requested. Confirming generated frames or a particular frame rate requires gameplay evidence.
+
 ## Version 49 · Quieter background checks during play
 
 Game watch now postpones periodic library scans when it recognizes a game in the foreground. This works with Steam alone or other launchers enabled, on any graphics adapter, even with automatic tuning off. **Settings → Game watch** shows when checks are waiting. The timer checks again when the window closes and allows about eight seconds for a brief Alt+Tab. A longer switch away can resume scanning while the game stays open.

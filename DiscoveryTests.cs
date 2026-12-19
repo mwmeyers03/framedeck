@@ -251,6 +251,7 @@ static class DiscoveryTests {
             Check(!watch.Changes(builds,games,home).Any()&&watch.Notice(install.Key)==WatchNotice.SettingsChanged&&
                 g.FGState==FgSetting.WaitingFile,"watch observes without mutating the visible profile");
             PostPlayTests.Native(g,user,home,watch);
+            JsonPreferenceTests.Native(g,home);
             SettingsSweepTests.Native(g,home,user,defaults,section);
             using(var blocked=File.Open(user,FileMode.Open,FileAccess.Read,FileShare.None)){
                 Check(!watch.Changes(builds,games,home).Any()&&watch.Notice(install.Key)==WatchNotice.Unreadable,"locked settings have an explanation");
@@ -437,6 +438,7 @@ static class DiscoveryTests {
             RuntimeSet.Home=home;
             Rebirth(home);
             DisplayDefault(home);
+            JsonPreferenceTests.Run(home);
             Missing(home);
             Interrupted(home);
             UndoPreference(home);

@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Threading;
 
 // Each visible page owns a gate. The worker advances a copy, so a discarded
@@ -104,6 +105,7 @@ sealed class PostPlay {
         string file=setting==null?null:setting.File;
         string prefix=timing?g.At("rtx-encore-logs"):null;
         return TrialOutput.Digest(g.CheckedFiles,g.Launcher==null?Stamp(g.Install.FileName,true):null,
+            String.Join("|",GraphicsSwitch.JsonSources(g,file).Select(OptionalStamp)),
             file,OptionalStamp(file),notice==WatchNotice.SettingsChanged?"change":notice==WatchNotice.Unreadable?"locked":null,
             timing?OptionalStamp(Path.Combine(prefix,"rtx-encore-status.json")):null,
             timing?OptionalStamp(Path.Combine(prefix,"rtx-encore.log")):null,

@@ -136,6 +136,7 @@ static partial class GraphicsSwitch {
         }
         if(files.Length==1&&DisplayFile(files[0])&&!Catalog.Under(files[0],g.Root))
             yield return Path.Combine(g.Root,"Config","Default"+Path.GetFileName(files[0]));
+        if(files.Length==1)foreach(var source in JsonSources(g,files[0]))yield return source;
         if(!files.Any(file=>Eq(Path.GetFileName(file),"GameUserSettings.ini")))yield break;
         foreach(string root in new[]{g.Root,Project(g)}.Where(x=>x!=null).Distinct(StringComparer.OrdinalIgnoreCase)){
             yield return Path.Combine(root,"Config","DefaultGameUserSettings.ini");

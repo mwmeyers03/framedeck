@@ -12,7 +12,7 @@ static partial class GraphicsSwitch {
     const string DisabledSR="DLSS is explicitly disabled. Upscaling choice preserved.";
     internal sealed class MatchFile {
         internal string Path,Key,Before,On,Text,Problem="";
-        internal string Section="",Evidence="";
+        internal string Section="",Evidence="",Declaration;
         internal bool Conflict,Insert,Create;
         internal int Offset;
         internal bool Enabled {get{return Key!=null&&Before==On;}}

@@ -69,6 +69,7 @@ static partial class GraphicsSwitch {
         return matches.SingleOrDefault();
     }
     static string Addition(MatchFile entry){
+        if(JsonDisplay(entry.Path))return JsonAddition(entry);
         string text=entry.Text;
         string nl=text.Contains("\r\n")||text==""?"\r\n":"\n";
         var header=Unique(text,entry.Section);
@@ -158,6 +159,7 @@ static partial class GraphicsSwitch {
         return false;
     }
     internal static MatchFile Missing(Game g,string[] files,MatchFile fallback){
+        if(files.Length==1&&JsonDisplay(files[0]))return JsonDefault(g,files[0],fallback);
         if(files.Length==1&&g.AppId!="2909400"&&DisplayFile(files[0]))return DisplayDefault(g,files[0])??fallback;
         var users=files.Where(p=>Eq(Path.GetFileName(p),"GameUserSettings.ini")&&
             Regex.IsMatch(p,@"(?i)\\Saved\\Config\\Windows(?:NoEditor|Client)?\\GameUserSettings\.ini$")).ToArray();
@@ -218,7 +220,8 @@ static partial class GraphicsSwitch {
             bool created=Game.Exists(file+".created"),staged=Game.Exists(file+".pending");
             if(Game.Exists(file)||created==Game.Exists(file+".inserted")||staged==Game.Exists(file+".receipt"))return false;
             string original=Read(AddedBackup(entry,id,created),out bom);
-            if(Read(file+(staged?".pending":".receipt"),out ignored)!=Binding(entry,id,created,original,bom))return false;
+            var record=Read(file+(staged?".pending":".receipt"),out ignored);
+            if(record!=Binding(entry,id,created,original,bom,record))return false;
             string issue;
             return Parse(entry.Path,BeforeAddition(entry,created,original),out issue)==null&&issue=="";
         }catch(IOException ex){if(Game.DiskFault(ex))throw;return false;}
@@ -226,6 +229,7 @@ static partial class GraphicsSwitch {
     }
     static string BeforeAddition(MatchFile entry,bool create,string original){
         if(create&&original!="")throw new IOException("Unexpected file creation marker.");
+        if(!create&&JsonDisplay(entry.Path))return UndoJson(entry,original);
         var recipe=Plan(entry.Path,original,entry.Key,entry.On,entry.Key==StreamlineKey?ConsoleSection:entry.Section,"backup",create);
         if(recipe==null)throw new IOException("Cannot match the saved section. User changes preserved.");
         var expected=Addition(recipe);
@@ -238,8 +242,14 @@ static partial class GraphicsSwitch {
             throw new IOException("Game rewrote the DLSS FG preference. Check it before restoring.");
         return before.Remove(matches[0].Index,matches[0].Length);
     }
-    static string Binding(MatchFile entry,string id,bool created,string text,bool bom){
-        return TrialOutput.Digest(entry.Path.ToUpperInvariant(),id,entry.Key,entry.On,entry.Section,created?"new":"old",bom?"bom":"plain",text);
+    static string Binding(MatchFile entry,string id,bool created,string text,bool bom,string record=null){
+        var hash=TrialOutput.Digest(entry.Path.ToUpperInvariant(),id,entry.Key,entry.On,entry.Section,created?"new":"old",bom?"bom":"plain",text);
+        if(!JsonDisplay(entry.Path))return hash;
+        // A retry must see the same defaults. Undo instead validates the
+        // original receipt, even after a game update removes those defaults.
+        string proof=record==null?entry.Declaration:record.Length==129?record.Substring(0,64):null;
+        if(created||!Regex.IsMatch(proof??"",@"\A[A-F0-9]{64}\z"))throw new IOException("Cannot match the graphics declaration.");
+        return proof+"."+TrialOutput.Digest(hash,proof);
     }
     // An interrupted write may leave only an intent. Never retry a completed
     // receipt, a real backup, a different declaration or changed settings.
@@ -272,15 +282,19 @@ static partial class GraphicsSwitch {
         bool missing=create&&!restore,bom=false,ignored;
         string before=missing?"":Read(path,out bom);
         if(before!=entry.Text||missing&&Game.Exists(path))throw new IOException("Graphics file changed. Check again after exit.");
-        string after,original=null,binding=Binding(entry,id,create,before,bom);
+        string after,original=null,binding;
         bool originalBom=false;
-        if(!restore)after=Addition(entry);
+        if(!restore){
+            binding=Binding(entry,id,create,before,bom);
+            after=Addition(entry);
+        }
         else{
             original=Read(backup,out originalBom);
-            binding=Binding(entry,id,create,original,originalBom);
-            if(Read(record,out ignored)!=binding)throw new IOException("Saved graphics key, section or backup changed. Edits preserved.");
+            binding=Read(record,out ignored);
+            if(binding!=Binding(entry,id,create,original,originalBom,binding))throw new IOException("Saved graphics key, section or backup changed. Edits preserved.");
             after=BeforeAddition(entry,create,original);
         }
+        if(Encoding.UTF8.GetByteCount(after)+(bom?3:0)>524288)throw new IOException("Graphics settings would exceed the safe file size.");
         string issue;
         var check=Parse(path,after,out issue);
         if(issue!=""||(restore?check!=null:check==null||!check.Enabled||check.Key!=entry.Key))

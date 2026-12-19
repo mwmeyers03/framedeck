@@ -265,6 +265,7 @@ static class GameFrameSettings {
                 var entry=GraphicsSwitch.Find(g);
                 if(fallback&&entry.Conflict&&entry.GeneratorRisk)throw new IOException(entry.Problem);
                 if(entry.Key!=null&&entry.Enabled){
+                    if(fallback)GraphicsSwitch.RequireJsonFallback(g,entry);
                     bool restored=Change(g,entry,true,null);
                     if(!restored&&fallback)throw new IOException("Check in-game DLSS FG before switching to LSFG. Your own setting was preserved.");
                     return restored?"Graphics preference restored.":"Existing DLSS FG preference preserved.";
@@ -304,11 +305,14 @@ static class GameFrameSettings {
     static bool Change(Game g,GraphicsSwitch.MatchFile entry,bool restore,string autoHome){
         return GraphicsSwitch.Write(entry,g.AppId,restore,delegate{
             Check(g,restore,autoHome);
-            var current=GraphicsSwitch.Find(g);
-            if(current.Path!=entry.Path||current.Key!=entry.Key||current.Problem!=""||current.Insert!=entry.Insert||
-                current.Section!=entry.Section||current.Evidence!=entry.Evidence||current.On!=entry.On||current.Create!=entry.Create)
-                throw new IOException("The active graphics settings file changed.");
+            RequireSame(entry,GraphicsSwitch.Find(g));
         });
+    }
+    internal static void RequireSame(GraphicsSwitch.MatchFile entry,GraphicsSwitch.MatchFile current){
+        if(current.Path!=entry.Path||current.Key!=entry.Key||current.Problem!=""||current.Insert!=entry.Insert||
+            current.Section!=entry.Section||current.Evidence!=entry.Evidence||current.On!=entry.On||
+            current.Create!=entry.Create||current.Declaration!=entry.Declaration)
+            throw new IOException("The active graphics settings or game defaults changed.");
     }
     internal static bool Apply(Game g,int target,bool restore=false,string autoHome=null){
         if(!Control(g)||!File.Exists(ControlFile))return false;
