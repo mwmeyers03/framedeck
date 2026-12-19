@@ -52,7 +52,7 @@ partial class Deck {
         }catch(Exception ex){if(Game.DiskFault(ex))HaltMonitoring();else Notify("Could not update artwork. "+ex.Message);}
     }
     void ChooseInGame(Game g){
-        bool native=Hardware.Current.Native&&GameFrameSettings.Known(g)&&g.FGPair;
+        bool native=Hardware.Current.Native&&GameFrameSettings.Known(g)&&g.FGPair&&!AutoInstall.GraphicsHeld(Home,g);
         if(!Confirm(g,"Use the game’s own frame generation? This removes only its matching FrameDeck Auto Scale rule and pauses automatic setup for this game. Lossless Scaling may briefly restart. "+
             (native?"This also requests DLSS FG once, even if automatic edits are off. FrameDeck can back up and edit settings or create Engine.ini for a recognized switch.":"Select a supported generator in the game’s graphics menu.")+" No mod is installed."))return;
         Execute(g,delegate{
@@ -60,6 +60,27 @@ partial class Deck {
             if(native)return "In-game controls selected. "+GameFrameSettings.Configure(g);
             return "In-game controls selected. Enable your preferred supported generator in Graphics. Use Resume auto to let FrameDeck choose again.";
         });
+    }
+    void GraphicsActions(StackPanel options,Game g,bool preferGame){
+        if(!GameFrameSettings.Known(g))return;
+        if(g.CanUndoFG)
+            SetupRow(options,"Restore the previous DLSS FG setting","Keep your mods, scaling profiles and other graphics settings.","Undo DLSS FG",()=>{
+                if(Confirm(g,"Restore the previous DLSS FG setting and pause automatic edits to this setting for this game? Close the game first. Other settings and installed mods stay in place."))
+                    Execute(g,()=>GameFrameSettings.Undo(g,Home));
+            });
+        if(g.FGEditsPaused)
+            SetupRow(options,"DLSS FG edits paused","Allow this game to follow your automatic graphics settings again. Your generator choice stays the same.","Allow edits",()=>{
+                if(Confirm(g,"Allow DLSS FG edits for this game again? If Game watch and automatic edits are enabled, FrameDeck can edit supported settings after the game closes."))
+                    Execute(g,delegate{
+                        AutoInstall.HoldGraphics(Home,g,false);
+                        return preferGame?"Your in-game preference stays in effect. Use Enable DLSS FG for a one-time change.":"Pause cleared. Your existing Game watch and automatic setup preferences apply.";
+                    });
+            });
+        else if(g.CanRequestFG&&g.External==""&&(preferGame&&Hardware.Current.Native||g.HasEncore&&Hardware.Current.Legacy))
+            SetupRow(options,"Enable saved frame generation","Apply the recognized DLSS FG setting once while the game is closed. Other automatic settings stay as they are.","Enable DLSS FG",()=>{
+                if(Confirm(g,"Request DLSS FG once, even if automatic edits are off? FrameDeck backs up the setting and can create Engine.ini for a recognized control. Close the game first."))
+                    Execute(g,()=>GameFrameSettings.Configure(g));
+            });
     }
     void ChooseEncore(Game g,bool update){
         if(update&&g.Upgrade==null)return;
@@ -100,6 +121,7 @@ partial class Deck {
             return;
         }
         bool gameChoice=AutoInstall.CanUseGame(g)&&AutoInstall.Choice(Home,g,g.Exe)==ScalingChoice.PreferGame;
+        GraphicsActions(options,g,gameChoice);
         bool update=RuntimeSet.UpgradeCandidate(g);
         if(gpu.Legacy&&!managed&&!restore&&!g.HasEncore&&!g.ReviewLaunch&&!g.BrowseOnly&&!g.Blocked&&!g.Incomplete&&
             !g.Ambiguous&&g.Info.Eligible&&!g.TuningPaused&&g.Install!=null&&!g.OtherGenerator&&
@@ -107,7 +129,7 @@ partial class Deck {
             SetupRow(options,update?"Update for DLSS FG":"Use DLSS FG with Encore",
                 update?g.Upgrade.Summary+" Back up originals and install Encore Dynamic.":
                 "Replace this game's LSFG rule with Encore Dynamic for offline play.",update?"Update & enable":"Use Encore",()=>ChooseEncore(g,update),true);
-        if(AutoInstall.CanUseGame(g)&&!gameChoice&&!managed&&!restore)
+        if(AutoInstall.CanUseGame(g)&&!gameChoice&&!managed&&!restore&&!(g.CanUndoFG&&g.External==""))
             SetupRow(options,"Use in-game frame generation",gpu.Native&&g.FoundFG?
                 "Keep LSFG off for this title and use the game’s DLSS FG control. Also available for multiplayer.":
                 "Keep LSFG off and choose a supported option in the game’s graphics menu. No mod is installed."+(gpu.Legacy?" RTX 30 cards lack official DLSS FG support.":""),

@@ -93,16 +93,27 @@ static class GameFrameSettings {
         }finally{if(File.Exists(tmp))File.Delete(tmp);}
     }
     internal static string ReadSetting(Game g){
+        g.CanUndoFG=g.CanRequestFG=g.FGEditsPaused=false;
         if(!Known(g))return "";
-        if(!Control(g))return GraphicsSwitch.Status(GraphicsSwitch.Find(g),g.AppId);
+        g.FGEditsPaused=AutoInstall.GraphicsHeld(RuntimeSet.Home,g);
+        if(!Control(g)){
+            var entry=GraphicsSwitch.Find(g);
+            g.CanUndoFG=GraphicsSwitch.CanRestore(entry,g.AppId);
+            g.CanRequestFG=GraphicsSwitch.Pending(entry,g.AppId);
+            return GraphicsSwitch.Status(entry,g.AppId,g.CanUndoFG);
+        }
         if(!File.Exists(ControlFile))return "Waiting for the game's first graphics settings file.";
         string input=Read(Bytes(ControlFile));
         Edit(input,240);
         var mode=Value(input,"m_eDLSSFGMode");
+        int rate=BackupRate();
+        g.CanUndoFG=rate!=0&&mode=="1"&&Edit(input,rate,Read(Bytes(ControlFile+".FrameDeck-DLSS-"+rate+".bak")))!=input;
+        g.CanRequestFG=rate==0&&mode=="0";
         return mode=="1"?"Saved in game · DLSS FG on · "+Value(input,"m_fDLSSFGTargetFrameRate").Replace(".0","")+" FPS target":
             mode=="0"?"Saved in game · DLSS FG off":"Check the generation mode in game.";
     }
     static int BackupRate(){
+        if(!File.Exists(ControlFile)&&!Directory.Exists(Path.GetDirectoryName(ControlFile)))return 0;
         Game.CheckPath(Path.GetDirectoryName(ControlFile));
         var files=Directory.GetFiles(Path.GetDirectoryName(ControlFile),Path.GetFileName(ControlFile)+".FrameDeck-DLSS-*.bak");
         if(files.Length==0)return 0;
@@ -111,8 +122,8 @@ static class GameFrameSettings {
             throw new IOException("Review the existing DLSS settings backups.");
         return rate;
     }
-    internal static bool Pending(Game g){
-        if(!Known(g))return false;
+    internal static bool Pending(Game g,string home){
+        if(!Known(g)||AutoInstall.GraphicsHeld(home,g))return false;
         if(!Control(g))return GraphicsSwitch.Pending(GraphicsSwitch.Find(g),g.AppId);
         return File.Exists(ControlFile)&&BackupRate()==0&&Value(Read(Bytes(ControlFile)),"m_eDLSSFGMode")=="0";
     }
@@ -124,25 +135,63 @@ static class GameFrameSettings {
         retry=false;
         try{
             if(!Known(g))return "";
+            if(AutoInstall.GraphicsHeld(autoHome??RuntimeSet.Home,g))return "DLSS FG edits paused for this game. Use Allow edits in Game setup.";
             if(autoHome!=null&&!Automatic(autoHome))return "Automatic graphics preferences are off.";
             if(!Control(g)){
                 var entry=GraphicsSwitch.Find(g);
                 if(!GraphicsSwitch.Pending(entry,g.AppId))return GraphicsSwitch.Status(entry,g.AppId);
                 if(!Change(g,entry,false,autoHome))return "Existing graphics preference preserved.";
-            }else if(Pending(g)){
+            }else if(Pending(g,autoHome??RuntimeSet.Home)){
                 var display=DisplayTarget.Primary(false);
-                if(!display.Known)return "Check the display refresh rate first.";
-                Apply(g,display.Target,false,autoHome);
+                if(!display.Known||display.Target<60||display.Target>600){
+                    retry=true;return "Waiting for a supported display refresh rate.";
+                }
+                if(!Apply(g,display.Target,false,autoHome)&&Pending(g,autoHome??RuntimeSet.Home)){
+                    retry=true;return "The graphics setting was busy. Waiting for a fresh check.";
+                }
             }
             return ReadSetting(g);
         }catch(Exception ex){if(Game.DiskFault(ex))throw;retry=true;return "Graphics settings unchanged or need review. "+ex.Message;}
+    }
+    internal static void RequireExternalClear(Game g){
+        if(!Known(g))return;
+        if(Control(g)){
+            if(!File.Exists(ControlFile))return;
+            string input=Read(Bytes(ControlFile));
+            if(Value(input,"m_eDLSSFGMode")=="0"&&Value(input,"m_eFSRFGMode")=="0")return;
+        }else{
+            var entry=GraphicsSwitch.Find(g);
+            if(!entry.GeneratorRisk)return;
+            if(GraphicsSwitch.CanRestore(entry,g.AppId))
+                throw new IOException("Use Undo DLSS FG in Game setup before saving an LSFG profile.");
+        }
+        throw new IOException("Check the saved frame generation mode. Turn off in-game generation before saving an LSFG profile.");
+    }
+    // A settings-only rollback is available even after a GPU change. Leave
+    // existing generator choices intact and pause before changing the file.
+    internal static string Undo(Game g,string home){
+        if(!Known(g))throw new IOException("Rescan this game before restoring settings.");
+        Check(g,true,null);
+        var entry=Control(g)?null:GraphicsSwitch.Find(g);
+        int rate=entry==null?BackupRate():0;
+        if(entry!=null?!GraphicsSwitch.CanRestore(entry,g.AppId):rate==0||!File.Exists(ControlFile))
+            throw new IOException("No matching FrameDeck edit remains. Settings preserved.");
+        AutoInstall.HoldGraphics(home,g,true);
+        try{
+            if(entry==null?Apply(g,rate,true):Change(g,entry,true,null))
+                return "Previous DLSS FG setting restored. Automatic setting edits are paused for this game.";
+            return "Your current setting was preserved. Automatic DLSS FG edits are paused for this game.";
+        }catch(Exception ex){
+            if(Game.DiskFault(ex))throw;
+            throw new IOException("DLSS FG edits are paused. Check the saved setting. "+ex.Message,ex);
+        }
     }
     internal static string Restore(Game g,bool fallback){
         try{
             if(!Control(g)){
                 if(!Known(g))return "";
                 var entry=GraphicsSwitch.Find(g);
-                if(fallback&&entry.Conflict)throw new IOException(entry.Problem);
+                if(fallback&&entry.Conflict&&entry.GeneratorRisk)throw new IOException(entry.Problem);
                 if(entry.Key!=null&&entry.Enabled){
                     bool restored=Change(g,entry,true,null);
                     if(!restored&&fallback)throw new IOException("Check in-game DLSS FG before switching to LSFG. Your own setting was preserved.");
@@ -152,8 +201,7 @@ static class GameFrameSettings {
             }
             int rate=BackupRate();
             bool reset=rate!=0&&File.Exists(ControlFile)&&Apply(g,rate,true);
-            if(fallback&&File.Exists(ControlFile)&&Value(Read(Bytes(ControlFile)),"m_eDLSSFGMode")!="0")
-                throw new IOException("Turn off DLSS FG before switching to LSFG.");
+            if(fallback)RequireExternalClear(g);
             return reset?"Graphics preference restored.":rate!=0?"Edited graphics preference preserved.":"";
         }catch(Exception ex){
             if(fallback||Game.DiskFault(ex))throw;
@@ -164,6 +212,8 @@ static class GameFrameSettings {
         g.Install.RequireCurrent(g);
         Lossless.CheckExe(g,g.Exe);
         if(restore)return;
+        if(AutoInstall.GraphicsHeld(autoHome??RuntimeSet.Home,g))
+            throw new IOException("DLSS FG edits paused for this game.");
         if(autoHome!=null&&(!Automatic(autoHome)||
             !InstallWatch.Allowed(autoHome,g)||AutoInstall.Held(autoHome,g)||g.TuningPaused))
             throw new IOException("Automatic setup is paused or excluded.");

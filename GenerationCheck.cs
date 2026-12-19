@@ -5,6 +5,7 @@ using System.Text.RegularExpressions;
 
 partial class Game {
     internal string GenerationReport="";
+    internal bool CanUndoFG,CanRequestFG,FGEditsPaused;
     internal static int Evidence(string line){
         if(!line.Contains("[GPU-PERF]")||!Regex.IsMatch(line,@"(?:^|\s)fg_on=1(?:\s|$)"))return 0;
         var value=Regex.Match(line,@"(?:^|\s)fg_actual_multiplier=([2-6])(?:\s|$)");
@@ -37,6 +38,7 @@ partial class Game {
     }
     internal void CheckGeneration(){
         GenerationReport="";
+        CanUndoFG=CanRequestFG=FGEditsPaused=false;
         if(Deferred||BrowseOnly||Incomplete||Blocked||Info.Protected||Ambiguous||!FoundFG)return;
         try{
             if(!FGPair)return;

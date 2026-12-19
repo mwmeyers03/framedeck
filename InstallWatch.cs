@@ -136,7 +136,7 @@ sealed class InstallWatch {
         if(GameFrameSettings.Known(g)&&(g.HasEncore?Hardware.Current.Legacy&&g.OnlyEncoreConfig:
             Hardware.Current.Native&&!g.OtherGenerator&&!g.UnresolvedLoader)&&g.External==""){
             // First-run files can appear only after exit. A backup records an applied choice.
-            try{return GameFrameSettings.Automatic(home)&&GameFrameSettings.Pending(g);}
+            try{return GameFrameSettings.Automatic(home)&&GameFrameSettings.Pending(g,home);}
             catch(Exception ex){if(Game.DiskFault(ex))throw;return false;}
         }
         return !checkedFG.Contains(g.Install.Key)&&Hardware.Current.Legacy&&!g.HasEncore&&!g.ListedManaged&&

@@ -37,6 +37,20 @@ static partial class AutoInstall {
         catch(IOException ex){if(Game.DiskFault(ex))throw;return true;}
         catch(UnauthorizedAccessException){return true;}
     }
+    // Undoing a preference must not switch generators, remove a loader or
+    // erase an existing "Prefer game" or "Keep LSFG" choice.
+    static readonly byte[] GraphicsPause=Encoding.UTF8.GetBytes("FrameDeck / leave this game's DLSS FG setting alone / v1");
+    internal static bool GraphicsHeld(string home,Game g){
+        try{return ReadChoice(HoldPath(home,g)+".graphics")!=null;}
+        catch(IOException ex){if(Game.DiskFault(ex))throw;return true;}
+        catch(UnauthorizedAccessException){return true;}
+    }
+    internal static void HoldGraphics(string home,Game g,bool hold){
+        string file=HoldPath(home,g)+".graphics";
+        var before=ReadChoice(file);
+        if(before!=null&&!before.SequenceEqual(GraphicsPause))throw new IOException("Unrecognized graphics preference. Automatic edits remain paused.");
+        if((before!=null)!=hold)ReplaceChoice(file,before,hold?GraphicsPause:null);
+    }
     static string Binding(Game g,string exe){
         var install=g.Install??g.QueuedForScaling;
         if(install==null||install.Id!=g.AppId||g.Info.Id!=g.AppId||g.Ambiguous||g.Deferred||g.Incomplete||

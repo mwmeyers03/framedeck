@@ -12,6 +12,16 @@ Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
 
+## Version 44 · Undo DLSS FG for one game
+
+Open **Game setup → Undo DLSS FG** while the game is closed. FrameDeck checks that the saved setting still matches its backup, restores the previous preference and pauses further DLSS FG edits for this title. Other graphics settings, installed mods and generator choices stay in place. This works with supported native and Encore settings. **Allow edits** clears just that pause. Existing Game watch permissions and per-game choices still apply.
+
+* **First launch.** If you picked **Use in-game FG** before the game created a settings file, automatic setup stays paused for this game. After exiting, use **Check files**. When a compatible control appears on supported native hardware, **Enable DLSS FG** requests it once.
+* **Interrupted changes.** If a file was locked during insertion, Game watch can retry when the original content and the proposed switch still match. An existing backup, a changed file or an incomplete record can prevent another edit. A failed restore leaves automatic edits paused.
+* **Avoiding double generation.** For supported settings, FrameDeck checks for saved in-game generation before adding or updating an LSFG rule. It flags an existing conflicting rule and still allows its removal. Lossless Scaling can apply saved Auto Scale rules independently of FrameDeck. Review existing rules there if a conflict appears.
+
+The checks use saved files. Gameplay logs and measurements are still needed to confirm active generation and frame rate.
+
 ## Version 43 · Fill in missing DLSS Frame Generation settings
 
 With **Game watch** and **Enable DLSS FG in game settings** on, FrameDeck can add a missing switch while an eligible game is closed. **Game setup → Check files** shows what it found. A saved request and a log recording generated frames are shown separately. [Encore's native FG route](https://github.com/SilyNoMeta/rtx-encore/blob/v2.7.0/docs/FRAME-GENERATION.md) still depends on the game enabling frame generation.

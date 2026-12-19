@@ -48,6 +48,8 @@ static class AdaptiveCoverage {
         bool helper;
         var dir=Path.GetDirectoryName(exe);
         if(g.LoaderName(dir,true,out helper)!=null||g.UnresolvedLoader&&!helper)return null;
+        try{GameFrameSettings.RequireExternalClear(g);}
+        catch(Exception ex){if(Game.DiskFault(ex))throw;return null;}
         return exe;
     }
     internal static bool Scope(string home,InstallWatch watch,Game g,Lossless ls){

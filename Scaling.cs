@@ -117,6 +117,11 @@ partial class Lossless {
         s.Target=OwnedTarget(g).Value;
         if(Overlaps(g,s.File))
             return s.Block("More than one filter may apply. Review duplicate profiles and default Auto Scale.");
+        try{GameFrameSettings.RequireExternalClear(g);}
+        catch(Exception ex){
+            if(Game.DiskFault(ex))throw;
+            return s.Block("Review the existing Auto Scale rule in Lossless Scaling. "+ex.Message);
+        }
         try{
             string dir=Path.GetDirectoryName(s.File);
             Game.CheckPath(dir);

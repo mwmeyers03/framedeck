@@ -168,19 +168,72 @@ static partial class GraphicsSwitch {
         return Backup(entry,id)+(created?".created":".inserted");
     }
     static bool Added(MatchFile entry,string id){
-        return Game.Exists(AddedBackup(entry,id,false))||Game.Exists(AddedBackup(entry,id,true))||Game.Exists(Backup(entry,id)+".receipt");
+        return Game.Exists(AddedBackup(entry,id,false))||Game.Exists(AddedBackup(entry,id,true))||
+            Game.Exists(Backup(entry,id)+".receipt")||Game.Exists(Backup(entry,id)+".pending");
     }
     internal static bool CanRestore(MatchFile entry,string id){
-        return entry.Key!=null&&entry.Enabled&&(Game.Exists(Backup(entry,id))||Added(entry,id));
+        if(entry.Key==null||!entry.Enabled||entry.Problem!="")return false;
+        string file=Backup(entry,id);
+        try{
+            bool bom,ignored;
+            if(!Added(entry,id)){
+                if(!Game.Exists(file))return false;
+                PreviousToken(entry,Read(file,out ignored));
+                return true;
+            }
+            bool created=Game.Exists(file+".created"),staged=Game.Exists(file+".pending");
+            if(Game.Exists(file)||created==Game.Exists(file+".inserted")||staged==Game.Exists(file+".receipt"))return false;
+            string original=Read(AddedBackup(entry,id,created),out bom);
+            if(Read(file+(staged?".pending":".receipt"),out ignored)!=Binding(entry,id,created,original,bom))return false;
+            string issue;
+            return Parse(entry.Path,BeforeAddition(entry,created,original),out issue)==null&&issue=="";
+        }catch(IOException ex){if(Game.DiskFault(ex))throw;return false;}
+        catch(UnauthorizedAccessException){return false;}
+    }
+    static string BeforeAddition(MatchFile entry,bool create,string original){
+        if(create&&original!="")throw new IOException("Unexpected file creation marker.");
+        var recipe=Plan(entry.Path,original,entry.Key,entry.On,entry.Key==StreamlineKey?ConsoleSection:entry.Section,"backup",create);
+        if(recipe==null)throw new IOException("Cannot match the saved section. User changes preserved.");
+        var expected=Addition(recipe);
+        string before=entry.Text;
+        if(before==expected)return original;
+        string line=entry.Key+"="+entry.On;
+        string pattern=@"(?m)^"+Regex.Escape(line)+@"\r?\n";
+        var matches=Regex.Matches(before,pattern);
+        if(matches.Count!=1||SectionAt(before,matches[0].Index)!=entry.Section)
+            throw new IOException("Game rewrote the DLSS FG preference. Check it before restoring.");
+        return before.Remove(matches[0].Index,matches[0].Length);
     }
     static string Binding(MatchFile entry,string id,bool created,string text,bool bom){
         return TrialOutput.Digest(entry.Path.ToUpperInvariant(),id,entry.Key,entry.On,entry.Section,created?"new":"old",bom?"bom":"plain",text);
+    }
+    // An interrupted write may leave only an intent. Never retry a completed
+    // receipt, a real backup, a different declaration or changed settings.
+    static bool RetryAddition(MatchFile entry,string id){
+        string file=Backup(entry,id);
+        if(!entry.Insert||Game.Exists(file)||Game.Exists(file+".receipt")||
+           Game.Exists(file+".inserted")||Game.Exists(file+".created")||!Game.Exists(file+".pending"))return false;
+        bool bom=false,ignored;
+        if(entry.Create?Game.Exists(entry.Path):Read(entry.Path,out bom)!=entry.Text)return false;
+        return Read(file+".pending",out ignored)==Binding(entry,id,entry.Create,entry.Text,bom);
+    }
+    static void Stage(string pending,string binding){
+        string temp=pending+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try{
+            using(var file=new FileStream(temp,FileMode.CreateNew,FileAccess.Write))
+            using(var writer=new StreamWriter(file))writer.Write(binding);
+            File.Move(temp,pending);
+        }finally{if(File.Exists(temp))File.Delete(temp);}
     }
     static bool WriteAddition(MatchFile entry,string id,bool restore,Action recheck){
         string path=entry.Path;
         bool create=restore?Game.Exists(AddedBackup(entry,id,true)):entry.Create;
         string backup=AddedBackup(entry,id,create),receipt=Backup(entry,id)+".receipt";
-        if(restore!=Game.Exists(backup)||restore!=Game.Exists(receipt)||Game.Exists(AddedBackup(entry,id,!create))||Game.Exists(Backup(entry,id)))
+        string pending=Backup(entry,id)+".pending";
+        bool staged=Game.Exists(pending);
+        string record=staged?pending:receipt;
+        if(restore!=Game.Exists(backup)||Game.Exists(receipt)!=(restore&&!staged)||staged&&!restore&&!RetryAddition(entry,id)||
+           Game.Exists(AddedBackup(entry,id,!create))||Game.Exists(Backup(entry,id)))
             throw new IOException("Incomplete graphics backup. Check the original file before restoring.");
         bool missing=create&&!restore,bom=false,ignored;
         string before=missing?"":Read(path,out bom);
@@ -191,20 +244,8 @@ static partial class GraphicsSwitch {
         else{
             original=Read(backup,out originalBom);
             binding=Binding(entry,id,create,original,originalBom);
-            if(Read(receipt,out ignored)!=binding)throw new IOException("Saved graphics key, section or backup changed. Edits preserved.");
-            if(create&&original!="")throw new IOException("Unexpected file creation marker.");
-            var recipe=Plan(path,original,entry.Key,entry.On,entry.Key==StreamlineKey?ConsoleSection:entry.Section,"backup",create);
-            if(recipe==null)throw new IOException("Cannot match the saved section. User changes preserved.");
-            var expected=Addition(recipe);
-            if(before==expected)after=original;
-            else{
-                string line=entry.Key+"="+entry.On;
-                string pattern=@"(?m)^"+Regex.Escape(line)+@"\r?\n";
-                var matches=Regex.Matches(before,pattern);
-                if(matches.Count!=1||SectionAt(before,matches[0].Index)!=entry.Section)
-                    throw new IOException("Game rewrote the DLSS FG preference. Check it before restoring.");
-                after=before.Remove(matches[0].Index,matches[0].Length);
-            }
+            if(Read(record,out ignored)!=binding)throw new IOException("Saved graphics key, section or backup changed. Edits preserved.");
+            after=BeforeAddition(entry,create,original);
         }
         string issue;
         var check=Parse(path,after,out issue);
@@ -216,11 +257,13 @@ static partial class GraphicsSwitch {
             using(var writer=new StreamWriter(output,new UTF8Encoding(bom,true)))writer.Write(after);
             recheck();
             if(restore!=Game.Exists(backup)||Game.Exists(AddedBackup(entry,id,!create))||Game.Exists(Backup(entry,id))||
-                restore&&(Read(backup,out ignored)!=original||ignored!=originalBom||Read(receipt,out ignored)!=binding)||
+                Game.Exists(pending)!=staged||Game.Exists(receipt)!=(restore&&!staged)||
+                (restore||staged)&&Read(record,out ignored)!=binding||
+                restore&&(Read(backup,out ignored)!=original||ignored!=originalBom)||
                 (!missing&&(Read(path,out ignored)!=before||bom!=ignored))||missing&&Game.Exists(path))
                 throw new IOException("Graphics settings changed during setup.");
-            if(!restore)using(var file=new FileStream(receipt,FileMode.CreateNew,FileAccess.Write))
-                using(var writer=new StreamWriter(file))writer.Write(binding);
+            if(restore&&staged)File.Move(pending,receipt);
+            if(!restore&&!staged)Stage(pending,binding);
             if(missing){
                 using(File.Open(backup,FileMode.CreateNew,FileAccess.Write)){}
                 try{File.Move(temp,path);}catch{File.Delete(backup);throw;}
@@ -230,7 +273,8 @@ static partial class GraphicsSwitch {
             }else File.Replace(temp,path,restore?temp+".bak":backup);
             if(restore&&create&&after==""?Game.Exists(path):Read(path,out ignored)!=after||ignored!=bom)
                 throw new IOException("Could not confirm the saved DLSS FG preference. Review the backup.");
-            if(restore){
+            if(!restore)File.Move(pending,receipt);
+            else{
                 var suffix="."+Guid.NewGuid().ToString("N");
                 File.Move(backup,backup+suffix);File.Move(receipt,receipt+suffix);
             }

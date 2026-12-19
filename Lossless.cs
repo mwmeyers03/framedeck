@@ -243,6 +243,7 @@ partial class Lossless {
         CheckExe(g,exe);
         if(Encore.Managed(g))throw new IOException("Remove Encore before using LSFG.");
         if(Package.Managed(g)&&Package.Verify(g)!=1)throw new IOException("Apply Off to the mod before enabling LSFG.");
+        GameFrameSettings.RequireExternalClear(g);
         SetRule(g,exe,target,old);
     }
     // Try the exact edit on an isolated copy. A failed switch must not turn

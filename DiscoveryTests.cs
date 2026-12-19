@@ -4,6 +4,7 @@ using System.Text;
 using System.Linq;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Xml.Linq;
 
 static class DiscoveryTests {
     static void Check(bool ok,string name){if(!ok)throw new Exception("Steam watch failed: "+name);}
@@ -143,6 +144,8 @@ static class DiscoveryTests {
         Check(File.ReadAllText(first)==defaults,"factory defaults preserved");
         var snapshot=File.ReadAllText(user);
         File.WriteAllText(user,snapshot.Replace("bEnable","bUse"));
+        var renamed=GraphicsSwitch.Parse(user,File.ReadAllText(user));
+        Check(!GraphicsSwitch.CanRestore(renamed,id)&&GraphicsSwitch.Status(renamed,id).Contains("no longer matches"),"no false undo for renamed switch");
         Reject(()=>GraphicsSwitch.Write(GraphicsSwitch.Parse(user,File.ReadAllText(user)),id,true,delegate{}),"changed key");
         File.WriteAllText(user,snapshot,new UTF8Encoding(true));
         File.AppendAllText(user,"Brightness=2\r\n");
@@ -178,6 +181,115 @@ static class DiscoveryTests {
         Reject(()=>GraphicsSwitch.Parse(user,"[Defaults]\nDLSSFG=False"),"defaults section");
         Reject(()=>GraphicsSwitch.Parse("settings.json","{\"defaults\":{\"DLSSFG\":false}}"),"default graphics JSON");
         Console.WriteLine("PASS missing DLSS FG key, Engine.ini creation, concurrent changes, manual removal and selective rollback");
+    }
+    static void Interrupted(string home){
+        string dir=Directory.CreateDirectory(Path.Combine(home,"Locked")).FullName;
+        string path=Path.Combine(dir,"GameUserSettings.ini"),id="77";
+        string marker=path+".FrameDeck-DLSSFG-"+id+".bak";
+        string section="[/Script/Test.TestGameUserSettings]\r\n";
+        string original=section+"Music=42\r\n",defaults=section+"bUseDLSSFG=False\r\n";
+        File.WriteAllText(path,original);
+        Func<GraphicsSwitch.MatchFile> plan=()=>GraphicsSwitch.FromDefaults(path,File.ReadAllText(path),defaults);
+        using(var locked=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read))
+            Reject(()=>GraphicsSwitch.Write(plan(),id,false,delegate{}),"locked settings");
+        Check(File.Exists(marker+".pending")&&!File.Exists(marker+".receipt")&&File.ReadAllText(path)==original&&
+            GraphicsSwitch.Pending(plan(),id)&&GraphicsSwitch.Status(plan(),id).Contains("retry"),"retry locked write");
+        File.AppendAllText(path,"Brightness=2\r\n");
+        Check(!GraphicsSwitch.Pending(plan(),id),"preserve intervening edits");
+        Reject(()=>GraphicsSwitch.Write(plan(),id,false,delegate{}),"stale intent");
+        File.WriteAllText(path,original);
+        Check(GraphicsSwitch.Write(plan(),id,false,delegate{})&&!File.Exists(marker+".pending")&&
+            File.ReadAllText(marker+".inserted")==original,"retry after file unlocked");
+        File.Move(marker+".receipt",marker+".pending");
+        var after=GraphicsSwitch.Find(new[]{path});
+        Check(GraphicsSwitch.CanRestore(after,id)&&GraphicsSwitch.Write(after,id,true,delegate{})&&
+            File.ReadAllText(path)==original,"restore interrupted commit");
+        File.WriteAllText(marker+".receipt","old receipt");
+        Check(!GraphicsSwitch.Pending(plan(),id),"never overwrite completed receipt");
+        Console.WriteLine("PASS interrupted DLSS FG write, locked file retry, changed data hold and mid-commit rollback");
+    }
+    static void UndoPreference(string scratch){
+        string home=Directory.CreateDirectory(Path.Combine(scratch,"Undo")).FullName;
+        string root=Directory.CreateDirectory(Path.Combine(home,@"steamapps\common\Game")).FullName;
+        string manifest=Path.Combine(home,@"steamapps\appmanifest_987654321.acf");
+        Manifest(manifest,"99");
+        File.WriteAllText(manifest,File.ReadAllText(manifest).Replace("Future","Game"));
+        var install=SteamInstall.Read(manifest);
+        string exe=Path.Combine(root,"SyntheticRendererFixture.exe");
+        File.Copy(Assembly.GetExecutingAssembly().Location,exe);
+        foreach(var name in new[]{"nvngx_dlssg.dll","sl.dlss_g.dll"})File.Copy(exe,Path.Combine(root,name));
+        var g=new Game{Name="Game",Root=root,Install=install,AppId=install.Id,SteamBase=home,Info=new SteamInfo{Id=install.Id,OfflineEvidence=true,Type="game"}};
+        g.Info.Tags.Add(2);g.Info.LaunchFiles.Add(Path.GetFileName(exe));
+        string dir=Directory.CreateDirectory(Path.Combine(root,@"Saved\Config\Windows")).FullName;
+        string user=Path.Combine(dir,"GameUserSettings.ini");
+        string defaults=Path.Combine(Directory.CreateDirectory(Path.Combine(root,"Config")).FullName,"DefaultGameUserSettings.ini");
+        string section="[/Script/Test.TestGameUserSettings]\n";
+        File.WriteAllText(defaults,section+"bEnableDLSSFG=False\n");
+        string previous=RuntimeSet.Home;
+        var gpu=Hardware.Current;
+        try{
+            RuntimeSet.Home=home;
+            Hardware.Current=Hardware.Classify("NVIDIA GeForce RTX 5060");
+            AutoInstall.External(home);
+            GameFrameSettings.SetAutomatic(home,true);
+            g.Inspect(true);
+            // Synthetic inventory only. No trust bypass or vendor DLL execution.
+            g.LayoutMatched=true;g.Exe=exe;g.Dir=g.Plugin=root;
+            var watch=new InstallWatch{Drives=new[]{Path.GetPathRoot(home)}};
+            Check(GameFrameSettings.Known(g)&&!watch.Revisit(home,g),"waiting for first use");
+            File.WriteAllText(user,section+"Music=12\n");
+            Check(watch.Revisit(home,g),"revisit missing control after first exit");
+            var request=GraphicsSwitch.Find(g);
+            Check(request.Insert&&GraphicsSwitch.Write(request,g.AppId,false,delegate{}),"inferred switch fixture");
+            File.AppendAllText(user,"Contrast=3\n");
+            Check(GameFrameSettings.ReadSetting(g).Contains("on")&&g.CanUndoFG&&!watch.Revisit(home,g),"native undo offered");
+            Reject(()=>GameFrameSettings.RequireExternalClear(g),"native DLSS FG plus LSFG");
+            string file=Path.Combine(home,"profile.xml");
+            var rule=new XElement("Profile",new XElement("Title","FrameDeck "+g.AppId+" - "+g.Name),
+                new XElement("Path",exe),new XElement("FrameGeneration","LSFG4"),new XElement("LSFG3Mode1","ADAPTIVE"),
+                new XElement("LSFG3Target","240"),new XElement("AutoScale",true));
+            new XDocument(new XElement("Settings",new XElement("GameProfiles",new XElement("Profile",new XElement("AutoScale",false)),rule))).Save(file);
+            var ls=new Lossless(file);
+            var link=ls.InspectLink(g);
+            Check(!link.Ready&&link.Issue.Contains("Undo DLSS FG"),"warn for an existing LSFG profile. "+link.Issue);
+            Reject(()=>ls.Edit(g,exe,240,false,true),"LSFG write while DLSS FG is on");
+            ls.Edit(g,exe,0,true);
+            Check(ls.OwnedPath(g)==null&&!ls.Saved,"removing a conflicting profile is still possible");
+            Hardware.Current=Hardware.Classify("AMD Radeon RX 7900 XT");
+            Check(GameFrameSettings.Undo(g,home).Contains("restored")&&File.ReadAllText(user)==section+"Music=12\nContrast=3\n","restore after GPU change");
+            GameFrameSettings.RequireExternalClear(g);
+            Hardware.Current=Hardware.Classify("NVIDIA GeForce RTX 5060");
+            Check(AutoInstall.GraphicsHeld(home,g)&&!AutoInstall.Held(home,g)&&!watch.Revisit(home,g)&&
+                GameFrameSettings.Configure(g).Contains("paused"),"per-game pause independent of generator");
+            AutoInstall.HoldGraphics(home,g,false);
+            Check(watch.Revisit(home,g),"explicit resume");
+            foreach(var other in new[]{Hardware.Classify("Intel Arc A770"),Hardware.Classify("AMD Radeon RX 7900 XT"),
+                Hardware.Classify("Intel UHD","NVIDIA GeForce RTX 5060"),Hardware.Classify()}){
+                Hardware.Current=other;
+                Check(!watch.Revisit(home,g),"no native write on unsupported or hybrid GPUs");
+            }
+            AutoInstall.Hold(home,g,true);
+            AutoInstall.HoldGraphics(home,g,true);
+            AutoInstall.HoldGraphics(home,g,false);
+            Check(AutoInstall.Held(home,g),"resume leaves unrelated generator pause intact");
+            AutoInstall.Hold(home,g,false);
+            Hardware.Current=Hardware.Classify("NVIDIA GeForce RTX 3080");
+            File.WriteAllLines(Path.Combine(home,"auto.txt"),new[]{Router.Consent,Path.Combine(home,"Encore.zip")});
+            File.WriteAllText(Path.Combine(root,"rtx-encore.jsonc"),"{}");
+            g.Inspect(true);g.LayoutMatched=true;g.Exe=exe;g.Dir=g.Plugin=root;g.HasEncore=true;
+            Check(watch.Revisit(home,g),"legacy watcher recognizes missing control");
+            File.WriteAllText(user,section+"bEnableDLSSFG=True\n");
+            Reject(()=>GameFrameSettings.Undo(g,home),"unowned switch");
+            Reject(()=>GameFrameSettings.RequireExternalClear(g),"unowned active generation");
+            File.WriteAllText(user,section+"DLSS=Off\n");
+            GameFrameSettings.RequireExternalClear(g);
+            File.AppendAllText(user,"bUseFSR3FrameGeneration=True\nDLSS=Off\n");
+            Reject(()=>GameFrameSettings.RequireExternalClear(g),"competing generator after disabled upscaling");
+            g.Info.Protected=true;
+            Check(!watch.Revisit(home,g)&&!GameFrameSettings.Known(g),"protected game untouched");
+            Console.WriteLine("PASS LSFG 4 saved profile conflict, removable rule and Intel, Radeon, hybrid and unknown GPU exclusions");
+        }finally{RuntimeSet.Home=previous;Hardware.Current=gpu;}
+        Console.WriteLine("PASS native and Encore watch, missing setting, selective undo after GPU change, pause, resume and LSFG conflict");
     }
     static void Generation(string home){
         var folder=Directory.CreateDirectory(Path.Combine(home,"GraphicsFixture")).FullName;
@@ -241,6 +353,21 @@ static class DiscoveryTests {
         Check(!GameFrameSettings.Write(path,240,false,delegate{}),"no second edit");
         File.WriteAllText(path,expected.Replace("77","78"));
         Check(GameFrameSettings.Write(path,240,true,delegate{})&&File.ReadAllText(path)==input.Replace("77","78"),"selective rollback");
+        string previous=GameFrameSettings.ControlFile;
+        try{
+            var control=new Game{AppId="3669870",Root=home,Dir=home,Plugin=home,Exe=Path.Combine(home,"CONTROLResonant.exe"),
+                Install=new SteamInstall{Id="3669870",Build="27132321"},Info=new SteamInfo{Id="3669870",Type="game",OfflineEvidence=true}};
+            control.Info.Tags.Add(2);
+            GameFrameSettings.ControlFile=Path.Combine(home,"FirstRun","renderer.ini");
+            Check(GameFrameSettings.Known(control)&&GameFrameSettings.Restore(control,true)=="","CONTROL before first play");
+            GameFrameSettings.ControlFile=path;
+            File.WriteAllText(path,input.Replace("FSRFGMode\": 0","FSRFGMode\": 1"));
+            Reject(()=>GameFrameSettings.Restore(control,true),"FSR already on before removal");
+            File.WriteAllText(path,expected);
+            Reject(()=>GameFrameSettings.RequireExternalClear(control),"CONTROL native FG");
+            File.WriteAllText(path,input);
+            GameFrameSettings.RequireExternalClear(control);
+        }finally{GameFrameSettings.ControlFile=previous;}
         Console.WriteLine("PASS DLSS settings, rollback, stale writes and actual frame generation evidence");
     }
     internal static void Run(){
@@ -254,6 +381,8 @@ static class DiscoveryTests {
             Rebirth(home);
             DisplayDefault(home);
             Missing(home);
+            Interrupted(home);
+            UndoPreference(home);
             Components(root);
             Generation(home);
             string drive=Path.GetPathRoot(home);

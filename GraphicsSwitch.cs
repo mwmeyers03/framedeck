@@ -9,12 +9,14 @@ using System.Xml;
 
 // Write only user preferences. Project defaults are read-only evidence.
 static partial class GraphicsSwitch {
+    const string DisabledSR="DLSS is explicitly disabled. Upscaling choice preserved.";
     internal sealed class MatchFile {
         internal string Path,Key,Before,On,Text,Problem="";
         internal string Section="",Evidence="";
         internal bool Conflict,Insert,Create;
         internal int Offset;
         internal bool Enabled {get{return Key!=null&&Before==On;}}
+        internal bool GeneratorRisk {get{return Enabled||Conflict&&Problem!=DisabledSR;}}
         internal string Replace(string token){return Text.Remove(Offset,Before.Length).Insert(Offset,token);}
     }
     static readonly string[] subfolders={"","Config","Settings",@"Saved\Config\Windows",@"Saved\Config\WindowsNoEditor",@"Saved\Config\WindowsClient"};
@@ -119,8 +121,8 @@ static partial class GraphicsSwitch {
                     issue="Another frame generation setting needs review.";
                 if(k=="dlss"||k=="bdlss"||k=="benabledlss"||k=="enabledlss"||k=="usedlss"||k=="dlssenabled"||k=="busedlss"||k=="rngxdlssenable"){
                     string choice=v.Trim('"','\'');
-                    if(choice=="0"||choice=="false"||choice=="off"||choice=="disabled")
-                        issue="DLSS is explicitly disabled. Upscaling choice preserved.";
+                    if(issue==""&&(choice=="0"||choice=="false"||choice=="off"||choice=="disabled"))
+                        issue=DisabledSR;
                 }
                 continue;
             }
@@ -154,7 +156,7 @@ static partial class GraphicsSwitch {
         foreach(string file in files){
             bool bom;string issue;
             var entry=Parse(file,Read(file,out bom),out issue);
-            if(issue!="")conflict=issue;
+            if(issue!=""&&(issue!=DisabledSR||conflict==""))conflict=issue;
             if(first==null)first=new MatchFile{Path=file,Problem="No explicit DLSS FG switch in the detected settings."};
             if(entry==null)continue;
             if(found!=null)throw new IOException("Multiple games or profiles match. Settings left alone.");
@@ -164,7 +166,7 @@ static partial class GraphicsSwitch {
             var item=found??first;
             item.Problem=conflict;item.Conflict=true;return item;
         }
-        return found??first??new MatchFile{Problem="Waiting for a supported graphics file. FrameDeck checks again after play."};
+        return found??first??new MatchFile{Problem="Waiting for a supported graphics file. Some games create one on first exit."};
     }
     internal static MatchFile Find(Game g){
         var files=Files(Folders(g)).ToArray();
@@ -177,8 +179,13 @@ static partial class GraphicsSwitch {
         if(entry.Key!=null||entry.Conflict)return entry;
         return Missing(g,files,entry);
     }
-    internal static string Status(MatchFile entry,string id){
+    internal static string Status(MatchFile entry,string id,bool? canUndo=null){
         string prefix=entry.Path==null?"":Path.GetFileName(entry.Path)+" · ";
+        if(entry.Enabled&&entry.Problem==""&&(Added(entry,id)||Game.Exists(Backup(entry,id)))&&!(canUndo??CanRestore(entry,id)))
+            return prefix+"DLSS FG is saved on. Backup no longer matches. Review before restoring.";
+        if(entry.Key!=null&&entry.Problem==""&&Game.Exists(Backup(entry,id)+".pending")&&!(canUndo??CanRestore(entry,id)))
+            return prefix+(RetryAddition(entry,id)?"Interrupted before saving. Safe to retry this DLSS FG setting.":
+                "Interrupted setup. Settings changed or a backup already exists. Review before retrying.");
         if(entry.Key!=null&&entry.Problem==""&&!entry.Enabled&&!Pending(entry,id))
             return prefix+"DLSS FG preference changed since setup. Automatic edits paused for this file.";
         if(entry.Insert)return prefix+"Can add "+entry.Key+" using "+entry.Evidence+".";
@@ -190,7 +197,13 @@ static partial class GraphicsSwitch {
         return entry.Path+".FrameDeck-DLSSFG-"+id+".bak";
     }
     internal static bool Pending(MatchFile entry,string id){
-        return entry.Key!=null&&entry.Problem==""&&!entry.Enabled&&!Game.Exists(Backup(entry,id))&&!Added(entry,id);
+        return entry.Key!=null&&entry.Problem==""&&!entry.Enabled&&!Game.Exists(Backup(entry,id))&&(!Added(entry,id)||RetryAddition(entry,id));
+    }
+    static string PreviousToken(MatchFile entry,string original){
+        var prior=Parse(entry.Path,original);
+        if(prior==null||prior.Key!=entry.Key||prior.Section!=entry.Section||prior.Enabled||prior.On!=entry.Before||prior.Problem!="")
+            throw new IOException("Graphics backup no longer matches. Manual edits preserved.");
+        return prior.Before;
     }
     internal static bool Write(MatchFile entry,string id,bool restore,Action recheck){
         if(entry.Key==null||entry.Problem!=""||entry.Enabled!=restore)return false;
@@ -203,10 +216,7 @@ static partial class GraphicsSwitch {
         string original=null;
         if(restore){
             original=Read(backup,out ignored);
-            var prior=Parse(path,original);
-            if(prior==null||prior.Key!=entry.Key||prior.Section!=entry.Section||prior.Enabled||prior.On!=entry.Before||prior.Problem!="")
-                throw new IOException("Graphics backup no longer matches. Manual edits preserved.");
-            token=prior.Before;
+            token=PreviousToken(entry,original);
         }
         string after=entry.Replace(token);
         var verify=Parse(path,after);
