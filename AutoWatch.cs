@@ -136,7 +136,7 @@ partial class Deck {
                 watchStatus=current.HasDeferred?"Waiting to retry a game. Other games are still checked.":"";ReportWatch(watchStatus==""?current.Status:watchStatus,false);return;
             }
             if(lastGame!=null){
-                watchStatus="New game build detected. Waiting for games to close.";
+                watchStatus=current.Waiting(queue);
                 ReportWatch(watchStatus,false);return;
             }
             if(checkingLaunch||finder!=null||!Enabled||OwnedForms.Length!=0||openMenu!=null&&openMenu.IsOpen)return;

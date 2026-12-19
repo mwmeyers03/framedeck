@@ -74,6 +74,7 @@ partial class Deck {
                 if(Confirm(g,"Allow DLSS FG edits for this game again? If Game watch and automatic edits are enabled, FrameDeck can edit supported settings after the game closes."))
                     Execute(g,delegate{
                         AutoInstall.HoldGraphics(Home,g,false);
+                        Reconsider(g);
                         return preferGame?"Your in-game preference stays in effect. Use Enable DLSS FG for a one-time change.":"Pause cleared. Your existing Game watch and automatic setup preferences apply.";
                     });
             });
@@ -129,6 +130,11 @@ partial class Deck {
         if(g.FGDescription!=""){Gap(current,10);Put(current,Txt(g.FGDescription,14,White));}
         if(g.GenerationReport!=""){Gap(current,6);Put(current,Txt(g.GenerationReport,13,Muted));}
         if(g.CanCheckSession)SessionCheck(current,g);
+        try{WatchCard(current,options,g,display);}
+        catch(Exception ex){
+            if(Game.DiskFault(ex)){HaltMonitoring();return;}
+            Put(current,Txt("Game watch status unavailable. Check the saved preferences in Settings.",13,Amber));
+        }
         string caution=LoaderHelp(g);
         if(caution!=""){Gap(current,12);Put(current,Txt(caution,14,Amber));}
         if(g.ReviewScaling){Gap(current,9);Put(current,Txt(g.Scaling.Issue,14,Amber));}

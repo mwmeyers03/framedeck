@@ -566,7 +566,11 @@ partial class Deck : Form {
         string prompt=enabled?"Let Auto setup choose again for this game? The next scan can replace its LSFG profile with a compatible mod if you enabled automatic mod installation. This rescans your selected libraries.":
             "Forget this game's preference? Auto setup will stay off. If you enable it later, FrameDeck can choose a generator for this game.";
         if(!Confirm(g,prompt))return;
-        try{AutoInstall.Hold(Home,g,false);if(enabled)Scan();else RefreshDetails(false);}catch(Exception ex){FlowDialog.Notice(this,"Action stopped",ex.Message);}
+        try{
+            AutoInstall.Hold(Home,g,false);
+            Reconsider(g);
+            if(enabled)Scan();else RefreshDetails(false);
+        }catch(Exception ex){FlowDialog.Notice(this,"Action stopped",ex.Message);}
     }
     void OpenLossless(object sender,EventArgs e){
         var g=Selected;if(busy||checkingLaunch||diskStopped||g==null||g.Deferred||!lsfg.Enabled)return;

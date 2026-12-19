@@ -237,12 +237,34 @@ static class DiscoveryTests {
             g.LayoutMatched=true;g.Exe=exe;g.Dir=g.Plugin=root;
             var watch=new InstallWatch{Drives=new[]{Path.GetPathRoot(home)}};
             Check(GameFrameSettings.Known(g)&&!watch.Revisit(home,g),"waiting for first use");
+            var settings=new WatchGuide.Snapshot{Full=true,Watching=true,Included=true,Automatic=true,Display=true};
+            Func<WatchGuide> guide=delegate{
+                GameFrameSettings.ReadSetting(g);
+                return settings.Describe(g,Hardware.Current,null,DateTime.UtcNow);
+            };
+            Check(guide().Title=="Waiting for graphics settings","missing file guide");
+            var builds=new List<SteamInstall>{install};
+            var games=new List<Game>{g};
+            watch.Done.Add(install.Key);
+            watch.Changes(builds,games,home);
+            File.WriteAllText(user,section+"bEnableDLSSFG=True\n");
+            Check(!watch.Changes(builds,games,home).Any()&&watch.Notice(install.Key)==WatchNotice.SettingsChanged&&
+                g.FGState==FgSetting.WaitingFile,"watch observes without mutating the visible profile");
+            using(var blocked=File.Open(user,FileMode.Open,FileAccess.Read,FileShare.None)){
+                Check(!watch.Changes(builds,games,home).Any()&&watch.Notice(install.Key)==WatchNotice.Unreadable,"locked settings have an explanation");
+            }
             File.WriteAllText(user,section+"Music=12\n");
+            Check(watch.Changes(builds,games,home).Single()==install&&watch.Notice(install.Key)==WatchNotice.Queued,"eligible after unlock");
             Check(watch.Revisit(home,g),"revisit missing control after first exit");
+            Check(guide().Title=="DLSS FG available","recognized schema guide");
+            settings.Automatic=false;
+            Check(guide().Setting==WatchGuide.Graphics,"settings opt-in link");
+            settings.Automatic=true;
             var request=GraphicsSwitch.Find(g);
             Check(request.Insert&&GraphicsSwitch.Write(request,g.AppId,false,delegate{}),"inferred switch fixture");
             File.AppendAllText(user,"Contrast=3\n");
             Check(GameFrameSettings.ReadSetting(g).Contains("on")&&g.CanUndoFG&&!watch.Revisit(home,g),"native undo offered");
+            Check(guide().Title=="DLSS FG requested","saved does not imply gameplay");
             Reject(()=>GameFrameSettings.RequireExternalClear(g),"native DLSS FG plus LSFG");
             string file=Path.Combine(home,"profile.xml");
             var rule=new XElement("Profile",new XElement("Title","FrameDeck "+g.AppId+" - "+g.Name),
@@ -278,6 +300,9 @@ static class DiscoveryTests {
             File.WriteAllText(Path.Combine(root,"rtx-encore.jsonc"),"{}");
             g.Inspect(true);g.LayoutMatched=true;g.Exe=exe;g.Dir=g.Plugin=root;g.HasEncore=true;
             Check(watch.Revisit(home,g),"legacy watcher recognizes missing control");
+            settings.External=true;settings.Automatic=false;
+            Check(guide().Setting==WatchGuide.Auto,"legacy external-only preference has a visible settings link");
+            settings.External=false;settings.Automatic=true;
             var add=GraphicsSwitch.Find(g);
             Check(add.Insert&&GraphicsSwitch.Write(add,g.AppId,false,delegate{}),"prepare owned Encore edit");
             string key=GameFrameSettings.CurrentBinding(g);
@@ -381,10 +406,20 @@ static class DiscoveryTests {
             GameFrameSettings.ControlFile=path;
             File.WriteAllText(path,input.Replace("FSRFGMode\": 0","FSRFGMode\": 1"));
             Reject(()=>GameFrameSettings.Restore(control,true),"FSR already on before removal");
+            Reject(()=>GameFrameSettings.Observe(control,home),"CONTROL competing generator is not ready");
+            File.WriteAllText(path,expected.Replace("58","59"));
+            Reject(()=>GameFrameSettings.Observe(control,home),"CONTROL outdated schema is not saved");
+            File.WriteAllText(path,expected.Replace("m_fDLSSFGTargetFrameRate","missing"));
+            Reject(()=>GameFrameSettings.Observe(control,home),"CONTROL saved target missing");
+            File.WriteAllText(path,input.Replace("SSAAMethod\": 2","SSAAMethod\": 1"));
+            Reject(()=>GameFrameSettings.Observe(control,home),"CONTROL different upscaler");
             File.WriteAllText(path,expected);
+            Check(GameFrameSettings.Observe(control,home)==FgSetting.Saved,"CONTROL observed switch on");
             Reject(()=>GameFrameSettings.RequireExternalClear(control),"CONTROL native FG");
             File.WriteAllText(path,input);
+            Check(GameFrameSettings.Observe(control,home)==FgSetting.Ready,"CONTROL observed switch off");
             GameFrameSettings.RequireExternalClear(control);
+            Console.WriteLine("PASS CONTROL watch validates the graphics schema, target, upscaler and competing generator");
         }finally{GameFrameSettings.ControlFile=previous;}
         Console.WriteLine("PASS DLSS settings, rollback, stale writes and actual frame generation evidence");
     }
@@ -479,6 +514,13 @@ static class DiscoveryTests {
             string auto=Path.Combine(home,"auto.txt");
             File.WriteAllLines(auto,new[]{Router.Consent,Path.Combine(home,"Encore.zip")});
             Check(watch.Changes(next,inventory,home).Count==1,"missed FG revisited");
+            watch.Completed(entry.Key);
+            Check(watch.Changes(next,inventory,home).Count==0,"completed build does not loop");
+            AutoInstall.Hold(home,g,true);
+            watch.RequestReview(entry.Key);
+            Check(watch.Changes(next,inventory,home).Count==0&&watch.Done.Contains(entry.Key),"review respects hold and inventory");
+            AutoInstall.Hold(home,g,false);
+            Check(watch.Changes(next,inventory,home).Count==1,"resume reconsiders the same eligible build");
             var permission=AutoInstall.Load(home);
             g.Watched=true;Router.EnsureConsent(home,g,permission,true);
             AutoInstall.Hold(home,g,true);

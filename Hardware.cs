@@ -89,8 +89,12 @@ sealed class Hardware {
     }
     internal string Guide(Game g){
         if(ReviewMod(g))return "Play paused for this mod. FrameDeck needs a single RTX 30 GPU. Press F5 to recheck, or restore the original files before playing.";
-        if(Uncertain)return "Automatic graphics changes paused. Check the GPU selected for this game in Windows Graphics settings.";
-        if(g!=null&&(g.Blocked||g.Info.Protected||g.Incomplete||g.Deferred))return "Use the game's own graphics controls. Automatic changes are blocked for this entry.";
+        if(Uncertain)return Family==GpuFamily.Multiple?
+            "Automatic graphics changes paused. Several adapters are active and FrameDeck cannot confirm which one renders this game.":
+            "Automatic graphics changes paused. FrameDeck could not identify a supported adapter. Press F5 to check again.";
+        if(g!=null&&(g.Incomplete||g.Deferred))return "Use the game's own graphics controls. Automatic changes are blocked for this entry.";
+        if(g!=null&&(g.Blocked||g.Info.Protected||g.Info.Multiplayer||g.Info.NeedsNetwork))
+            return "Use the game’s own graphics controls. No automatic mod installation. Check the publisher’s rules before using external scaling.";
         if(g!=null&&g.Recomp&&g.RecompMode=="native")return "Keep the game's built-in generation. Leave external generation off.";
         if(Native){
             string fg=Family==GpuFamily.RTX50?"Try native Multi Frame Generation where offered. Start at 2× and compare latency before increasing it.":"Use native DLSS Frame Generation where offered.";

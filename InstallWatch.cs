@@ -8,7 +8,7 @@ using System.Diagnostics;
 
 // The first snapshot is inventory, never an install request. Only a completed,
 // stable build or a previously missed, opted-in FG candidate can enter the queue.
-sealed class InstallWatch {
+sealed partial class InstallWatch {
     const string Consent="FrameDeck 14 / new Steam builds / offline Encore or external LSFG";
     const string All="FrameDeck 15 / Steam plus verified external games / offline Encore or external LSFG";
     internal bool Other;
@@ -23,10 +23,12 @@ sealed class InstallWatch {
     internal SteamInstall Next(IEnumerable<SteamInstall> queue){
         return queue.OrderBy(x=>attempts.ContainsKey(x.Key)?attempts[x.Key]:0).First();
     }
-    internal void Retry(string key){
+    internal void Retry(string key,string message=null){
         int count;attempts.TryGetValue(key,out count);
         attempts[key]=Math.Min(5,count+1);
         if(count>=4)backoff[key]=DateTime.UtcNow.AddMinutes(15);
+        DateTime until;backoff.TryGetValue(key,out until);
+        lock(noticeGate)notices[key]=new WatchNotice(WatchNotice.Reason(message),until);
     }
     internal static string[] Scope(string home){
         string path=Path.Combine(home,Book);
@@ -130,14 +132,22 @@ sealed class InstallWatch {
         return result;
     }
     readonly HashSet<string> checkedFG=new HashSet<string>();
-    internal bool Revisit(string home,Game g){
+    internal bool Revisit(string home,Game g,Dictionary<string,WatchNotice> findings=null){
         if(!g.FoundFG||!Includes(g)||g.Deferred||!g.Info.Eligible||g.Ambiguous||g.Blocked||g.Incomplete||
             g.TuningPaused||AutoInstall.Held(home,g)||g.Install.Id!=g.AppId||g.Info.Id!=g.AppId)return false;
-        if(GameFrameSettings.Known(g)&&(g.HasEncore?Hardware.Current.Legacy&&g.OnlyEncoreConfig:
-            Hardware.Current.Native&&!g.OtherGenerator&&!g.UnresolvedLoader)&&g.External==""){
+        if(GameFrameSettings.RouteAvailable(g,Hardware.Current)){
             // First-run files can appear only after exit. A backup records an applied choice.
-            try{return GameFrameSettings.Automatic(home)&&GameFrameSettings.Pending(g,home);}
-            catch(Exception ex){if(Game.DiskFault(ex))throw;return false;}
+            try{
+                if(!GameFrameSettings.Automatic(home))return false;
+                var observed=GameFrameSettings.Observe(g,home);
+                if(observed==FgSetting.Ready)return true;
+                if(findings!=null&&observed!=FgSetting.Unchecked&&g.FGState!=FgSetting.Unchecked&&g.FGState!=observed)
+                    findings[g.Install.Key]=WatchNotice.SettingsChanged;
+            }catch(Exception ex){
+                if(Game.DiskFault(ex))throw;
+                if(findings!=null)findings[g.Install.Key]=WatchNotice.Unreadable;
+            }
+            return false;
         }
         return !checkedFG.Contains(g.Install.Key)&&Hardware.Current.Legacy&&!g.HasEncore&&!g.ListedManaged&&
             !g.OtherGenerator&&!g.UnresolvedLoader&&(g.EncoreReady||g.Ready&&Encore.Candidate(g)||RuntimeSet.UpgradeCandidate(g))&&
@@ -148,18 +158,33 @@ sealed class InstallWatch {
         var duplicates=new HashSet<string>(entries.GroupBy(x=>x.Id).Where(set=>set.Count()>1).Select(set=>set.Key));
         var ambiguous=new HashSet<string>(entries.GroupBy(x=>x.Root,StringComparer.OrdinalIgnoreCase).Where(set=>set.Count()>1).Select(set=>set.Key),StringComparer.OrdinalIgnoreCase);
         var valid=entries.Where(x=>!duplicates.Contains(x.Id)&&!ambiguous.Contains(x.Root)).ToArray();
-        foreach(var key in backoff.Keys.Where(k=>backoff[k]<=DateTime.UtcNow||!valid.Any(e=>e.Key==k)).ToList())backoff.Remove(key);
+        var current=valid.ToDictionary(x=>x.Id);
+        var keys=new HashSet<string>(valid.Select(x=>x.Key));
+        var findings=new Dictionary<string,WatchNotice>();
+        BeginCheck(keys,DateTime.UtcNow);
         // A renderer can be generated after setup or return to a previous FG mode.
         // Reconcile that listing even if this exact build was seen on a prior launch.
         var missed=new HashSet<string>();
         var consent=home==null?null:AutoInstall.Load(home);
-        if(consent!=null&&inventory!=null&&consent.Full&&(!consent.External||GameFrameSettings.Automatic(home)))
-            foreach(var g in inventory.Where(g=>g.Install!=null&&Done.Contains(g.Install.Key)&&prior.Contains(g.Install.Key)&&!backoff.ContainsKey(g.Install.Key)))
-                if(Revisit(home,g))missed.Add(g.Install.Key);
+        bool revisit=consent!=null&&consent.Full&&(!consent.External||GameFrameSettings.Automatic(home));
+        if(inventory!=null)foreach(var g in inventory){
+            if(g.Install==null||g.Install.Id==null)continue;
+            SteamInstall build;
+            if(!current.TryGetValue(g.Install.Id,out build))continue;
+            string key=g.Install.Key;
+            if(!keys.Contains(key)){
+                if(String.Equals(build.Root,g.Install.Root,StringComparison.OrdinalIgnoreCase))
+                    findings[key]=WatchNotice.BuildChanged;
+                continue;
+            }
+            if(revisit&&Done.Contains(key)&&prior.Contains(key)&&!backoff.ContainsKey(key)&&Revisit(home,g,findings))
+                missed.Add(key);
+        }
         var due=valid.Where(x=>prior.Contains(x.Key)&&!backoff.ContainsKey(x.Key)&&(!Done.Contains(x.Key)||missed.Contains(x.Key)||
             inventory!=null&&x.Launcher!=null&&x.Launcher.Store=="RecompLauncher"&&
             !inventory.Any(g=>g.Recomp&&g.Install.Key==x.Key))).ToList();
-        prior.Clear();foreach(var entry in valid)prior.Add(entry.Key);
+        prior.Clear();prior.UnionWith(keys);
+        Publish(due,findings);
         return due;
     }
     internal static void RequireEvidence(Game g){
@@ -242,7 +267,7 @@ sealed class InstallWatch {
         if(!AutoInstall.Full(home)||saved==null||saved.Other!=Other||!Drives.SequenceEqual(saved.Drives))return null;
         var queue=pending??Changes(Snapshot(common));
         if(queue.Count==0)return null;
-        if(ActiveGame(inventory)||Lossless.ActiveProfileRunning())return "New game build detected. Waiting for games to close.";
+        if(ActiveGame(inventory)||Lossless.ActiveProfileRunning())return Waiting(queue);
         var entry=Next(queue);
         string key=entry.Key;int tries;attempts.TryGetValue(key,out tries);
         var notes=new List<string>();
@@ -254,7 +279,7 @@ sealed class InstallWatch {
                 message="Waiting for Steam metadata.";retry=true;
             }else{
                 var g=Inspect(common,entry,info);
-                if(ActiveGame(new[]{g}))return "Waiting for "+g.Name+" to close.";
+                if(ActiveGame(new[]{g}))return Waiting(queue);
                 update=g;
                 // Choose once for this snapshot. Run re-reads the profile and checks consent before any changes.
                 var route=Router.Choose(home,g,File.Exists(Lossless.FileName)?new Lossless(Lossless.FileName):null);
@@ -262,8 +287,8 @@ sealed class InstallWatch {
                 if(Done.Contains(key)&&(entry.Launcher==null||entry.Launcher.Store!="RecompLauncher")&&!Revisit(home,g)){
                     // The choice or capabilities changed between the two snapshots.
                     message="Existing setup preserved.";
-                }else if(GameFrameSettings.Known(g)&&GameFrameSettings.Automatic(home)&&!g.TuningPaused&&
-                    !AutoInstall.Held(home,g)&&g.External==""&&(g.HasEncore||Hardware.Current.Native)){
+                }else if(GameFrameSettings.RouteAvailable(g,Hardware.Current)&&GameFrameSettings.Automatic(home)&&
+                    !g.TuningPaused&&!AutoInstall.Held(home,g)){
                     RequireEvidence(g);
                     message=GameFrameSettings.Configure(g,home,out retry);
                 }else if(!promote&&AdaptiveCoverage.Apply(home,this,new[]{g},inventory,notes,true)>0)message=g.Decision;
@@ -282,7 +307,7 @@ sealed class InstallWatch {
                         message="Waiting for gameplay to identify the rendering executable.";
                     }else if(route==Route.Upgrade||route==Route.Encore||route==Route.Adaptive){
                         Recheck(home,g);
-                        if(ActiveGame(inventory.Concat(new[]{g}))||Lossless.ActiveProfileRunning())return "Waiting for games to close.";
+                        if(ActiveGame(inventory.Concat(new[]{g}))||Lossless.ActiveProfileRunning())return Waiting(queue);
                         int changed=Router.Run(home,AutoInstall.Read(home),new List<Game>{g},notes,true);
                         if(changed==1&&g.HasEncore){
                             Neural.Run(home,new[]{g},notes);
@@ -299,13 +324,13 @@ sealed class InstallWatch {
         }
         if(update!=null)update.Watched=false;
         if(retry){
-            Retry(key);
+            Retry(key,message);
             return entry.Name+" · "+message+(tries<4?" Retrying.":" Retrying in 15 minutes.");
         }
-        attempts.Remove(key);
         Status=DateTime.Now.ToString("g")+" · "+entry.Name+" · "+message;
-        checkedFG.Add(key);
-        Done.Add(key);try{Save(home);}catch{Done.Remove(key);throw;}
+        bool added=Done.Add(key);
+        try{Save(home);}catch{if(added)Done.Remove(key);throw;}
+        Completed(key);
         return Status;
     }
 }

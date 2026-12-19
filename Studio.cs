@@ -303,12 +303,20 @@ partial class Deck {
     void Navigate(int index){
         if(index!=page)CancelLaunch();
         FlushSearch();CloseFind();
-        if(index!=0&&page==0&&section==3)CancelHistory();
+        bool revisit=page!=0&&index==0&&section==SetupTab;
+        if(index!=0&&page==0&&(section==3||section==SetupTab))CancelHistory();
         page=index;
         ShowPart(Get<Grid>("library"),page==0);ShowPart(Get<ScrollViewer>("globalPage"),page!=0);
         for(int i=0;i<navigation.Count;i++)SelectLink(navigation[i],i==index);
         Get<ScrollViewer>("globalPage").ScrollToTop();
-        if(index==1)LauncherPage();else if(index==2)SettingsPage();else if(Selected!=null&&profile!=Selected)RefreshDetails();else if(!busy&&Visible){if(section==3&&Selected!=null&&historyRead==null)Section(3);else UpdateDashboard();}
+        if(index==1)LauncherPage();
+        else if(index==2)SettingsPage();
+        else if(Selected!=null&&profile!=Selected)RefreshDetails();
+        else if(!busy&&Visible){
+            if(revisit)Section(SetupTab,false);
+            else if(section==3&&Selected!=null&&historyRead==null)Section(3);
+            else UpdateDashboard();
+        }
     }
     void BusyState(){
         if(view==null)return;
@@ -658,6 +666,12 @@ partial class Deck {
             String.Equals(candidate.Library,previous.Library,StringComparison.OrdinalIgnoreCase)&&
             String.Equals(candidate.Root,previous.Root,StringComparison.OrdinalIgnoreCase);
     }
+    internal static Game Replacement(IEnumerable<Game> games,Game previous){
+        if(previous==null||previous.Install==null)return null;
+        var matches=games.Where(x=>x.Install!=null&&x.AppId==previous.AppId&&
+            x.Install.Key==previous.Install.Key).Take(2).ToArray();
+        return matches.Length==1?matches[0]:null;
+    }
     Game preferred;
     void Filter(bool preserveProfile=false){
         if(filling||busy||list==null)return;
@@ -679,6 +693,8 @@ partial class Deck {
                 if(item.Library.Matches(terms))results.Add(g);
             }
             var match=results.FirstOrDefault(x=>x==prev||SameGame(x,preferred));
+            var replacement=match==null&&preserveProfile?Replacement(results,prev):null;
+            if(replacement!=null)match=replacement;
             preferred=null;
             if(match==null&&rebuilt&&prev==null&&search.Text==""&&filter==0)match=RunningGame();
             if(rebuilt||!results.SequenceEqual(list.Items.Cast<Game>())){
@@ -688,7 +704,7 @@ partial class Deck {
                     list.ScrollIntoView(list.SelectedItem);
                 }
             }
-            if(prev!=Selected)section=0;
+            if(prev!=Selected&&(replacement==null||replacement!=Selected||section!=SetupTab))section=0;
             count.Text=results.Count==games.Count?games.Count.ToString():results.Count+" / "+games.Count;
             count.ToolTip=FilterLabel()+" · "+String.Join("  ",drives);
         }finally{filling=false;}

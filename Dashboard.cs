@@ -667,7 +667,9 @@ partial class Deck {
         var hold=Put(row,Btn(q.MonitorOnly?"Leave monitor mode":"Monitor only",null,()=>{
             if(busy||Selected!=game)return;
             if(q.MonitorOnly&&!Ask("Allow automated tests again when eligible? Any separate safety pause stays in place.","Leave monitor mode"))return;
-            q.SetMonitorOnly(!q.MonitorOnly);Section(2);
+            q.SetMonitorOnly(!q.MonitorOnly);
+            if(!q.Held)Reconsider(game);
+            Section(2);
         }));
         var enable=Put(row,Btn("Open settings","\uE713",()=>OpenTuningSettings(),true));
         var retest=Put(row,Btn("Retest game","\uE72C",()=>{
@@ -819,26 +821,26 @@ partial class Deck {
         HealthButton(totals,3,ReviewFilter,"Needs review","See conflicting profiles, unverified installations and launcher errors.",Amber);
         RefreshHealth();
         Put(globalBody,Box(controls,22));
-        SettingRow(controls,"Auto setup",setup.Invalid?"Saved preference unreadable or outdated. Enable Auto setup to review and replace it.":setup.Enabled&&!setup.Full?"Legacy mode is enabled. Select On to upgrade or turn it off.":gpu.Legacy&&!setup.External?"Choose a frame generator and back up older NVIDIA plugins before updating eligible games on watched drives.":"Set up external profiles for eligible games. No mod download or game DLL changes.",setup.Enabled,()=>ToggleAuto(null,null),true);
-        SettingRow(controls,"Watch Steam installs",WatchDescription(),steamWatch!=null,ToggleWatch);
-        SettingRow(controls,"Watch non-Steam games",WatchingStores?"Check RecompLauncher, GOG, Epic, Ubisoft, Xbox and supported game folders for updates.":"Requires Auto setup and Steam monitoring. You can also find games manually in Launchers.",WatchingStores,ToggleStores);
+        SettingRow(controls,WatchGuide.Auto,setup.Invalid?"Saved preference unreadable or outdated. Enable Auto setup to review and replace it.":setup.Enabled&&!setup.Full?"Legacy mode is enabled. Select On to upgrade or turn it off.":gpu.Legacy&&!setup.External?"Choose a frame generator and back up older NVIDIA plugins before updating eligible games on watched drives.":"Set up external profiles for eligible games. No mod download or game DLL changes.",setup.Enabled,()=>ToggleAuto(null,null),true);
+        SettingRow(controls,WatchGuide.Steam,WatchDescription(),steamWatch!=null,ToggleWatch);
+        SettingRow(controls,WatchGuide.Stores,WatchingStores?"Check RecompLauncher, GOG, Epic, Ubisoft, Xbox and supported game folders for updates.":"Requires Auto setup and Steam monitoring. You can also find games manually in Launchers.",WatchingStores,ToggleStores);
         if(!diskStopped)try{
             if(setup.Full&&(gpu.Native||gpu.Legacy&&!setup.External)){
                 bool automatic=GameFrameSettings.Automatic(Home);
-                SettingRow(controls,"Enable DLSS FG in game settings","Game watch backs up settings after exit. It can add a missing switch or create Engine.ini when it recognizes the game's format.",automatic,delegate{
+                SettingRow(controls,WatchGuide.Graphics,"Game watch backs up settings after exit. It can add a missing switch or create Engine.ini when it recognizes the game's format.",automatic,delegate{
                     if(busy||polling)return;
                     try{GameFrameSettings.SetAutomatic(Home,!automatic);SettingsPage();}
                     catch(Exception error){if(Game.DiskFault(error))HaltMonitoring();else Notify(error.Message);}
                 });
             }
             bool coverage=AdaptiveCoverage.Enabled(Home);
-            SettingRow(controls,"Auto LSFG for all games",setup.Full&&steamWatch!=null?"Open Lossless Scaling at startup and share one Adaptive profile across matching games, including online titles. Custom settings stay separate.":"Requires Auto setup and Watch Steam installs.",coverage,ToggleCoverage);
+            SettingRow(controls,WatchGuide.Coverage,setup.Full&&steamWatch!=null?"Open Lossless Scaling at startup and share one Adaptive profile across matching games, including online titles. Custom settings stay separate.":"Requires Auto setup and Watch Steam installs.",coverage,ToggleCoverage);
             if(!coverage||steamWatch==null)SettingRow(controls,"Open Lossless Scaling with FrameDeck","Ask Steam to open the app once on startup, even without a game profile. Existing Auto Scale rules still apply.",ScalingApp.Enabled(Home),ToggleScalingStartup);
         }catch(Exception ex){
             if(Game.DiskFault(ex))HaltMonitoring();
             Put(controls,Txt("Lossless Scaling startup preference unavailable. Use the LSFG button to open the app.",13,Amber));
         }
-        SettingRow(controls,"Start Lossless Scaling with games",setup.Full&&steamWatch!=null?"Open once per game session for verified profiles.":"Waiting for Auto setup and Steam monitoring. Only verified profiles can start automatically.",ScalingEnabled,ToggleScaling);
+        SettingRow(controls,WatchGuide.Startup,setup.Full&&steamWatch!=null?"Open once per game session for verified profiles.":"Waiting for Auto setup and Steam monitoring. Only verified profiles can start automatically.",ScalingEnabled,ToggleScaling);
     }
     void TuningSettings(StackPanel controls){
         SettingRow(controls,"Neural Rendering tests","Compare on and off during gameplay, then save the better result.",Neural.Enrolled&&AutoNR.Enabled,()=>ToggleNeural(null,null),true);

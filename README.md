@@ -12,6 +12,14 @@ Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit
 
 Run **build.cmd test** to compile and run the synthetic tests. They use temporary fixtures and never launch a game.
 
+## Version 46 · See why a game is waiting
+
+Open **Game setup → Game watch** for an installed game. The status explains what FrameDeck is waiting for, including a first settings file, a supported graphics switch, an idle game, a known GPU or a saved preference. When a global setting is responsible, **Settings** takes you to that control. A newer build gets a separate check.
+
+* After five failed setup attempts, Game watch shows a local retry time. **Check sooner** requests one earlier check for that build. Other games keep their place. The retry still checks permissions, conflicts and whether games are open. Retry details stay in memory for the current session.
+* **Resume auto** reconsiders an eligible game even if its current build was already checked. **Allow edits** clears the separate DLSS FG preference pause. If a GPU or plugin change hid the tuning page, **Leave monitor mode** is available from Game setup. Separate safety pauses still apply.
+* An inferred setting requires a recognized format or game integration. A saved request alone cannot confirm generated frames. If the graphics file changes outside FrameDeck, **Check files** refreshes the displayed details without launching the game.
+
 ## Version 45 · Check what happened after enabling DLSS FG
 
 After playing an eligible Encore game, open **Game setup** or **Session report**. If Game setup was already open, use **Check files** to refresh. FrameDeck reads the selected game's recent timing files in the background. A library scan no longer reads the timing log for every game.

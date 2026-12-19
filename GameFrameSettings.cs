@@ -31,6 +31,10 @@ static class GameFrameSettings {
             !g.Ambiguous&&!g.Info.Protected&&!g.Info.Multiplayer&&!g.Info.NeedsNetwork&&
             (g.Launcher==null||g.Launcher.Store!="Xbox");
     }
+    internal static bool RouteAvailable(Game g,Hardware gpu){
+        return Known(g)&&g.External==""&&(g.HasEncore?gpu.Legacy&&g.OnlyEncoreConfig:
+            gpu.Native&&!g.OtherGenerator&&!g.UnresolvedLoader);
+    }
     static bool Control(Game g){
         return g!=null&&g.AppId=="3669870"&&g.Install!=null&&g.Install.Id==g.AppId&&g.Install.Build=="27132321"&&
             g.Launcher==null&&g.Info.Id==g.AppId&&!g.Deferred&&!g.BrowseOnly&&!g.Ambiguous&&!g.Incomplete&&
@@ -98,6 +102,7 @@ static class GameFrameSettings {
     }
     sealed class Preference {
         internal bool Undo,Request,Held;
+        internal FgSetting State;
         internal string Binding;
     }
     internal static string ReadSetting(Game g,out string binding){
@@ -105,6 +110,7 @@ static class GameFrameSettings {
         string text=Inspect(g,snapshot);
         binding=snapshot.Binding;
         g.CanUndoFG=snapshot.Undo;g.CanRequestFG=snapshot.Request;g.FGEditsPaused=snapshot.Held;
+        g.FGState=snapshot.State;
         return text;
     }
     internal static string CurrentBinding(Game g){
@@ -119,16 +125,20 @@ static class GameFrameSettings {
             var entry=GraphicsSwitch.Find(g);
             snapshot.Undo=GraphicsSwitch.CanRestore(entry,g.AppId);
             snapshot.Request=GraphicsSwitch.Pending(entry,g.AppId);
+            snapshot.State=State(entry,snapshot.Request);
             if(snapshot.Undo&&g.HasEncore)snapshot.Binding=GraphicsSwitch.RequestKey(g,entry);
             return GraphicsSwitch.Status(entry,g.AppId,snapshot.Undo);
         }
-        if(!File.Exists(ControlFile))return "Waiting for the game's first graphics settings file.";
+        if(!File.Exists(ControlFile)){
+            snapshot.State=FgSetting.WaitingFile;
+            return "Waiting for the game's first graphics settings file.";
+        }
         string input=Read(Bytes(ControlFile));
-        Edit(input,240);
-        var mode=Value(input,"m_eDLSSFGMode");
+        var mode=ControlMode(input);
         int rate=BackupRate();
         snapshot.Undo=rate!=0&&mode=="1"&&Edit(input,rate,Read(Bytes(ControlFile+".FrameDeck-DLSS-"+rate+".bak")))!=input;
         snapshot.Request=rate==0&&mode=="0";
+        snapshot.State=mode=="1"?FgSetting.Saved:snapshot.Request?FgSetting.Ready:FgSetting.Preserved;
         if(snapshot.Undo&&g.HasEncore)snapshot.Binding=GenerationRequest.Bind(g,ControlFile,"m_eDLSSFGMode","58","1/"+rate,
             ControlFile+".FrameDeck-DLSS-"+rate+".bak");
         return mode=="1"?"Saved in game · DLSS FG on · "+Value(input,"m_fDLSSFGTargetFrameRate").Replace(".0","")+" FPS target":
@@ -144,11 +154,30 @@ static class GameFrameSettings {
             throw new IOException("Review the existing DLSS settings backups.");
         return rate;
     }
-    internal static bool Pending(Game g,string home){
-        if(!Known(g)||AutoInstall.GraphicsHeld(home,g))return false;
-        if(!Control(g))return GraphicsSwitch.Pending(GraphicsSwitch.Find(g),g.AppId);
-        return File.Exists(ControlFile)&&BackupRate()==0&&Value(Read(Bytes(ControlFile)),"m_eDLSSFGMode")=="0";
+    static string ControlMode(string input){
+        // Exercise the same schema, upscaler and competing-generator checks
+        // as the writer without applying the resulting text.
+        Edit(input,240);
+        var mode=Value(input,"m_eDLSSFGMode");
+        if(mode=="1")Value(input,"m_fDLSSFGTargetFrameRate");
+        return mode;
     }
+    static FgSetting State(GraphicsSwitch.MatchFile entry,bool pending){
+        return entry.Conflict?FgSetting.Conflict:entry.Path==null?FgSetting.WaitingFile:
+            entry.Key==null||entry.Problem!=""?FgSetting.Unsupported:entry.Enabled?FgSetting.Saved:
+            pending?FgSetting.Ready:FgSetting.Preserved;
+    }
+    internal static FgSetting Observe(Game g,string home){
+        if(!Known(g)||AutoInstall.GraphicsHeld(home,g))return FgSetting.Unchecked;
+        if(!Control(g)){
+            var entry=GraphicsSwitch.Find(g);
+            return State(entry,GraphicsSwitch.Pending(entry,g.AppId));
+        }
+        if(!File.Exists(ControlFile))return FgSetting.WaitingFile;
+        var mode=ControlMode(Read(Bytes(ControlFile)));
+        return mode=="1"?FgSetting.Saved:mode=="0"&&BackupRate()==0?FgSetting.Ready:FgSetting.Preserved;
+    }
+    internal static bool Pending(Game g,string home){return Observe(g,home)==FgSetting.Ready;}
     internal static string Configure(Game g,string autoHome=null){
         bool retry;
         return Configure(g,autoHome,out retry);

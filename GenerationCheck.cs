@@ -4,6 +4,7 @@ using System.Threading;
 
 partial class Game {
     internal string GenerationReport="";
+    internal FgSetting FGState;
     internal bool CanUndoFG,CanRequestFG,FGEditsPaused,CanCheckSession;
     internal string CheckedFGKey;
     // Accept only one complete integer field. Requested/applied factors are
@@ -61,6 +62,7 @@ partial class Game {
     }
     internal void CheckGeneration(){
         GenerationReport="";
+        FGState=FgSetting.Unchecked;
         CanUndoFG=CanRequestFG=FGEditsPaused=CanCheckSession=false;
         CheckedFGKey=null;
         if(Deferred||BrowseOnly||Incomplete||Blocked||Info.Protected||Ambiguous||!FoundFG)return;
