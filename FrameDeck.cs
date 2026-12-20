@@ -97,7 +97,7 @@ partial class Game {
                     if(n.StartsWith("framedeck-off-")||n.StartsWith(".framedeck-")||n=="dlssg_sm86")continue;
                     var flags=item.Attributes;
                     if((flags&FileAttributes.Directory)==0)continue;
-                    if((flags&FileAttributes.ReparsePoint)!=0){Incomplete=true;continue;}
+                    if((flags&(FileAttributes.ReparsePoint|FileAttributes.Offline))!=0){Incomplete=true;continue;}
                     todo.Enqueue(file);
                 }
             }catch(Exception ex){if(DiskFault(ex))throw;Incomplete=true;}
@@ -244,7 +244,7 @@ partial class Game {
     public static bool Exists(string s){return File.Exists(s)||Directory.Exists(s);}
     public static void CheckPath(string dir){
         for(var d=new DirectoryInfo(dir);d!=null;d=d.Parent)
-            if((d.Attributes&FileAttributes.ReparsePoint)!=0)throw new IOException("Links and junctions are unsupported.");
+            if((d.Attributes&(FileAttributes.ReparsePoint|FileAttributes.Offline))!=0)throw new IOException("Links, junctions and offline folders are unsupported.");
     }
 }
 static class Package {

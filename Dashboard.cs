@@ -21,6 +21,7 @@ sealed class SessionChart {
     public double Worst;
     public string Mode {get{return Min!=Max?"Mixed "+Min+"–"+Max+"×":Max+"× sample";}}
     public List<double> Values=new List<double>();
+    internal readonly List<double> Rendered=new List<double>();
     // Check the small appended suffix before reusing a held window. Include
     // the last complete row plus any record split by the previous EOF.
     internal static bool LaterRows(FileStream stream,long prior,long size,double after,double through,CancellationToken token){
@@ -77,8 +78,13 @@ sealed class SessionChart {
         int worst=(int)Math.Ceiling(sorted.Length/100.0);
         if(scene!=null&&(prev-total<scene.FromMs-200||Math.Abs(prev-scene.ToMs)>150||frames.Any(x=>x.Factor!=scene.Factor)))return null;
         var chart=new SessionChart{Worst=sorted[0],Hitches=sorted.Count(x=>x>=50),Min=frames.Min(x=>x.Factor),Max=frames.Max(x=>x.Factor),Real=1000*frames.Count/total,Estimated=1000*frames.Sum(x=>x.Factor)/total,Tail=sorted[worst-1],Low=1000/sorted.Take(worst).Average()};
-        double elapsed=0;int count=0;
-        foreach(var pair in frames){elapsed+=pair.Ms;count+=pair.Factor;if(elapsed>=490){chart.Values.Add(count*1000/elapsed);count=0;elapsed=0;}}
+        double elapsed=0;int count=0,rendered=0;
+        foreach(var pair in frames){
+            elapsed+=pair.Ms;count+=pair.Factor;rendered++;
+            if(elapsed<490)continue;
+            chart.Values.Add(count*1000/elapsed);chart.Rendered.Add(rendered*1000/elapsed);
+            count=rendered=0;elapsed=0;
+        }
         return chart;
     }
 }
@@ -86,18 +92,24 @@ sealed class SessionChart {
 partial class Deck {
     // One read in flight across all games and tabs. Discard results after navigation.
     bool sampling;
+    readonly PreviewExchange exchange=new PreviewExchange();
     CancellationTokenSource reads=new CancellationTokenSource();
     TimingPreview cached;
-    Game cachedGame;
-    void CancelReads(){
+    void ResumeDashboard(TimingPreview accepted){
+        probePending=false;
+        bool ready=!IsDisposed&&!Disposing&&!diskStopped&&!busy&&page==0&&Visible&&finder==null;
+        exchange.Complete(accepted,ready?(Action)UpdateDashboard:null);
+    }
+    void CancelReads(Game keep=null){
         CancelHistory();reads.Cancel();reads.Dispose();reads=new CancellationTokenSource();
-        cached=null;cachedGame=null;
+        if(cached!=null&&!cached.Belongs(keep))cached=null;
     }
     void RequestPreview(Game g,Action<TimingPreview> show){
         if(diskStopped||sampling||busy||g!=profile||g.Deferred||page!=0)return;
+        if(g!=Selected||exchange.TryServe(g,probePending,show))return;
         var request=updatePage;
         var token=reads.Token;
-        var previous=cachedGame==g?cached:null;
+        var previous=cached;
         sampling=true;
         var dispatcher=view.Dispatcher;
         ThreadPool.QueueUserWorkItem(delegate{
@@ -110,7 +122,8 @@ partial class Deck {
                 if(error!=null&&Game.DiskFault(error)){HaltMonitoring();return;}
                 if(!Visible||busy||page!=0||diskStopped)return;
                 if(token.IsCancellationRequested||g!=profile||g!=Selected||request!=updatePage){UpdateDashboard();return;}
-                cached=result;cachedGame=g;
+                if(result!=null&&!result.Belongs(g))result=null;
+                if(cached==previous)cached=result!=null&&result.Reusable?result:null;
                 try{
                     show(error==null?result:null);
                 }catch(Exception ex){Notify(ex.Message);if(Game.DiskFault(ex))HaltMonitoring();}
@@ -142,13 +155,19 @@ partial class Deck {
         return t;
     }
     static string Clean(string value){return Regex.Replace(value??"",@"\s+/\s+","  ·  ").Trim();}
+    Action refreshInstallationHeader;
     void DrawProfile(bool reset){
+        refreshInstallationHeader=null;
         updatePicker=null;playButton=null;pickerNote=null;
         var g=Selected;
         if(profile!=g||reset)Get<ScrollViewer>("sheet").ScrollToTop();
-        if(profile!=g)CancelReads();
+        if(profile!=g)CancelReads(g);
         profile=g;body.Children.Clear();updatePage=null;refreshLog=null;
         if(g==null){
+            if(!busy&&awaitingSelection&&list.Items.Count>0){
+                Put(body,Box(CopyBlock("Choose an installation","The previous selection no longer has a unique match in this list. Select a game to see its current settings.")));
+                return;
+            }
             var info=Stack();Gap(info,42);Put(info,Glyph(busy?"\uE895":"\uE721",32,Purple));Gap(info);
             bool searched=filter!=0||!String.IsNullOrWhiteSpace(search.Text);
             Put(info,Txt(busy?"Checking your library":searched?"No matches":"Add your games",25,White,true));Gap(info,8);
@@ -205,10 +224,15 @@ partial class Deck {
         var meta=Put(heroCopy,new WrapPanel());
         bool warning=g.ReviewLaunch||g.ReviewScaling||g.RecompCrash||g.RecompListing||g.Incomplete;
         Put(meta,Chip(DisplayBadge(g),warning?Amber:Purple,InkBrush(warning?"#EF443125":"#ED30294E")));
-        var info=Put(meta,Txt(g.Platform+"   ·   "+Drive(g)+(g.ModeLabel==""||g.ModeLabel==Badge(g)||g.ModeLabel=="Unknown"?"":"   ·   "+g.ModeLabel),13,InkBrush("#DFE2ED")));info.Margin=new Thickness(12,0,0,0);
+        var info=Put(meta,Txt("",13,InkBrush("#DFE2ED")));info.Margin=new Thickness(12,0,0,0);
         Gap(heroCopy,compact?6:11);
         var name=Put(heroCopy,Txt(g.Name,compact?24:g.Name.Length>33?28:34,White,true));name.MaxWidth=660;name.HorizontalAlignment=HorizontalAlignment.Left;
-        name.ToolTip=g.Name;name.TextTrimming=TextTrimming.CharacterEllipsis;name.MaxHeight=94;
+        name.TextTrimming=TextTrimming.CharacterEllipsis;name.MaxHeight=94;
+        refreshInstallationHeader=delegate{
+            info.Text=g.Platform+"   ·   "+(g.InstallationDetail==""?Drive(g):g.InstallationTag)+(g.ModeLabel==""||g.ModeLabel==Badge(g)||g.ModeLabel=="Unknown"?"":"   ·   "+g.ModeLabel);
+            name.ToolTip=g.CardName;
+        };
+        refreshInstallationHeader();
         Button gear=null;
         gear=Btn("","\uE712",()=>Manage(g,gear),false,false,"Manage game");
         gear.Background=InkBrush("#D61D202D");gear.HorizontalAlignment=HorizontalAlignment.Right;gear.VerticalAlignment=VerticalAlignment.Top;gear.Margin=new Thickness(0,18,17,0);
@@ -260,6 +284,11 @@ partial class Deck {
     void Manage(Game g,Button button){
         if(Selected!=g||busy)return;
         var options=new List<Tuple<string,Action>>();
+        var key=PlayShelf.Key(g);
+        if(key!=null&&!diskStopped){
+            LoadShelf();if(diskStopped)return;
+            options.Add(Entry(shelf.Pinned(key)?"Unpin from Play":"Pin to Play",()=>Pin(key)));
+        }
         options.Add(Entry("Game setup",()=>Section(SetupTab)));
         options.Add(Entry("Open Lossless Scaling",OpenScalingApp));
         if(!g.Deferred)options.Add(Entry(UsableEncore(g)?"Performance":benchmark.Enabled?"Benchmark":"Analyze timing CSV",()=>MeasureGame(g)));
@@ -421,6 +450,7 @@ partial class Deck {
     }
     void UpdateDashboard(){
         try{
+            if(page==PlayPage){if(refreshHome!=null)refreshHome();return;}
             if(page==HealthPage){if(refreshHealthRows!=null)refreshHealthRows();return;}
             if(page==2){RefreshHealth();return;}
             if(diskStopped)return;
@@ -442,6 +472,7 @@ partial class Deck {
         readonly Viewbox graph;
         readonly Grid range;
         int priorTarget;
+        bool priorRenderOnly;
         double[] prior;
         readonly bool expanded;
         internal TimingPlot(Grid panel,bool expanded){
@@ -461,8 +492,9 @@ partial class Deck {
             empty=Put(plot,new Border{Background=Dark,CornerRadius=new CornerRadius(9),Child=message});
             Update(null,0,false);
         }
-        internal void Update(SessionChart chart,int target,bool live){
-            bool ready=chart!=null&&chart.Values.Count>=2;
+        internal void Update(SessionChart chart,int target,bool live,bool renderOnly=false){
+            var values=chart==null?null:renderOnly?chart.Rendered:chart.Values;
+            bool ready=values!=null&&values.Count>=2;
             if(!ready){
                 string label=live?"Collecting 30 seconds of play…":"Play to see frame timing";
                 if(prior==null&&emptyLabel.Text==label)return;
@@ -470,9 +502,9 @@ partial class Deck {
                 plot.Height=expanded?111:143;
                 ShowPart(empty,true);ShowPart(graph,false);ShowPart(range,false);return;
             }
-            var values=chart.Values;
-            int marker=chart.Max>=2?target:0;
-            if(prior!=null&&marker==priorTarget&&prior.SequenceEqual(values))return;
+            int marker=!renderOnly&&chart.Max>=2?target:0;
+            if(prior!=null&&priorRenderOnly==renderOnly&&marker==priorTarget&&prior.SequenceEqual(values))return;
+            priorRenderOnly=renderOnly;
             prior=values.ToArray();priorTarget=marker;
             double top=Math.Ceiling((values.Max()+3)/10)*10,bottom=Math.Max(0,Math.Floor((values.Min()-3)/10)*10);
             if(marker>0&&top>=marker*.75&&bottom<marker)top=Math.Max(top,marker+10);
@@ -484,7 +516,7 @@ partial class Deck {
             var fill=new PointCollection(points);fill.Add(new Point(540,95));fill.Add(new Point(0,95));
             points.Freeze();fill.Freeze();area.Points=fill;trace.Points=points;
             upper.Text=top.ToString("0");lower.Text=bottom.ToString("0");
-            plot.ToolTip="Estimated FPS over 30 seconds. Range "+values.Min().ToString("F0")+"–"+values.Max().ToString("F0")+" FPS.";
+            plot.ToolTip=(renderOnly?"Rendered":"Estimated")+" FPS over 30 seconds. Range "+values.Min().ToString("F0")+"–"+values.Max().ToString("F0")+" FPS.";
             plot.Height=expanded?111:83;
             ShowPart(range,true);ShowPart(graph,true);ShowPart(empty,false);
         }
@@ -574,6 +606,12 @@ partial class Deck {
             }
             var live=snapshot.State;isLive=snapshot.Running;
             var chart=snapshot.Chart;var scene=snapshot.Scene;
+            var checkedAt=DateTime.UtcNow;
+            bool heldSample;
+            bool unverified=chart!=null&&snapshot.CsvOnly;
+            string waiting=snapshot.DashboardIssue(checkedAt,out heldSample);
+            bool renderOnly=waiting!=null&&chart!=null;
+            if(waiting!=null)scene=null;
             if(playButton!=null&&paintedLive!=isLive){
                 paintedLive=isLive;
                 playButton.IsEnabled=!isLive&&!busy&&!diskStopped;
@@ -602,15 +640,13 @@ partial class Deck {
                 adviceLine.Text=scene==null?"Requires Encore GPU telemetry and fresh Reflex timings.":scene.Advice(g.AppId);
                 ShowPart(metering,scene!=null);
             }
-            bool heldSample=isLive&&scene!=null&&(DateTime.UtcNow-scene.End).TotalSeconds>9;
-            bool unverified=chart!=null&&snapshot.CsvOnly;
-            statusBadge.Text=unverified?"CSV only":heldSample?"Last focused":isLive?"●  Live":live==null?"No session":"Last session";
-            statusBadge.Foreground=unverified||heldSample?Amber:isLive?Green:Subtle;
-            estimateLabel.Text=chart!=null&&chart.Max==1?"Output FPS (est.)":"Estimated FPS";
-            estimate.Text=chart==null?"—":chart.Estimated.ToString(chart.Max==1?"F1":"F0");real.Text=chart==null?"—":chart.Real.ToString("F1");
-            ShowPart(metrics,chart!=null);trace.Update(chart,unverified?0:snapshot.Target,isLive);
+            statusBadge.Text=unverified?"CSV only":heldSample?"Last focused":waiting!=null?"Sampling":isLive?"●  Live":live==null?"No session":"Last session";
+            statusBadge.Foreground=unverified||heldSample||waiting!=null?Amber:isLive?Green:Subtle;
+            estimateLabel.Text=renderOnly?"Output unconfirmed":chart!=null&&chart.Max==1?"Output FPS (est.)":"Estimated FPS";
+            estimate.Text=chart==null||renderOnly?"—":chart.Estimated.ToString(chart.Max==1?"F1":"F0");real.Text=chart==null?"—":chart.Real.ToString("F1");
+            ShowPart(metrics,chart!=null);trace.Update(chart,unverified?0:snapshot.Target,isLive,renderOnly);
             if(chart!=null){
-                graphNote.Text=chart.Mode+"   ·   "+(unverified?"30 s sample · launch unverified":
+                graphNote.Text=renderOnly?"Rendered FPS only   ·   30 s sample":chart.Mode+"   ·   "+(unverified?"30 s sample · launch unverified":
                     (scene!=null?"30 s ending "+at:isLive?"Latest 30 seconds":"Previous 30 s sample")+"   ·   "+goal);
                 hitches.Text=chart.Hitches+" rendered intervals ≥ 50 ms   ·   Slowest "+chart.Worst.ToString("F1")+" ms";
                 lows.Text=chart.Low.ToString("F1")+" FPS   ·   1% low";tail.Text=chart.Tail.ToString("F1")+" ms   ·   P99 frame time";
@@ -630,6 +666,10 @@ partial class Deck {
             heading.Text=!expanded&&scene!=null?FocusedSummary(scene):q.Held?"Tuning paused for this game":!isLive?"Before you play":gen==null||gen.state!="active"?"Check frame generation":"Session details";
             note.ToolTip=scene==null?null:"Based on software presentation batches during 30 seconds of focused play. Actual display output can differ.";
             note.Text=!expanded&&scene!=null?scene.Advice(g.AppId):q.Held?"FrameDeck is monitoring only. Your current settings stay in place.":isLive?live.Guidance(g):"Use DirectX 12 and turn on DLSS Frame Generation in the game.";
+            if(waiting!=null){
+                heading.Text="Waiting for a sample";note.Text=waiting;
+                if(expanded){load.Text=waiting;adviceLine.Text="";verdict.Text="Collecting timings";}
+            }
             if(expanded){
                 input.Text=SizeLabel(up==null?null:up.render);
                 reset.IsEnabled=!q.Held&&Neural.Enrolled&&AutoNR.Enabled&&!busy&&!g.Comparison.InProgress;
@@ -883,27 +923,639 @@ partial class Deck {
         Gap(globalBody);Put(globalBody,Txt("FrameDeck   ·   Build "+BuildNumber,12,Subtle));
     }
     readonly TextBlock[] launcherConfig=new TextBlock[2],launcherReading=new TextBlock[2];
+    TextBlock fourReading,fourTrend,fourRecap;
+    readonly LichiiTimeline measuredFour=new LichiiTimeline();
+    StackPanel fourChart;
+    int chartRevision=-1;
+    int portableGeneration;
+    void ForgetPortableReadings(DateTime now){
+        portableGeneration++;
+        trayMeasurement=null;
+        measuredFour.Forget(now);
+        UpdateFourChart(now);
+    }
+    void UpdateFourChart(DateTime now){
+        if(diskStopped||shelf==null||!shelf.Remember)measuredFour.Clear();
+        else measuredFour.Expire(now);
+        if(fourRecap!=null){
+            string text=measuredFour.Recap??"";
+            if(fourRecap.Text!=text)fourRecap.Text=text;
+            // Avoid repeating the live chart when it covers the same span.
+            ShowPart(fourRecap,text!=""&&(measuredFour.Count==0||measuredFour.HasLongerSample));
+        }
+        if(fourChart==null||chartRevision==measuredFour.Revision)return;
+        chartRevision=measuredFour.Revision;
+        fourChart.Children.Clear();
+        ShowPart(fourChart,measuredFour.Count>=2);
+        if(measuredFour.Count<2)return;
+        Gap(fourChart,12);
+        var chart=Put(fourChart,new Grid{Height=42});
+        var summary=measuredFour.Summary();
+        var assessment=measuredFour.Assessment();
+        AutomationProperties.SetName(chart,summary+(assessment==""?"":"\n"+assessment));
+        int column=0;
+        foreach(var point in measuredFour.Points){
+            chart.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(point.Seconds,GridUnitType.Star)});
+            var track=Put(chart,new Border{Background=LineColor,CornerRadius=new CornerRadius(3),
+                Margin=new Thickness(1,0,1,0),ToolTip=LichiiTimeline.Detail(point)});
+            Grid.SetColumn(track,column++);
+            track.Child=new Border{Height=Math.Max(2,42*Math.Min(1,point.Shown/(point.Seconds*240))),
+                VerticalAlignment=VerticalAlignment.Bottom,CornerRadius=new CornerRadius(3),Background=point.OnTarget?Green:Purple};
+            AutomationProperties.SetName(track,"Interval "+column+"   ·   "+track.ToolTip);
+        }
+        Gap(fourChart,6);
+        Put(fourChart,Txt(summary,13,White));
+        if(assessment!="")Put(fourChart,Txt(assessment,13,White,true));
+        Put(fourChart,Txt("Newest at right   ·   Hover for base and generated FPS per interval",12,Muted));
+    }
+    TextBlock fourSetup,fourUpdates,fourUpdateStatus;
+    void BuildNotice(string message,bool warning=false){
+        if(fourUpdateStatus==null)return;
+        fourUpdateStatus.Text=message??"";
+        fourUpdateStatus.Foreground=warning?Amber:White;
+        ShowPart(fourUpdateStatus,!String.IsNullOrEmpty(message));
+    }
+    Button fourRefresh,fourRepair,fourRecover,fourDesktop,fourSendTo,fourLinksToggle,fourLibraryShortcut;
+    Button fourBuildPicker;
+    WrapPanel fourBuilds;
+    bool fourInterrupted;
+    TextBlock fourHelp;
+    WrapPanel fourPlay,fourLinks;
+    Button fourStandard;
+    Button fourLibrary;
+    Button fourVersion,fourImport;
+    bool currentLibrary;
+    void VersionChoice(StackPanel panel,RendererFG.PortPlan plan,Action<bool> toggle){
+        fourVersion=fourImport=null;
+        if(plan==null)return;
+        var text=Txt(plan.Description,13,plan.Issue!=null&&!plan.Pinned?Amber:Muted);
+        var actions=new WrapPanel();
+        Button import=null;
+        import=Btn("Add 4× update…",null,()=>{
+            if(!homePreview&&import==fourImport&&import.IsEnabled&&globalBody.IsAncestorOf(import))
+                ImportEdition(plan,import);
+        },false,true,"Choose the .fdreview from a port built and checked by your Windows account. Leave its .fdpack beside it.");
+        fourImport=Put(actions,import);
+        import.Margin=new Thickness(12,0,0,4);
+        if(plan.Pinned||plan.HasUpdate){
+            Button button=null;
+            button=Btn(plan.SwitchLabel,null,()=>{
+                if(!AllowTrayPortable()||fourChecking||fourInterrupted||page!=1||finder!=null||
+                    button!=fourVersion||!button.IsEnabled||!globalBody.IsAncestorOf(button))return;
+                try{toggle(!plan.Pinned);}
+                catch(Exception ex){if(Game.DiskFault(ex))HaltMonitoring();else Notify(ex.Message);}
+            },false,true,"Switch the reviewed application for your normal library. No game opens. Both copies stay in place.");
+            button.Margin=new Thickness(12,0,0,0);
+            fourVersion=Put(actions,button);
+        }
+        Put(panel,text);
+        Gap(panel,6);
+        Put(panel,actions);
+        Gap(panel,10);
+    }
+    void EndEditionPicker(Button button){
+        fourPicking=false;
+        // The modal dialog pumps the dashboard timer. Recompute button state
+        // before rechecking the selection, even when the picker was cancelled.
+        if(!IsDisposed&&!Disposing&&page==1&&button==fourImport&&fourRefresh!=null&&fourRepair!=null)
+            UpdateFourActions();
+    }
+    void ImportEdition(RendererFG.PortPlan plan,Button button){
+        var gpu=Hardware.Current;
+        Func<bool> ready=()=>Visible&&page==1&&finder==null&&button==fourImport&&button.IsEnabled&&
+            globalBody.IsAncestorOf(button)&&!fourChecking&&!fourInterrupted&&AllowTrayPortable()&&
+            RendererFG.SupportsFour(gpu)&&gpu.SameAdapter(Hardware.Current);
+        if(!ready())return;
+        string path=null;
+        fourPicking=true;
+        try{
+            using(var picker=new Forms.OpenFileDialog{
+                Title="Apply a reviewed 4× update from this Windows account",
+                Filter="Local review|*.fdreview|Reviewed package|*.fdpack",RestoreDirectory=true,
+                DereferenceLinks=false,Multiselect=false,CheckFileExists=true}){
+                if(picker.ShowDialog(this)==Forms.DialogResult.OK)path=picker.FileName;
+            }
+        }catch(Exception ex){
+            if(Game.DiskFault(ex))HaltMonitoring();
+            else Notify("Could not open the Lichii update picker.");
+        }finally{EndEditionPicker(button);}
+        if(path==null||IsDisposed||Disposing||!ready())return;
+        ChangeEdition(button,"Verifying the local review and both Lichii files…",
+            token=>plan.Import(path,token),label=>Notify(label+" added. "+(plan.Pinned?"The bundled build stays selected.":
+                currentLibrary?"It will open on your next 4× launch.":"Your separate library stays selected.")));
+    }
+    void ChangeEdition(Button button,string message,Func<CancellationToken,string> change,Action<string> done){
+        var stop=fourStop=new CancellationTokenSource();
+        var worker=new System.ComponentModel.BackgroundWorker();
+        fourChecking=fourRepairing=true;
+        UpdateFourActions();
+        Notify(message);
+        worker.DoWork+=delegate(object sender,System.ComponentModel.DoWorkEventArgs e){
+            e.Result=change(stop.Token);
+        };
+        worker.RunWorkerCompleted+=delegate(object sender,System.ComponentModel.RunWorkerCompletedEventArgs e){
+            fourStop=null;stop.Dispose();worker.Dispose();fourChecking=fourRepairing=false;
+            if(IsDisposed||Disposing||diskStopped)return;
+            if(e.Error!=null&&Game.DiskFault(e.Error)){HaltMonitoring();return;}
+            InvalidateFourSummary();
+            if(e.Error==null)ForgetPortableReadings(DateTime.UtcNow);
+            if(page!=1)return;
+            if(button!=fourImport&&button!=fourVersion&&button!=fourLibrary){
+                if(e.Error==null)LauncherPage();
+                else if(fourRefresh!=null&&fourRepair!=null)UpdateFourActions();
+                return;
+            }
+            if(e.Error!=null){
+                UpdateFourActions();
+                Notify(e.Error is OperationCanceledException?"Update cancelled.":e.Error is IOException?e.Error.Message:
+                    "Could not verify this Lichii build. Check the reviewed files and try again.");
+                return;
+            }
+            LauncherPage();
+            ShowFourLibraryOptions();
+            done((string)e.Result);
+        };
+        try{worker.RunWorkerAsync();}
+        catch{fourStop=null;stop.Dispose();worker.Dispose();fourChecking=fourRepairing=false;UpdateFourActions();throw;}
+    }
+    void ChangeVersion(RendererFG.PortPlan plan,bool pin){
+        if(homePreview)return;
+        ChangeEdition(fourVersion,"Checking the selected Lichii build…",token=>{plan.SetPinned(pin,token);return null;},
+            label=>Notify(pin?"Bundled build selected. Newer copies are still available.":"Automatic selection of reviewed updates resumed."));
+    }
+    void LibraryChoice(StackPanel panel,RendererFG.CurrentFour current,Action<bool> choose){
+        fourLibrary=null;currentLibrary=false;
+        if(current==null)return;
+        try{
+            currentLibrary=current.WantsCurrent();
+            if(!currentLibrary&&!current.Available)return;
+        }catch(Exception ex){
+            if(Game.DiskFault(ex)){HaltMonitoring();return;}
+            Put(panel,Txt("Cannot read the saved Lichii profile choice. Check the local FrameDeck folder.",13,Amber));
+            return;
+        }
+        bool use=!currentLibrary;
+        string name=use?"Use my library · "+current.Label:"Use separate library";
+        var note=Txt((use?"Missing your games? Close Lichii and Eden to switch. ":"")+current.Label+
+            " uses the Windows roaming Lichii profile, including shared Eden data. Portable or custom profiles may have different games.",13,White);
+        Button link=null;
+        link=Btn(name,null,()=>{
+            if(!AllowTrayPortable()||page!=1||fourChecking||link!=fourLibrary||!link.IsEnabled||
+               !globalBody.IsAncestorOf(link)||finder!=null||use&&!RendererFG.SupportsFour(Hardware.Current))return;
+            try{choose(use);}
+            catch(Exception ex){if(Game.DiskFault(ex))HaltMonitoring();else Notify(ex.Message);}
+        },use);
+        fourLibrary=link;
+        link.Margin=new Thickness(12,0,0,0);
+        Put(panel,Pair(note,link));Gap(panel,12);
+    }
+    void ChangeLibrary(RendererFG.CurrentFour current,bool use){
+        if(homePreview)return;
+        ChangeEdition(fourLibrary,"Checking the selected library…",token=>{current.Select(use,token);return null;},
+            label=>NotifyLink(use?"Current library selected. Your FrameDeck 4× shortcuts now use "+current.Label+".":
+                "Separate library restored. Both profiles remain in place.","View setup",ShowFourLibraryOptions));
+    }
+    void FourPlayControls(StackPanel four){
+        fourHelp=Put(four,Txt("",14,Muted));
+        Gap(four,12);
+        var row=Put(four,new WrapPanel());
+        fourPlay=Put(row,new WrapPanel());
+        var actions=fourPlay;
+        Func<bool> attached=()=>page==1&&actions==fourPlay&&actions.IsEnabled&&globalBody.IsAncestorOf(row);
+        Put(actions,Btn("Open Lichii 4×","\uE768",()=>{if(attached())OpenLichiiFour();},true)).Margin=new Thickness(0,0,10,5);
+        var file=Put(actions,Btn("Play a file…",null,()=>{if(attached())PickPortableGame();},false,true,
+            "Choose or drop one local XCI, NSP or NRO to start it with the selected Lichii 4× profile."));
+        file.Margin=new Thickness(0,0,10,5);
+        AllowPortableDrop(file,attached);
+        Put(actions,Btn(LaunchPadApps.PortableMenu,null,()=>{if(attached())OpenPortableMenu();},false,true,
+            "Open Switch Home Menu in Lichii 4×. Requires system files in the selected profile.")).Margin=new Thickness(0,0,10,5);
+        var links=fourLinks=Put(four,new WrapPanel{Visibility=Visibility.Collapsed});
+        fourLinksToggle=Put(actions,Btn("Shortcuts","\uE70D",()=>{
+            if(!attached()||fourChecking||links!=fourLinks)return;
+            ShowPart(links,links.Visibility!=Visibility.Visible);
+            AutomationProperties.SetHelpText(fourLinksToggle,links.Visibility==Visibility.Visible?
+                "Shortcut choices expanded":"Shortcut choices collapsed");
+        },false,true,"Add a desktop shortcut for the selected library or one game, or use Send to."));
+        fourLinksToggle.Margin=new Thickness(0,0,10,5);
+        Func<bool> editing=()=>attached()&&!fourChecking&&links==fourLinks&&links.Visibility==Visibility.Visible;
+        fourLibraryShortcut=Put(links,Btn("Add Lichii 4× to desktop",null,()=>{if(editing())SavePortableLink(null,true);},false,true,
+            "Open your selected library through this copy of FrameDeck. Future reviewed updates use the same shortcut."));
+        fourDesktop=Put(links,Btn("Add a game to desktop…",null,()=>{if(editing())PickPortableGame(true);},false,true,
+            "Choose one local game. Save its path in a desktop shortcut without launching it."));
+        fourSendTo=Put(links,Btn("Add Send to shortcut",null,()=>{if(editing())SavePortableLink(null);},false,true,
+            "Add Lichii 4x to File Explorer’s Send to menu for any local XCI, NSP or NRO. Remove the shortcut in shell:sendto."));
+        fourLibraryShortcut.Margin=fourDesktop.Margin=fourSendTo.Margin=new Thickness(0,0,10,5);
+        fourStandard=Put(row,Btn("View standard setup",null,()=>{
+            if(page==1&&row.Parent==four&&globalBody.IsAncestorOf(row)&&launcherReading[RendererMonitor.Standard]!=null)
+                ShowReport(RendererMonitor.Standard);
+        },false,true,"View standard Lichii settings without launching it."));
+        AutomationProperties.SetName(fourStandard,"View standard Lichii setup");
+    }
+    void UpdateFourActions(){
+        var gpu=Hardware.Current;
+        bool available=!busy&&!checkingLaunch&&!fourChecking&&!fourOpening&&!fourPicking&&!diskStopped;
+        fourRefresh.IsEnabled=available;
+        bool compatible=RendererFG.SupportsFour(gpu);
+        if(fourLibrary!=null)fourLibrary.IsEnabled=available&&!fourRepairing&&!fourInterrupted&&(currentLibrary||compatible);
+        if(fourVersion!=null)fourVersion.IsEnabled=available&&!fourRepairing&&!fourInterrupted;
+        if(fourImport!=null)fourImport.IsEnabled=available&&!fourRepairing&&!fourInterrupted&&compatible;
+        if(fourBuilds!=null)fourBuilds.IsEnabled=available&&(compatible||fourInterrupted);
+        if(fourBuildPicker!=null)fourBuildPicker.IsEnabled=available&&compatible&&!fourInterrupted;
+        fourRepair.IsEnabled=available&&compatible&&!fourInterrupted;
+        if(fourRecover!=null)fourRecover.IsEnabled=fourRepair.IsEnabled;
+        if(fourPlay==null)return;
+        string guide=currentLibrary&&compatible?"Open Lichii 4× to check the files and load your normal library. Check measured FPS during play.":RendererFG.FourAdvice(gpu);
+        if(fourHelp.Text!=guide)fourHelp.Text=guide;
+        bool supported=RendererFG.OfferFour(gpu);
+        ShowPart(fourPlay,supported);
+        fourPlay.IsEnabled=supported&&!fourInterrupted&&!fourOpening&&!fourRepairing&&!busy&&!checkingLaunch&&!diskStopped&&!fourPicking;
+        fourLinksToggle.IsEnabled=!fourChecking;
+        fourLinks.IsEnabled=fourPlay.IsEnabled&&!fourChecking;
+        if(!supported)ShowPart(fourLinks,false);
+        ShowPart(fourStandard,launcherReading[RendererMonitor.Standard]!=null);
+        fourStandard.IsEnabled=!busy&&!checkingLaunch&&!diskStopped&&!fourRepairing;
+    }
+    bool fourChecking,fourRequested,fourOpening,fourRepairing;
+    CancellationTokenSource fourStop;
+    void CancelFourRepair(){if(fourStop!=null)fourStop.Cancel();}
+    void FourOpening(bool opening){
+        fourOpening=opening;
+        if(page!=1||fourSetup==null||diskStopped)return;
+        fourRequested=true;
+        UpdateFourActions();
+        fourRefresh.IsEnabled=fourRepair.IsEnabled=false;
+        fourSetup.Foreground=Muted;
+        fourSetup.Text=opening?"Checking files before opening…":"Refreshing the package check…";
+        BuildNotice(null);
+    }
+    void RecoverPortable(TextBlock field,bool compare=false){
+        if(homePreview||page!=1||field!=fourSetup||!Visible||!AllowPortablePlay()||
+           fourChecking||!RendererFG.SupportsFour(Hardware.Current))return;
+        string selected=null;
+        fourPicking=true;
+        try{
+            using(var picker=new Forms.OpenFileDialog{
+                Title=compare?"Check a portable Lichii build or ZIP for 4× support":"Choose lichii.exe in a complete portable backup to fill missing program files",
+                Filter=compare?"Portable Lichii or ZIP|lichii.exe;*.zip":"Portable Lichii|lichii.exe",RestoreDirectory=true,DereferenceLinks=false,
+                Multiselect=false,CheckFileExists=true,AutoUpgradeEnabled=true}){
+                if(picker.ShowDialog(this)==Forms.DialogResult.OK)selected=picker.FileName;
+            }
+        }catch(Exception ex){
+            if(Game.DiskFault(ex))HaltMonitoring();
+            PortableProblem("Could not open the backup picker. Check the local drive.");
+        }finally{fourPicking=false;}
+        if(selected==null||!Visible||page!=1||field!=fourSetup||!AllowPortablePlay()||
+           fourChecking||!RendererFG.SupportsFour(Hardware.Current))return;
+        if(compare)ReviewFourBuild(selected,null);
+        else UpdateFourSetup(true,false,selected);
+    }
+    void ShowFourBuilds(RendererFG.FourBuild[] choices,string previous=null,RendererFG.FourBuild retry=null){
+        if(fourBuilds==null)return;
+        var row=fourBuilds;
+        row.Children.Clear();
+        fourInterrupted=choices!=null&&choices.Any(c=>c.Pending);
+        if(choices!=null)foreach(var option in choices){
+            string label=option.Pending?option.Label:option==retry?"Retry check for "+option.Target.Substring(0,8):
+                option.Target==previous?"Switch back to "+previous.Substring(0,8):option.Label;
+            Button button=null;
+            button=Put(row,Btn(label,null,()=>{
+                if(row==fourBuilds&&row.IsEnabled&&globalBody.IsAncestorOf(row)&&button.Parent==row)
+                    ReviewFourBuild(null,option,false,option.Selected!=null);
+            },false,true,option.Pending?"Recover the interrupted build switch.":option.Selected!=null?
+                "Check this local update and both installed copies before confirming.":"Check this saved portable build before switching."));
+            button.Margin=new Thickness(0,6,10,5);
+            AutomationProperties.SetName(button,label+" for portable Lichii 4×");
+        }
+        ShowPart(row,row.Children.Count>0);
+    }
+    sealed class BuildActions {
+        internal Func<bool> Active;
+        internal Func<RendererFG.FourBuild[]> Options;
+        internal Func<string,RendererFG.FourBuild,CancellationToken,RendererFG.FourBuild> Inspect;
+        internal Func<RendererFG.FourBuild,Hardware,CancellationToken,string> Apply;
+        internal Func<RendererFG.FourBuild,bool> Confirm;
+    }
+    BuildActions PortableActions(){
+#if FRAMEDECK_TEST
+        if(homePreview)return fixtureActions;
+#endif
+        if(homePreview)return null;
+        return new BuildActions{
+            Active=()=>Visible,
+            Options=RendererFG.FourBuild.Options,
+            Inspect=(path,choice,token)=>choice==null?RendererFG.FourBuild.Inspect(path,null,token):choice.Recheck(token),
+            Apply=(plan,gpu,token)=>plan.Apply(gpu,token),
+            Confirm=plan=>FlowDialog.Confirm(this,"Portable Lichii 4×",plan.Prompt,plan.Label)
+        };
+    }
+    void ReviewFourBuild(string selected,RendererFG.FourBuild choice,bool apply=false,bool localOffer=false){
+        var actions=PortableActions();
+        if(actions==null)return;
+        var field=fourSetup;
+        var gpu=Hardware.Current;
+        Func<bool> ready=()=>actions.Active()&&page==1&&field!=null&&field==fourSetup&&
+            !fourChecking&&AllowTrayPortable()&&(choice!=null&&choice.Pending||
+                RendererFG.SupportsFour(gpu)&&gpu.SameAdapter(Hardware.Current));
+        if(!ready())return;
+        if(!apply&&choice!=null&&choice.Pending){
+            ConfirmFourBuild(choice,ready,actions,false);
+            return;
+        }
+        var stop=fourStop=new CancellationTokenSource();
+        var worker=new System.ComponentModel.BackgroundWorker();
+        BuildNotice(apply?"Switching portable builds. Keep both emulators closed…":"Checking compatibility without changing files…");
+        if(apply){field.Text="Switch in progress…";field.Foreground=Muted;}
+        fourChecking=true;fourRepairing=apply;fourRequested=false;
+        UpdateFourActions();
+        RendererFG.FourBuild[] options=null;
+        worker.DoWork+=delegate(object sender,System.ComponentModel.DoWorkEventArgs e){
+            e.Result=RendererFG.FourBuild.Work(stop.Token,delegate{
+                if(apply)return actions.Apply(choice,gpu,stop.Token);
+                return actions.Inspect(selected,choice,stop.Token);
+            },()=>options=actions.Options());
+        };
+        worker.RunWorkerCompleted+=delegate(object sender,System.ComponentModel.RunWorkerCompletedEventArgs e){
+            fourStop=null;stop.Dispose();worker.Dispose();fourChecking=fourRepairing=false;
+            if(IsDisposed||Disposing||diskStopped)return;
+            if(e.Error!=null&&Game.DiskFault(e.Error)){HaltMonitoring();return;}
+            if(page!=1||field!=fourSetup||fourOpening)return;
+            if(!gpu.SameAdapter(Hardware.Current)||fourRequested){fourRequested=true;UpdateFourSetup();return;}
+            // A retry always starts with inspection and asks again. Retain
+            // only the predefined update location, never a picker path.
+            if(localOffer&&options!=null&&(!apply||e.Error!=null))options=choice.IncludeUpdate(options);
+            string previous=e.Error==null&&apply?(choice.Undo?choice.To:choice.From):null;
+            ShowFourBuilds(options,previous,e.Error!=null&&localOffer?choice:null);
+            UpdateFourActions();
+            if(e.Error!=null){
+                BuildNotice((fourInterrupted?"Switch paused. Choose Finish or Restore. ":"")+
+                    (e.Error is IOException?e.Error.Message:"Could not verify the portable build. Check files and try again."),true);
+                if(apply||fourInterrupted){
+                    field.Foreground=Amber;
+                    field.Text="Check Portable updates below before trying again.";
+                }
+            }else if(apply){
+                field.Foreground=White;
+                field.Text="Portable "+choice.Target.Substring(0,8)+"   ·   Both copies verified.";
+                BuildNotice((string)e.Result);
+            }else{
+                var plan=(RendererFG.FourBuild)e.Result;
+                BuildNotice(plan.SameBuild?"Matches installed build "+plan.Target.Substring(0,8)+". Both local copies verified. No update needed.":
+                    "Compatible build. No files changed.");
+                if(!plan.SameBuild)ConfirmFourBuild(plan,ready,actions,localOffer);
+            }
+        };
+        try{worker.RunWorkerAsync();}
+        catch{fourChecking=fourRepairing=false;fourStop=null;stop.Dispose();worker.Dispose();UpdateFourActions();throw;}
+    }
+    void ConfirmFourBuild(RendererFG.FourBuild plan,Func<bool> ready,BuildActions actions,bool localOffer){
+        if(!ready())return;
+        fourPicking=true;
+        bool approved;
+        try{approved=actions.Confirm(plan);}
+        finally{fourPicking=false;}
+        if(approved&&ready())ReviewFourBuild(null,plan,true,localOffer);
+        else if(!approved&&ready())BuildNotice(plan.Pending?"Switch paused. Choose Finish or Restore when ready.":"Switch cancelled. Both installed copies are unchanged.");
+    }
+    void UpdateFourSetup(bool repair=false,bool deep=false,string selected=null){
+        if(page!=1||diskStopped||fourSetup==null)return;
+        UpdateFourActions();
+        if(repair&&!fourRepair.IsEnabled)return;
+        if(!fourRefresh.IsEnabled||!repair&&!fourRequested||homePreview)return;
+        var field=fourSetup;
+        var gpu=Hardware.Current;
+        string stockPath=StandardLichiiPath();
+        fourRequested=false;
+        BuildNotice(null);
+        fourRefresh.IsEnabled=fourRepair.IsEnabled=false;
+        field.Text=repair?"Verifying both copies and filling missing program files…":deep?"Checking the selected build and recovery files without changes…":"Checking the selected library and build…";
+        field.Foreground=Muted;
+        var stop=fourStop=new CancellationTokenSource();
+        RendererFG.FourBuild[] options=null;
+        var worker=new System.ComponentModel.BackgroundWorker();
+        worker.DoWork+=delegate(object sender,System.ComponentModel.DoWorkEventArgs e){
+            options=RendererFG.FourBuild.Options();
+            e.Result=repair?RendererFG.RepairFourCopies(gpu,stop.Token,selected).Summary():
+                RendererFG.CheckCopies(gpu,deep,offer=>options=offer.IncludeUpdate(options),stop.Token,stockPath);
+        };
+        worker.RunWorkerCompleted+=delegate(object sender,System.ComponentModel.RunWorkerCompletedEventArgs e){
+            fourStop=null;stop.Dispose();
+            worker.Dispose();fourChecking=fourRepairing=false;
+            if(IsDisposed||Disposing||diskStopped)return;
+            if(e.Error!=null&&Game.DiskFault(e.Error)){HaltMonitoring();return;}
+            if(page!=1||field!=fourSetup||fourOpening||fourRequested)return;
+            if(!gpu.SameAdapter(Hardware.Current)){fourRequested=true;UpdateFourSetup();return;}
+            ShowFourBuilds(options);
+            field.Foreground=e.Error==null?White:Amber;
+            field.Text=e.Error==null?(string)e.Result:
+                (repair?"Repair stopped. ":"")+(e.Error is IOException?e.Error.Message:"Portable files unavailable. Check the local package and try again.");
+            UpdateFourActions();
+        };
+        fourChecking=true;fourRepairing=repair;
+        UpdateFourActions();
+        try{worker.RunWorkerAsync();}
+        catch{fourChecking=fourRepairing=false;fourStop=null;stop.Dispose();worker.Dispose();throw;}
+    }
+    bool readingRenderers,rendererTrayDue;
+    int launcherGeneration;
+    void ReadRenderers(bool dashboard){
+        if(readingRenderers||diskStopped||busy||checkingLaunch)return;
+        bool alerts=rendererTrayDue;
+        int sampleGeneration=playGeneration,portableAtStart=portableGeneration;
+        var playTarget=alerts&&shelf!=null&&shelf.Remember?playReadings:null;
+        var cards=new[]{dashboard&&launcherConfig[0]!=null,dashboard&&launcherConfig[1]!=null,dashboard&&fourReading!=null};
+        if(!alerts&&!cards.Any(v=>v))return;
+        rendererTrayDue=false;
+        var generation=launcherGeneration;
+        var panel=streamPanel;
+        var preview=panel==null?null:panel.Preview;
+        bool checking=streamChecking;
+        var gpu=Hardware.Current;
+        var age=System.Diagnostics.Stopwatch.StartNew();
+        var worker=new System.ComponentModel.BackgroundWorker();
+        worker.DoWork+=delegate(object sender,System.ComponentModel.DoWorkEventArgs e){
+            e.Result=RendererMonitor.Capture(cards,alerts);
+        };
+        worker.RunWorkerCompleted+=delegate(object sender,System.ComponentModel.RunWorkerCompletedEventArgs e){
+            worker.Dispose();readingRenderers=false;
+            if(IsDisposed||Disposing||diskStopped)return;
+            if(e.Error!=null&&Game.DiskFault(e.Error)){HaltMonitoring();return;}
+            if(e.Error!=null||busy||checkingLaunch||!gpu.SameAdapter(Hardware.Current)){
+                if(alerts)trayMeasurement=null;
+                if(alerts||cards[RendererMonitor.Portable]){
+                    var dropped=DateTime.UtcNow;
+                    measuredFour.Observe(null,dropped);
+                    UpdateFourChart(dropped);
+                }
+                OfferPlayReadings(playTarget,null,DateTime.UtcNow,age.Elapsed);
+                if(alerts)rendererTrayDue=true;
+                return;
+            }
+            try{
+                if(sampleGeneration!=playGeneration)return;
+                // A selective clear invalidates just the portable item in
+                // the completed batch. Other launchers still get their data.
+                if(portableAtStart!=portableGeneration)((RendererMonitor.Reading[])e.Result)[RendererMonitor.Portable]=null;
+                if(alerts)RememberPortableCheck((RendererMonitor.Reading[])e.Result,DateTime.UtcNow,age.Elapsed,sampleGeneration);
+                if(diskStopped)return;
+                if(alerts||cards[RendererMonitor.Portable]){
+                    var now=DateTime.UtcNow;
+                    var sample=((RendererMonitor.Reading[])e.Result)[RendererMonitor.Portable];
+                    measuredFour.Observe(age.Elapsed<=TimeSpan.FromSeconds(2)?sample:null,now);
+                    UpdateFourChart(now);
+                }
+                OfferPlayReadings(playTarget,(RendererMonitor.Reading[])e.Result,DateTime.UtcNow,age.Elapsed);
+                AcceptRenderers((RendererMonitor.Reading[])e.Result,dashboard&&page==1&&generation==launcherGeneration,
+                    !checking&&!streamChecking&&panel==streamPanel&&(panel==null||preview==panel.Preview),age.Elapsed);
+            }catch(Exception ex){if(Game.DiskFault(ex))HaltMonitoring();else Notify(ex.Message);}
+        };
+        readingRenderers=true;
+        worker.RunWorkerAsync();
+    }
+    void AcceptRenderers(RendererMonitor.Reading[] readings,bool dashboard,bool currentPanel,TimeSpan age){
+        bool delayed=age>TimeSpan.FromSeconds(2);
+        for(int i=0;i<readings.Length;i++){
+            var sample=readings[i];
+            if(sample==null)continue;
+            if(dashboard){
+                string report=delayed?"Waiting for a newer sample…":Clean(sample.Report);
+                if(i==RendererMonitor.Portable){
+                    if(fourReading!=null)fourReading.Text=report;
+                    if(fourTrend!=null){
+                        string trend=delayed||String.IsNullOrEmpty(sample.Trend)?"":
+                            (sample.Session==null?"Last log   ·   ":"Recent samples   ·   ")+sample.Trend;
+                        if(fourTrend.Text!=trend)fourTrend.Text=trend;
+                        ShowPart(fourTrend,trend!="");
+                    }
+                }else if(launcherConfig[i]!=null){
+                    launcherReading[i].Text=report;
+                    if(!delayed)launcherConfig[i].Text=Clean(sample.Configuration);
+                    if(i==RendererMonitor.Standard&&currentPanel&&streamPanel!=null){
+                        streamPanel.Observe(delayed?"":sample.SettingsKey);
+                        RefreshStreamPanel();
+                    }
+                }
+            }
+            if(delayed)continue;
+            var notice=launchers.Notice(i,sample);
+            if(notice==null)continue;
+            string title=RendererMonitor.Title(i);
+            tray.Visible=true;
+            // A transient reading must never replace a persistent warning
+            // or leave an old FPS figure in the global alert after it expires.
+            tray.ShowBalloonTip(6000,"FrameDeck   /   "+title+"   ·   "+DateTime.Now.ToString("T"),
+                RendererMonitor.AtCheck(notice),Forms.ToolTipIcon.Info);
+        }
+    }
+    sealed class StreamPanel {
+        internal RendererFG.StreamMode Mode;
+        internal RendererFG.StreamPreview Preview;
+        internal Button Apply,Refresh;
+        internal TextBlock Summary;
+        internal Border Card;
+        internal bool Checked;
+        internal string SettingsKey;
+        internal void Observe(string key){
+            if(SettingsKey==key&&(Preview==null||Preview.SettingsKey==key))return;
+            SettingsKey=key;
+            Checked=false;Preview=null;
+            Summary.Text=key==""?"Waiting for readable Lichii settings…":"Settings changed. Checking again…";
+            Summary.Foreground=Muted;
+            Apply.IsEnabled=false;
+            if(key=="")Checked=true;
+        }
+        internal bool CanApply {get{return Preview!=null&&!Preview.Ready&&Mode==Preview.Mode;}}
+    }
+    StreamPanel streamPanel;
+    bool streamChecking;
+    void StreamResult(StreamPanel panel,RendererFG.StreamPreview result,Exception error){
+        if(panel!=streamPanel||page!=1||diskStopped)return;
+        panel.Preview=null;
+        if(error!=null||result==null||result.Mode!=panel.Mode){
+            panel.Summary.Text=error is IOException?error.Message:"Could not check the local settings. Check Lichii Graphics and try again.";
+            panel.Summary.Foreground=Amber;
+        }else{
+            panel.Preview=result;
+            panel.Summary.Text=result.Summary;
+            panel.Summary.Foreground=White;
+        }
+        ShowPart(panel.Apply,panel.Preview==null||!panel.Preview.Ready);
+    }
+    void RefreshStreamPanel(){
+        var panel=streamPanel;
+        if(panel==null||page!=1||diskStopped)return;
+        bool enabled=!busy&&!streamChecking&&!checkingLaunch;
+        panel.Refresh.IsEnabled=enabled;
+        panel.Apply.IsEnabled=enabled&&panel.CanApply;
+        if(!enabled||panel.Checked)return;
+        panel.Checked=true;panel.Preview=null;
+        ShowPart(panel.Apply,true);
+        panel.Apply.IsEnabled=panel.Refresh.IsEnabled=false;
+        panel.Summary.Text="Checking local Streamline files and settings…";panel.Summary.Foreground=Muted;
+        var worker=new System.ComponentModel.BackgroundWorker();
+        streamChecking=true;
+        worker.DoWork+=delegate(object sender,System.ComponentModel.DoWorkEventArgs e){
+            e.Result=RendererFG.PreviewStream(panel.Mode);
+        };
+        worker.RunWorkerCompleted+=delegate(object sender,System.ComponentModel.RunWorkerCompletedEventArgs e){
+            worker.Dispose();streamChecking=false;
+            if(IsDisposed||Disposing||diskStopped)return;
+            if(e.Error!=null&&Game.DiskFault(e.Error)){HaltMonitoring();return;}
+            if(page!=1)return;
+            if(streamPanel==panel&&panel.Checked)StreamResult(panel,e.Error==null?(RendererFG.StreamPreview)e.Result:null,e.Error);
+            // Compare against the latest renderer read before enabling a
+            // completed action, including settings changes during the check.
+            try{UpdateLaunchers();}
+            catch(Exception ex){if(Game.DiskFault(ex))HaltMonitoring();else Notify(ex.Message);}
+        };
+        worker.RunWorkerAsync();
+    }
     TextBlock longshotStatus;
-    Button longshotAction,longshotRepair,longshotPlay;
+    Button longshotAction,longshotRepair,longshotPlay,longshotLauncher;
+    int shotGeneration;
+    sealed class ShotSnapshot {
+        internal string Text="",Renderer;
+        internal bool Pending,Ready,Found,Open,Restore,Repair;
+    }
+    void ShowShot(ShotSnapshot state){
+        longshotStatus.Text=state.Text;
+        ShowPart(longshotRepair,state.Repair&&!state.Pending);
+        ShowPart(longshotPlay,state.Found);
+        longshotPlay.IsEnabled=!busy&&!state.Pending&&!state.Open&&state.Ready;
+        longshotLauncher.IsEnabled=!busy&&!state.Pending;
+        longshotRepair.IsEnabled=!busy&&!state.Open;
+        string action=state.Pending?"Cancel change":"Restore backup";
+        ((TextBlock)((StackPanel)longshotAction.Content).Children[0]).Text=action;
+        AutomationProperties.SetName(longshotAction,action);
+        ShowPart(longshotAction,state.Pending||state.Restore);
+        longshotAction.IsEnabled=!busy&&(state.Pending||!state.Open);
+    }
+    void InvalidateShot(){
+        shotGeneration++;
+        nextShot=DateTime.MinValue;
+        shotReady=false;
+        if(page==1&&longshotStatus!=null)ShowShot(new ShotSnapshot{Text="Checking Longshot…"});
+    }
     void LongshotControls(){
+        shotGeneration++;
         longshotStatus=null;longshotAction=null;
-        if(!File.Exists(Longshot.Index)&&!File.Exists(Longshot.LauncherPath))return;
+        if(!ReportAvailable(LongshotReport))return;
         var p=Stack();Put(globalBody,Box(p,22,Gradient("#232037","#171B26")));Gap(globalBody,22);
         Put(p,Heading("Longshot","\uE7FC"));Gap(p,10);
         longshotStatus=Put(p,Txt("Checking the default profile…",14,Purple));
-        Gap(p,8);Put(p,Txt(!Hardware.Current.Legacy?"Use Open Launcher to manage game versions. Restore any RTX 30 trial before switching to native graphics.":Longshot.HasLayer?"Close Insert to resume DLSS FG. For 240 FPS from 60 base, use V-Sync Off in Display. This can cause tearing.":"The game may request 4× while the mod applies 2×. Check output with Insert closed.",13,Muted));
+        Gap(p,8);Put(p,Txt(!Hardware.Current.Legacy?"Use Open Launcher to manage game versions. Restore any RTX 30 trial before switching to native graphics.":Longshot.HasLayer?"Use fixed 4× in Longshot and Follow game in MFG Unlocker. Close menus to check the output. V-Sync Off can cause tearing.":"The game may request 4× while the mod applies 2×. Check output with menus closed.",13,Muted));
         Gap(p,12);
         var actions=Put(p,new WrapPanel());
         longshotPlay=Put(actions,Btn("Play Longshot","\uE768",()=>RunLongshot(false),true));
         longshotPlay.Margin=new Thickness(0,0,9,0);
-        var openLauncher=Put(actions,Btn("Open Launcher",null,()=>RunLongshot(true)));
-        openLauncher.Margin=new Thickness(0,0,9,0);
+        longshotLauncher=Put(actions,Btn("Open Launcher",null,()=>RunLongshot(true)));
+        longshotLauncher.Margin=new Thickness(0,0,9,0);
         longshotRepair=Put(actions,Btn("Restore Streamline",null,()=>{
             if(busy||checkingLaunch||diskStopped)return;
             if(Ask("Back up this profile and switch the NGX trial back to Streamline with fixed 4× requested? The runtime can limit output.","Restore Streamline")){
                 WithFreshGpu(delegate{
                     new Longshot().Repair(false);
                     Notify("Streamline restored. Check actual output after launching.");
+                    InvalidateShot();
                     UpdateLaunchers();
                 });
             }
@@ -919,49 +1571,120 @@ partial class Deck {
                     game.Restore();Notify("Longshot trial removed.");
                 }
             }
+            InvalidateShot();
             UpdateLaunchers();
         }));
         longshotAction.HorizontalAlignment=HorizontalAlignment.Left;
+        ShowShot(new ShotSnapshot{Text="Checking the default profile…"});
     }
     void RunLongshot(bool window){
         if(DateTime.UtcNow-lastLaunch<TimeSpan.FromSeconds(3)||busy||diskStopped)return;
+        if(Longshot.Queued()){
+            if(page!=1)Navigate(1);
+            Notify("A Longshot change is queued. Check its status in Launchers.");return;
+        }
+        if(!window&&LaunchHeld(PlayShelf.LongshotKey,null))return;
         WithFreshGpu(delegate{
             lastLaunch=DateTime.UtcNow;
-            Notify(Longshot.Launch(window));
+            string renderer;
+            string result=Longshot.Launch(window,out renderer);
+            if(!window&&!result.StartsWith("Launcher only."))SentToStore(null,lastLaunch,renderer);
+            InvalidateShot();Notify(result);
         });
     }
     Dictionary<string,string> launcherApps=new Dictionary<string,string>();
     bool appsLoaded,readingApps;
+    bool autoAppRead;
+    DateTime nextAppCheck;
     int appGeneration;
     StackPanel appButtons;
-    void ReadApps(bool refresh){
-        if(busy||diskStopped||readingApps||appsLoaded&&!refresh)return;
+    WrapPanel playApps;
+    bool MayRefreshApps(){
+        if(homePreview||busy||diskStopped||checkingLaunch||polling||WatchPlaying||timeline.HasActive||timeline.Waiting||!Visible||!Enabled||
+           WindowState==Forms.FormWindowState.Minimized||finder!=null||OwnedForms.Length!=0||
+           openMenu!=null&&openMenu.IsOpen||DateTime.UtcNow-lastLaunch<TimeSpan.FromSeconds(12))return false;
+        Panel panel=page==PlayPage&&!resultsOpen?(Panel)playApps:page==1?appButtons:null;
+        return panel!=null&&panel.Parent==globalBody&&!panel.IsKeyboardFocusWithin&&!panel.IsMouseOver;
+    }
+    void RefreshAppsWhenDue(){
+        if(!readingApps&&DateTime.UtcNow>=nextAppCheck&&MayRefreshApps())ReadApps(true,true);
+    }
+    bool AppScope(int generation,string[] scope){
+        return generation==appGeneration&&scope.SequenceEqual(drives,StringComparer.OrdinalIgnoreCase);
+    }
+    // Only replace the shortcut catalog after a complete pass in the same
+    // drive scope. Reuse the original controls when no target changed.
+    bool AcceptAppRefresh(Dictionary<string,string> fresh,bool idle,DateTime now){
+        if(!idle||fresh==null){
+            nextAppCheck=now.AddSeconds(idle?30:10);
+            return false;
+        }
+        nextAppCheck=now.AddSeconds(90);
+        bool changed=!appsLoaded||!LaunchPadApps.Same(launcherApps,fresh);
+        appsLoaded=true;
+        if(changed){
+            var before=StandardLichiiPath();
+            launcherApps=fresh;
+            if(!String.Equals(before,StandardLichiiPath(),StringComparison.OrdinalIgnoreCase))InvalidateFourSummary();
+        }
+        return changed;
+    }
+    void ReadApps(bool refresh,bool automatic=false){
+        if(busy||diskStopped||appsLoaded&&!refresh)return;
+        if(readingApps){
+            // Explicit refreshes can join an in-flight periodic read.
+            if(!automatic&&(refresh||!appsLoaded))autoAppRead=false;
+            return;
+        }
         int generation=appGeneration;
         var scope=drives.ToArray();
-        readingApps=true;
+        readingApps=true;autoAppRead=automatic;
         var worker=new System.ComponentModel.BackgroundWorker();
-        worker.DoWork+=delegate(object sender,System.ComponentModel.DoWorkEventArgs e){e.Result=LaunchPadApps.Find(null,scope);};
+        worker.DoWork+=delegate(object sender,System.ComponentModel.DoWorkEventArgs e){e.Result=LaunchPadApps.Find(null,scope,automatic);};
         worker.RunWorkerCompleted+=delegate(object sender,System.ComponentModel.RunWorkerCompletedEventArgs e){
             worker.Dispose();readingApps=false;
+            bool background=autoAppRead;
+            autoAppRead=false;
             if(IsDisposed||Disposing||diskStopped)return;
             if(e.Error!=null&&Game.DiskFault(e.Error)){HaltMonitoring();return;}
-            if(generation!=appGeneration){
-                if(!busy&&Visible&&(page==1||updatePicker!=null||finder!=null))ReadApps(true);
+            if(!AppScope(generation,scope)){
+                if(background){nextAppCheck=DateTime.MinValue;return;}
+                if(!busy&&Visible&&(page==1||page==PlayPage||page==HealthPage||updatePicker!=null||finder!=null))ReadApps(true);
                 return;
             }
-            appsLoaded=true;
-            launcherApps=e.Error==null?(Dictionary<string,string>)e.Result:new Dictionary<string,string>();
-            if(e.Error!=null)Notify("Could not read local shortcuts. Reopen Launchers to retry.");
-            if(page==1&&appButtons!=null)FillApps();
+            var fresh=e.Error==null?(Dictionary<string,string>)e.Result:null;
+            bool changed=AcceptAppRefresh(fresh,!background||MayRefreshApps(),DateTime.UtcNow);
+            if(background&&!changed)return;
+            if(e.Error!=null)Notify("Could not read local shortcuts. FrameDeck will retry.");
+            if(page==1&&appButtons!=null){
+                FillApps();
+                if(changed&&fourSetup!=null&&!fourRepairing){
+                    fourRequested=true;
+                    UpdateFourSetup();
+                }
+            }
+            if(page==PlayPage&&refreshHome!=null)refreshHome();
+            if(page==HealthPage&&refreshHealthRows!=null)refreshHealthRows();
             if(updatePicker!=null)updatePicker();
             if(updateFinder!=null)updateFinder();
         };
         worker.RunWorkerAsync();
     }
-    void OpenApp(KeyValuePair<string,string> item,Game game=null){
+    void OpenApp(KeyValuePair<string,string> item,Game game=null,HealthEntry entry=null,GameOffer offer=null){
         if(DateTime.UtcNow-lastLaunch<TimeSpan.FromSeconds(2)||diskStopped||busy||checkingLaunch)return;
-        if(game!=null&&(Selected!=game||page!=0||LaunchPadApps.Picker(game)!=item.Key))return;
+        if(fourRepairing&&(item.Key=="Lichii"||item.Key==LaunchPadApps.HomeMenu||item.Key=="Eden")){
+            Notify("Wait for Lichii 4× to finish checking both copies.");return;
+        }
+        if(entry!=null){
+            if(!entry.Ready(this,game,false)||item.Key!=entry.Picker||item.Value!=entry.File)return;
+        }else if(game!=null&&(page!=PlayPage&&(Selected!=game||page!=0)||!games.Contains(game)||LaunchPadApps.Picker(game)!=item.Key))return;
+        bool manual=page==0&&offer==null;
+        if(game!=null&&entry==null){
+            if(offer==null)offer=new GameOffer(this,game,null,item);
+            if(!offer.Ready(this,game,false,manual)){Notify("Check the updated setup before opening the launcher.");return;}
+        }
         var request=BeginLaunch("Checking "+item.Key+"…");
+        int generation=appGeneration;
         var scope=drives.ToArray();
         var worker=new System.ComponentModel.BackgroundWorker();
         worker.DoWork+=delegate(object sender,System.ComponentModel.DoWorkEventArgs e){e.Result=LaunchPadApps.Find(item.Key,scope);};
@@ -973,6 +1696,13 @@ partial class Deck {
             if(!allowed||game!=null&&(!games.Contains(game)||LaunchPadApps.Picker(game)!=item.Key))return;
             try{
                 if(e.Error!=null)throw new IOException("Could not verify the shortcut. Check the launcher installation.");
+                if(entry!=null&&LaunchHeld(entry.Row.Key,entry.Row.Build))return;
+                if(!AppScope(generation,scope)||!LaunchPadApps.Matches(item,launcherApps))
+                    throw new IOException("Launcher or library selection changed. Review the refreshed shortcuts.");
+                if(entry!=null?!entry.Ready(this,game,false):
+                    game!=null&&!offer.Ready(this,game,false,manual)){
+                    Notify("Setup changed. Review "+game.Name+" before opening the launcher.");return;
+                }
                 LaunchPadApps.Open(item,(Dictionary<string,string>)e.Result);
                 lastLaunch=DateTime.UtcNow;
                 Notify(game==null?"Opening "+item.Key+"…":"Choose "+game.Name+" in "+item.Key+".");
@@ -1019,7 +1749,7 @@ partial class Deck {
             var group=groups.FirstOrDefault(g=>LauncherName(g.Key)==name);
             bool available=launcherApps.TryGetValue(name,out file);
             var content=Stack();
-            Put(content,Txt(name,16,White,true));
+            Put(content,Txt(StandardAppLabel(name),16,White,true));
             if(group!=null){
                 string store=group.Key;
                 var browse=Put(content,Btn("View "+group.Count()+(group.Count()==1?" game":" games")+"  ›",null,()=>ShowStore(store),false,true));
@@ -1028,6 +1758,16 @@ partial class Deck {
                 browse.HorizontalAlignment=HorizontalAlignment.Left;
                 AutomationProperties.SetName(browse,"Browse "+store+" games");
                 if(AutomationProperties.GetName(browse)==focus)restore=browse;
+            }else if(streamPanel!=null&&(name=="Lichii"||name=="Switch Home Menu")){
+                var jump=Put(content,Btn("Streamline setup  ›",null,()=>{
+                    if(page!=1||streamPanel==null)return;
+                    if(streamPanel.Refresh.IsEnabled)streamPanel.Refresh.Focus();
+                    streamPanel.Card.BringIntoView();
+                },false,true));
+                jump.Padding=new Thickness(0,3,5,2);jump.MinHeight=24;jump.Foreground=Purple;
+                jump.HorizontalAlignment=HorizontalAlignment.Left;
+                AutomationProperties.SetName(jump,"Streamline setup for "+name);
+                if(AutomationProperties.GetName(jump)==focus)restore=jump;
             }else{
                 Gap(content,4);Put(content,Txt("App shortcut",13,Muted));
             }
@@ -1042,14 +1782,32 @@ partial class Deck {
                 AutomationProperties.SetName(open,"Open "+name);
                 open.Tag=file;
                 if(AutomationProperties.GetName(open)==focus&&String.Equals(previous.Tag as string,file,StringComparison.OrdinalIgnoreCase))restore=open;
-                DockPanel.SetDock(open,System.Windows.Controls.Dock.Right);Put(header,open);
+                FrameworkElement launch=open;
+                if((name=="Lichii"||name==LaunchPadApps.HomeMenu)&&ReportAvailable(RendererMonitor.Portable)&&RendererFG.OfferFour(Hardware.Current)){
+                    bool menu=name==LaunchPadApps.HomeMenu;
+                    var options=Stack();
+                    Button direct=null;
+                    direct=Btn("Open 4×",null,()=>{
+                        if(page!=1||finder!=null||appButtons==null||!appButtons.IsAncestorOf(direct)||
+                            !direct.IsEnabled||!AllowTrayPortable()||fourInterrupted||!RendererFG.OfferFour(Hardware.Current))return;
+                        if(menu)OpenPortableMenu();else OpenLichiiFour();
+                    },true,true,"Open the selected FrameDeck library and request DLSS-G. The standard shortcut stays unchanged.");
+                    direct.IsEnabled=!busy&&!diskStopped;
+                    AutomationProperties.SetName(direct,"Request 4× for "+name);
+                    if(AutomationProperties.GetName(direct)==focus)restore=direct;
+                    Put(options,direct);
+                    open.Margin=new Thickness(0,4,0,0);
+                    Put(options,open);
+                    launch=options;
+                }
+                DockPanel.SetDock(launch,System.Windows.Controls.Dock.Right);Put(header,launch);
             }
             content.VerticalAlignment=VerticalAlignment.Center;Put(header,content);
             var tile=Put(grid,Box(header,17));tile.Margin=new Thickness(6,0,6,12);
         }
         if(restore!=null&&finder==null)restore.Focus();
     }
-    void LaunchPad(){
+    Button LaunchPad(){
         var row=Put(globalBody,new DockPanel());
         bool ready=inventoryLoaded&&drives.Count!=0;
         string label=WatchingStores?"View non-Steam games":!ready?"Manage libraries":browseDrives.Length!=0?"Refresh games":"Find games";
@@ -1064,70 +1822,547 @@ partial class Deck {
             "Choose your drives and select Include non-Steam games to browse them here."));
         Gap(globalBody,16);
         appButtons=Put(globalBody,Stack());
-        ReadApps(true);FillApps();
+        ReadApps(true);
         Gap(globalBody,10);
+        return refresh;
+    }
+    void OpenLichiiFour(){StartPortable(false);}
+    void OpenPortableMenu(){StartPortable(true);}
+    // Accept only an explicit file drop, never text or an auto-converted
+    // shell object. The ordinary helper locks and rechecks the final path.
+    internal static DragDropEffects PortableEffect(DragDropEffects allowed){
+        return (allowed&DragDropEffects.Link)!=0?DragDropEffects.Link:
+            (allowed&DragDropEffects.Copy)!=0?DragDropEffects.Copy:DragDropEffects.None;
+    }
+    internal static string DroppedPortableFile(IDataObject data,bool build=false){
+        if(data==null||!data.GetDataPresent(DataFormats.FileDrop,false))return null;
+        var paths=data.GetData(DataFormats.FileDrop,false) as string[];
+        if(paths==null||paths.Length!=1)return null;
+        return (build?RendererFG.FourBuild.CandidateName(paths[0]):RendererFG.FourGamePath(paths[0]))?paths[0]:null;
+    }
+    void AllowPortableDrop(Button button,Func<bool> attached,bool build=false){
+        button.AllowDrop=true;
+        string tip=build?"Choose or drop one portable lichii.exe or ZIP to check it. Switching requires confirmation.":
+            "Drop one XCI, NSP or NRO here to play it in Lichii 4×.";
+        button.ToolTip=tip;
+        AutomationProperties.SetHelpText(button,tip);
+        Func<bool> ready=()=>!homePreview&&Visible&&button.IsEnabled&&button.IsVisible&&finder==null&&
+            attached()&&!busy&&!checkingLaunch&&!diskStopped&&!fourRepairing&&!fourPicking&&!fourOpening&&
+            (build?!fourChecking&&!fourInterrupted&&RendererFG.SupportsFour(Hardware.Current):
+                RendererFG.OfferFour(Hardware.Current)&&DateTime.UtcNow-lastLaunch>=TimeSpan.FromSeconds(2));
+        DragEventHandler handle=delegate(object sender,DragEventArgs e){
+            e.Handled=true;e.Effects=DragDropEffects.None;
+            bool drop=e.RoutedEvent==W.DragDrop.DropEvent;
+            try{
+                var effect=PortableEffect(e.AllowedEffects);
+                if(effect==DragDropEffects.None||!ready()||!e.Data.GetDataPresent(DataFormats.FileDrop,false))return;
+                if(!drop){e.Effects=effect;return;}
+                var title=DroppedPortableFile(e.Data,build);
+                if(!ready()||!AllowPortablePlay())return;
+                if(title==null){Notify(tip);return;}
+                e.Effects=effect;
+                if(build)ReviewFourBuild(title,null);
+                else StartPortable(false,title);
+            }catch(Exception ex){
+                if(Game.DiskFault(ex))HaltMonitoring();
+                if(drop)Notify(build?"The drop could not be read. Choose Check a build instead.":"The drop could not be read. Choose Play a file instead.");
+            }
+        };
+        button.DragEnter+=handle;button.DragOver+=handle;button.Drop+=handle;
+    }
+    bool fourPicking;
+    void PortableProblem(string reason){
+        if(IsDisposed||Disposing)return;
+        if(Visible&&WindowState!=Forms.FormWindowState.Minimized)Notify(reason);
+        else{
+            bool prior=fourPicking;
+            fourPicking=true;
+            try{Forms.MessageBox.Show(reason,"FrameDeck · Lichii 4×",Forms.MessageBoxButtons.OK,Forms.MessageBoxIcon.Warning);}
+            finally{fourPicking=prior;}
+        }
+    }
+    void PickPortableGame(){PickPortableGame(false);}
+    void PickPortableGame(bool shortcut){
+        if(homePreview||!AllowPortablePlay())return;
+        string title=null;
+        fourPicking=true;
+        try{
+            using(var picker=new Forms.OpenFileDialog{Title=shortcut?"Choose a game to add to your desktop with Lichii 4×":"Play a game in Lichii 4×",
+                Filter="Switch game or homebrew|*.xci;*.nsp;*.nro",RestoreDirectory=true,DereferenceLinks=false,
+                Multiselect=false,CheckFileExists=true}){
+                if((Visible?picker.ShowDialog(this):picker.ShowDialog())==Forms.DialogResult.OK)title=picker.FileName;
+            }
+        }catch(Exception ex){
+            if(Game.DiskFault(ex))HaltMonitoring();
+            PortableProblem("The game picker could not open the file. Check the drive and try again.");
+            return;
+        }finally{fourPicking=false;}
+        if(title==null)return;
+        if(shortcut){SavePortableLink(title);return;}
+        if(!AllowPortablePlay()||DateTime.UtcNow-lastLaunch<TimeSpan.FromSeconds(2)){
+            PortableProblem("Lichii 4× is unavailable or FrameDeck is busy. Check Launchers before trying again.");
+            return;
+        }
+        StartPortable(false,title);
+    }
+    void SavePortableLink(string title,bool library=false){
+        if(homePreview||!Visible||page!=1||fourChecking||fourInterrupted||!AllowPortablePlay())return;
+        fourPicking=true;
+        try{
+            Action recheck=delegate{
+                if(IsDisposed||Disposing||diskStopped||!Visible||page!=1||busy||checkingLaunch||fourRepairing||fourOpening||
+                    fourChecking||fourInterrupted||!RendererFG.OfferFour(Hardware.Current)||!ReportAvailable(RendererMonitor.Portable))
+                    throw new IOException("The portable setup changed. Check Launchers and try again.");
+            };
+            string app=typeof(Deck).Assembly.Location;
+            if(library){
+                RendererFG.SaveFourLibraryShortcut(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),app,recheck);
+                Notify("Open Lichii 4x - FrameDeck on your desktop for the selected library. Keep FrameDeck.exe in this folder.");
+            }else if(title==null){
+                RendererFG.SaveFourSendTo(Environment.GetFolderPath(Environment.SpecialFolder.SendTo),app,recheck);
+                Notify("Right-click a game → Show more options → Send to → Lichii 4x. Remove the shortcut in shell:sendto.");
+            }else{
+                RendererFG.SaveFourShortcut(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),app,title,recheck);
+                Notify("Desktop shortcut created. It will check Lichii 4× before opening your game.");
+            }
+        }catch(Exception ex){
+            if(Game.DiskFault(ex))HaltMonitoring();
+            PortableProblem(ex is IOException?ex.Message:"Unable to save the shortcut. Check the local paths and Windows shortcut support.");
+        }finally{fourPicking=false;}
+    }
+    void StartPortable(bool menu){StartPortable(menu,null);}
+    void PortableResult(bool menu,int code,long revision,string activity=null){
+        if(diskStopped||revision!=noticeRevision||busy||checkingLaunch||page!=1&&page!=PlayPage)return;
+        bool sent=code==0;
+        string message=sent?(activity??(menu?"Home Menu 4× launch sent.":"Lichii 4× launch sent.")+" Check measured output during play."):
+            code<0?"Lichii 4× launch still unconfirmed. Check the renderer before retrying.":
+            "Could not open Lichii 4×. Check your library and build.";
+        InvalidateFourSummary();
+        ReadFourSummary();
+        NotifyLink(message,code<0||sent?"Renderer report":"Check library and build",()=>{
+            if(!AllowTrayPortable()){Notify("Lichii 4× is busy or unavailable. Check Launchers.");return;}
+            if(code>0)ShowFourLibraryOptions();
+            else ShowReport(RendererMonitor.Portable);
+        });
+    }
+    void StartPortable(bool menu,string title){
+        if(busy||checkingLaunch||diskStopped||fourOpening||fourPicking||DateTime.UtcNow-lastLaunch<TimeSpan.FromSeconds(2))return;
+        if(fourRepairing){Notify("Wait for Lichii 4× to finish checking both copies.");return;}
+        if(!ReportAvailable(RendererMonitor.Portable)){
+            Notify("Lichii 4× unavailable. Check the package in Launchers.");
+            return;
+        }
+        if(homePreview)return;
+        var hardware=Hardware.Current;
+        if(!RendererFG.OfferFour(hardware)){
+            OpenPortableReport();
+            Notify(RendererFG.FourAdvice(hardware));
+            return;
+        }
+        string progress=title!=null?"Checking Lichii 4× and opening your game…":menu?"Checking Lichii 4× and opening Home Menu…":"Checking Lichii 4× and opening your selected library…";
+        try{
+            var args=menu?RendererFG.FourMenu:RendererFG.FourLaunch;
+            if(title!=null)args+=" "+RendererFG.FourArgument(title);
+            var child=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+                typeof(Deck).Assembly.Location,args){UseShellExecute=false});
+            if(child==null)throw new IOException("Could not start the check.");
+            // Watch only the short-lived FrameDeck helper. The emulator owns
+            // its own lifetime. A slow helper is left alone.
+            FourOpening(true);
+            long revision=noticeRevision;
+            string activity=null;
+            var worker=new System.ComponentModel.BackgroundWorker();
+            worker.DoWork+=delegate(object sender,System.ComponentModel.DoWorkEventArgs e){
+                using(child)e.Result=child.WaitForExit(30000)?child.ExitCode:-1;
+                if((int)e.Result!=0)return;
+                // Newer editions can confirm that the selected UI actually
+                // opened. Older copies still report only the helper handoff.
+                try{
+                    var ports=RendererFG.CurrentPorts();
+                    if(ports.Separate)return;
+                    var watch=System.Diagnostics.Stopwatch.StartNew();
+                    while(watch.ElapsedMilliseconds<5000){
+                        if(diskStopped||IsDisposed)return;
+                        string root,note;
+                        var state=LichiiActivity.Find(ports,out root,out note);
+                        activity=state==null?null:state.AtLaunch(menu||title!=null);
+                        if(activity!=null)activity+=note;
+                        if(activity!=null&&(state.Phase>=4||state.Phase==2))break;
+                        System.Threading.Thread.Sleep(250);
+                    }
+                }catch(Exception ex){activity=null;if(Game.DiskFault(ex))throw;}
+            };
+            worker.RunWorkerCompleted+=delegate(object sender,System.ComponentModel.RunWorkerCompletedEventArgs e){
+                worker.Dispose();
+                if(IsDisposed||Disposing)return;
+                FourOpening(false);
+                if(e.Error!=null&&Game.DiskFault(e.Error)){HaltMonitoring();return;}
+                bool current=revision==noticeRevision;
+                if(current&&view!=null&&Get<TextBlock>("notice").Text==progress){Notify("");revision=noticeRevision;}
+                if(diskStopped)return;
+                UpdateFourSetup();
+                if(current)PortableResult(menu,e.Error==null?(int)e.Result:-1,revision,activity);
+            };
+            try{worker.RunWorkerAsync();}
+            catch{worker.Dispose();child.Dispose();FourOpening(false);throw;}
+            lastLaunch=DateTime.UtcNow;
+            if(view!=null&&Visible)Notify(progress);
+            revision=noticeRevision;
+        }catch(Exception ex){PortableProblem(ex.Message);}
+    }
+    const int LongshotReport=-1;
+    bool ReportAvailable(int index){
+        if(diskStopped)return false;
+        if(index==RendererMonitor.Portable)return homePreview?previewPortable:RendererFG.HasFour;
+        if(homePreview)return previewReports.Contains(index);
+        if(index==LongshotReport)return File.Exists(Longshot.Index)||File.Exists(Longshot.LauncherPath);
+        return RendererFG.Present(index==RendererMonitor.Vodka);
+    }
+    static string ReportName(int index){
+        return index==LongshotReport?"Longshot":index==RendererMonitor.Standard?"Lichii · Standard":
+            index==RendererMonitor.Vodka?"VODKA · GTA":RendererMonitor.Title(index);
+    }
+    TextBlock ReportField(int index){
+        return index==LongshotReport?longshotStatus:index==RendererMonitor.Portable?fourReading:launcherReading[index];
+    }
+    // A pending shortcut scan can insert several rows above the report.
+    // Preserve the requested location only until the next user navigation.
+    FrameworkElement launcherAnchor;
+    double requestedOffset;
+    void TrackLauncherPosition(ScrollViewer scroll){
+        scroll.PreviewMouseWheel+=delegate{launcherAnchor=null;};
+        view.PreviewMouseDown+=delegate{launcherAnchor=null;};
+        view.PreviewTouchDown+=delegate{launcherAnchor=null;};
+        scroll.PreviewKeyDown+=delegate{launcherAnchor=null;};
+        view.GotKeyboardFocus+=delegate(object sender,KeyboardFocusChangedEventArgs e){
+            if(e.NewFocus!=launcherAnchor)launcherAnchor=null;
+        };
+        scroll.ScrollChanged+=delegate(object sender,ScrollChangedEventArgs e){
+            if(launcherAnchor==null||e.OriginalSource!=scroll)return;
+            if(e.ExtentHeightChange!=0||e.ViewportHeightChange!=0)PositionLauncher(scroll);
+            else if(Math.Abs(scroll.VerticalOffset-requestedOffset)>1)launcherAnchor=null;
+        };
+    }
+    void PositionLauncher(ScrollViewer scroll){
+        if(page!=1||diskStopped||launcherAnchor==null||!globalBody.IsAncestorOf(launcherAnchor)){
+            launcherAnchor=null;return;
+        }
+        var y=launcherAnchor.TranslatePoint(new System.Windows.Point(),globalBody).Y;
+        requestedOffset=Math.Max(0,Math.Min(scroll.ScrollableHeight,y-Math.Min(88,scroll.ViewportHeight/4)));
+        if(Math.Abs(scroll.VerticalOffset-requestedOffset)>1)scroll.ScrollToVerticalOffset(requestedOffset);
+    }
+    void RevealLauncher(FrameworkElement target){
+        var scroll=Get<ScrollViewer>("globalPage");
+        launcherAnchor=null;
+        target.Focus();
+        scroll.UpdateLayout();
+        if(page!=1||busy||checkingLaunch||diskStopped||!globalBody.IsAncestorOf(target))return;
+        launcherAnchor=target;
+        PositionLauncher(scroll);
+    }
+    void ShowPortableSection(string key){
+        if(!LaunchPadApps.IsSection(key)||busy||checkingLaunch||diskStopped||!ReportAvailable(RendererMonitor.Portable))return;
+        if(page!=1||fourSetup==null)Navigate(1);
+        FrameworkElement target=key==LaunchPadApps.PortableUpdates?
+            (fourImport!=null&&currentLibrary?(FrameworkElement)fourImport:fourUpdates):fourSetup;
+        if(page!=1||target==null||diskStopped||busy||checkingLaunch||!globalBody.IsAncestorOf(target))return;
+        target.Focusable=true;
+        AutomationProperties.SetHelpText(target,key);
+        RevealLauncher(target);
+    }
+    void ShowReport(int index){
+        if(busy||checkingLaunch||diskStopped)return;
+        if(page!=1)Navigate(1);
+        if(diskStopped)return;
+        var field=ReportField(index);
+        if(field==null){Notify(ReportName(index)+" report unavailable. Check the installation on Launchers.");return;}
+        field.Focusable=true;
+        AutomationProperties.SetHelpText(field,ReportName(index)+" renderer report");
+        field.UpdateLayout();
+        if(page!=1||diskStopped||busy||checkingLaunch||ReportField(index)!=field)return;
+        RevealLauncher(field);
+    }
+    void ReportLinks(WrapPanel links,Button apps){
+        if(fourReading==null&&longshotStatus==null&&launcherReading.All(x=>x==null))return;
+        links.Margin=new Thickness(0,0,0,12);
+        var caption=Put(links,Txt("Jump to",13,Muted));
+        caption.VerticalAlignment=VerticalAlignment.Center;caption.Margin=new Thickness(0,0,10,4);
+        var shortcut=Put(links,Btn("Your apps",null,()=>{
+            if(page!=1||diskStopped||busy||links.Parent!=globalBody)return;
+            RevealLauncher(apps);
+        },false,true));
+        shortcut.Margin=new Thickness(0,0,6,4);
+        AutomationProperties.SetName(shortcut,"Jump to launcher shortcuts");
+        foreach(int index in new[]{LongshotReport,RendererMonitor.Portable,RendererMonitor.Standard,RendererMonitor.Vodka}){
+            if(ReportField(index)==null)continue;
+            string name=ReportName(index);
+            var button=Put(links,Btn(name,null,()=>{
+                if(page==1&&links.Parent==globalBody)ShowReport(index);
+            },false,true,"Jump to "+name+" report"));
+            button.Margin=new Thickness(0,0,6,4);
+            AutomationProperties.SetName(button,"Jump to "+name+" report");
+        }
     }
     void LauncherPage(){
+        launcherAnchor=null;
+        launcherGeneration++;
+        streamPanel=null;
+        fourTrend=fourReading=fourSetup=fourUpdates=fourUpdateStatus=fourRecap=null;
+        fourChart=null;chartRevision=-1;
+        fourRefresh=fourRepair=fourRecover=fourBuildPicker=fourDesktop=fourSendTo=null;
+        fourBuilds=null;fourInterrupted=false;
+        fourHelp=null;fourPlay=fourLinks=null;fourLinksToggle=fourLibraryShortcut=null;
+        fourStandard=fourLibrary=fourVersion=fourImport=null;
+        fourRequested=false;
         GlobalTitle("Launchers","View games in your library or open a launcher directly. Press Ctrl + K to search both.");
         if(diskStopped){Put(globalBody,Txt("Monitoring stopped after a disk error. Review drives before trying again.",14,Amber));return;}
+        var links=Put(globalBody,new WrapPanel());
         LongshotControls();
-        LaunchPad();
+        if(ReportAvailable(RendererMonitor.Portable))PortablePanel();
+        LauncherList(links);
+    }
+    void PortablePanel(){
+            var four=Stack();
+            Put(globalBody,Box(four,24));
+            Put(four,CopyBlock("Lichii 4×","DLSS Frame Generation   ·   RTX 3080   ·   Experimental"));
+            Gap(four,10);
+            RendererFG.PortPlan plan=null;
+            if(!homePreview)try{plan=RendererFG.CurrentPorts();}
+            catch(Exception ex){
+                if(Game.DiskFault(ex)){HaltMonitoring();return;}
+                Put(four,Txt("Cannot read Lichii 4× release settings. Check local file access.",13,Amber));
+            }
+            var current=plan==null?null:plan.Proposed;
+            LibraryChoice(four,current,use=>ChangeLibrary(current,use));
+            VersionChoice(four,plan,pin=>ChangeVersion(plan,pin));
+            FourPlayControls(four);
+            Divider(four,14);
+            fourReading=Fact(four,"Renderer report","Reading the selected library’s log…",Purple);
+            fourReading.MaxWidth=470;
+            fourTrend=Put(four,Txt("",13,White));
+            fourTrend.Margin=new Thickness(0,10,0,0);
+            ShowPart(fourTrend,false);
+            fourChart=Put(four,Stack());
+            fourRecap=Put(four,Txt("",13,White));
+            fourRecap.Margin=new Thickness(0,12,0,0);
+            AutomationProperties.SetHelpText(fourRecap,"Latest continuous measured stretch in memory. Gaps start a new sample. Clear recent games to remove.");
+            UpdateFourChart(DateTime.UtcNow);
+            Divider(four,14);
+            Put(four,Txt("Files and recovery",14,White,true));
+            Gap(four,6);
+            fourSetup=Put(four,Txt("Waiting to check the portable package…",13,Muted,true));
+            fourRequested=true;
+            Gap(four,12);
+            var actions=Put(four,new WrapPanel());
+            var report=fourReading;
+            Func<bool> attached=()=>page==1&&report==fourReading&&globalBody.IsAncestorOf(actions);
+            fourRefresh=Put(actions,Btn("Check files","\uE72C",()=>{
+                if(!attached()||fourChecking||busy||checkingLaunch||diskStopped)return;
+                fourRequested=true;
+                UpdateFourSetup(deep:true);
+            },false,true));
+            AutomationProperties.SetName(fourRefresh,"Check Lichii 4× files and recovery without opening the emulator");
+            fourRefresh.Margin=new Thickness(0,0,10,5);
+            fourRepair=Put(actions,Btn(currentLibrary?"Repair separate copies":"Repair copies",null,()=>{
+                if(attached()&&!fourChecking&&!busy&&!checkingLaunch&&!diskStopped&&!fourOpening)UpdateFourSetup(true);
+            },false,true,"Check both local copies and fill missing program files. No download or launch."));
+            AutomationProperties.SetName(fourRepair,"Repair missing Lichii 4× program and recovery files");
+            fourRepair.Margin=new Thickness(0,0,10,5);
+            var setup=fourSetup;
+            fourRecover=Put(actions,Btn("Recover from backup…",null,()=>{if(attached())RecoverPortable(setup);},false,true,
+                "Choose lichii.exe from another complete copy of the same reviewed portable build. Only missing program files are added."));
+            AutomationProperties.SetName(fourRecover,"Recover missing Lichii 4× files from another portable backup");
+            fourRecover.Margin=new Thickness(0,0,10,5);
+            Put(four,Txt("Close Lichii and Eden before repairs. Repair copies fills gaps in either folder. If both are missing a file, recover from another portable backup. Existing files and profiles stay in place.",13,Muted));
+            Divider(four,14);
+            fourBuildPicker=Btn("Check a build…",null,()=>{if(attached())RecoverPortable(setup,true);},false,true);
+            AllowPortableDrop(fourBuildPicker,attached,true);
+            fourUpdates=Put(four,Txt("Separate library updates",14,White,true));
+            Put(four,Pair(Txt(RendererFG.FourBuild.Guidance,13,Muted),fourBuildPicker));
+            fourUpdateStatus=Put(four,Txt("",13,White,true));
+            fourUpdateStatus.Margin=new Thickness(0,4,0,6);
+            BuildNotice(null);
+            Put(four,Txt(@"Drop a ZIP or lichii.exe on Check a build. FrameDeck also checks for lichii.zip or lichii.exe in %LOCALAPPDATA%\FrameDeck\Lichii4x.update. You choose when to switch.",13,Muted));
+            fourBuilds=Put(four,new WrapPanel());
+            ShowPart(fourBuilds,false);
+            Gap(globalBody,16);
+    }
+    void LauncherList(WrapPanel links){
+        var apps=LaunchPad();
         foreach(bool gta in new[]{true,false}){
             int i=gta?0:1;
             launcherConfig[i]=launcherReading[i]=null;
-            if(!RendererFG.Present(gta))continue;
-            var p=Stack();Put(globalBody,Box(p,24));
+            if(!ReportAvailable(i))continue;
+            var p=Stack();var card=Put(globalBody,Box(p,24));
             var icon=Box(Glyph(gta?"\uE7FC":"\uE7F4",23,Purple),13,InkBrush("#302B46"),12);
             icon.Margin=new Thickness(0,0,14,0);
             var header=Put(p,new DockPanel());Put(header,icon);
-            Put(header,CopyBlock(gta?"Americas Launcher":"Lichii",gta?"GTA   ·   VODKA renderer":"Vulkan   ·   Integrated Lossless Scaling"));
+            Put(header,CopyBlock(gta?"Americas Launcher":fourReading==null?"Lichii":"Lichii · Standard",gta?"GTA   ·   VODKA renderer":"Vulkan   ·   NVIDIA Streamline and integrated LSFG"));
             Divider(p,17);
             launcherConfig[i]=Fact(p,"Configuration","Reading…");Gap(p,12);launcherReading[i]=Fact(p,"Renderer report","Waiting…",Purple);
             launcherConfig[i].MaxWidth=launcherReading[i].MaxWidth=470;
             string block=RendererFG.BlockReason(gta,Hardware.Current);
             if(block!=null){Gap(p,10);Put(p,Txt(block,13,Amber));}
+            var plan=RendererFG.StreamPlan(Hardware.Current);
+            bool streamBackup=false;
+            try{streamBackup=!gta&&RendererFG.StreamBackup(RuntimeSet.Home)!=null;}
+            catch(Exception ex){
+                if(Game.DiskFault(ex))throw;
+                Gap(p,12);Put(p,Txt("Lichii editing paused. "+ex.Message,13,Amber));Gap(globalBody,16);continue;
+            }
+            if(!gta&&plan!=RendererFG.StreamMode.Unavailable){
+                Gap(p,12);
+                Put(p,Txt(plan==RendererFG.StreamMode.Adaptive?
+                    "Keep NVIDIA DLSS for supported games. This GPU can use Lichii’s integrated LSFG for a 240 FPS target.":
+                    "Native DLSS-G requires a supported game and a new session. Lichii can fall back to optical flow.",13,Muted));
+                Gap(p,10);
+                var panel=streamPanel=new StreamPanel{Mode=plan,Card=card};
+                panel.Refresh=Btn("Check again","\uE72C",()=>{
+                    if(panel!=streamPanel||streamChecking||checkingLaunch||busy||diskStopped)return;
+                    panel.Checked=false;
+                    ShowPart(panel.Apply,true);
+                    RefreshStreamPanel();
+                },false,true);
+                panel.Refresh.Margin=new Thickness(10,0,0,0);
+                panel.Summary=Txt("Waiting to check settings…",13,Muted,true);
+                Put(p,Pair(panel.Summary,panel.Refresh));
+                AutomationProperties.SetName(panel.Refresh,"Check Lichii Streamline setup again");
+            }
             Gap(p,18);
             var buttons=Put(p,new WrapPanel());
+            if(!gta){
+                var panel=streamPanel;
+                if(panel!=null){
+                    panel.Apply=Put(buttons,Btn(RendererFG.StreamName(plan),"\uE713",()=>{
+                        if(panel!=streamPanel||!panel.CanApply||streamChecking||checkingLaunch)return;
+                        ConfigureStreamline(false,plan,panel.Preview);
+                    },true));
+                    panel.Apply.IsEnabled=false;
+                    panel.Apply.Margin=new Thickness(0,0,9,6);
+                }
+                if(streamBackup){
+                    var undo=Put(buttons,Btn("Restore Streamline backup","\uE7A7",()=>ConfigureStreamline(true,plan)));
+                    undo.IsEnabled=!busy;
+                }
+            }
             foreach(bool restore in new[]{false,true}){
-                var b=Put(buttons,Btn(restore?"Restore backup":"Configure FG",restore?"\uE7A7":"\uE713",()=>{
+                if(streamBackup||!gta&&restore&&!File.Exists(RendererFG.Backup(false)))continue;
+                var b=Put(buttons,Btn(restore?"Restore backup":gta?"Configure FG":"Change FG only",restore?"\uE7A7":"\uE713",()=>{
                     if(busy||checkingLaunch||diskStopped)return;
-                    bool shared=!gta&&RendererFG.Shared;
+                    bool shared;
+                    Func<string> commit;
+                    try{
+                        shared=!gta&&RendererFG.Shared;
+                        commit=RendererFG.PrepareProfile(gta,restore,shared);
+                    }catch(Exception ex){if(Game.DiskFault(ex)){HaltMonitoring();return;}throw;}
                     string msg=(restore?"Restore the previous frame generation settings?":gta?"Request DLSS FG at 4× with a 60 FPS base cap?":"Request integrated LSFG targeting 240 FPS?")+
                         (shared?" Lichii shares this configuration with Eden. Both will change.":"");
                     if(!Ask(msg,"Launcher settings"))return;
-                    Action apply=delegate{Notify(RendererFG.Apply(gta,restore));LauncherPage();};
+                    Action apply=delegate{
+                        if(page!=1||busy||checkingLaunch||diskStopped)return;
+                        try{Notify(commit());}
+                        catch(Exception ex){if(Game.DiskFault(ex)){HaltMonitoring();return;}Notify(ex.Message);}
+                        LauncherPage();
+                    };
                     if(restore)apply();else WithFreshGpu(apply);
-                },!restore));
+                },!restore&&(gta||plan==RendererFG.StreamMode.Unavailable)));
                 b.IsEnabled=!busy&&(restore?File.Exists(RendererFG.Backup(gta)):block==null);b.Margin=new Thickness(0,0,9,0);
+                if(!gta&&!restore)b.ToolTip="Request integrated LSFG targeting 240 FPS and leave upscaling unchanged.";
             }
             Gap(globalBody,16);
         }
+        FillApps();
         if(launcherConfig.Any(t=>t!=null))Put(globalBody,Txt("Close the launcher and renderer before making changes. The tray checks for generated frames during play.",13,Muted));
+        ReportLinks(links,apps);
         UpdateLaunchers();
     }
-    void UpdateLaunchers(){
-        if(longshotStatus!=null){
+    bool CurrentStream(StreamPanel panel,RendererFG.StreamPreview preview){
+        return page==1&&!busy&&!diskStopped&&!streamChecking&&!checkingLaunch&&panel!=null&&panel==streamPanel&&
+            panel.Checked&&panel.CanApply&&panel.Preview==preview&&panel.SettingsKey==preview.SettingsKey;
+    }
+    // Exactly one side releases the checked files. If the dispatcher stops or
+    // falls behind, revoke the queued callback. A callback already executing
+    // owns its handles until it has finished the last write check.
+    internal static void VerifyStream(System.Windows.Threading.Dispatcher dispatcher,
+        Func<RendererFG.StreamGuard,Func<string>> prepare,Action<Func<string>,Exception> deliver,TimeSpan timeout){
+        RendererFG.StreamGuard lease=new RendererFG.StreamGuard();
+        Func<string> commit=null;
+        Exception error=null;
+        try{
+            try{commit=prepare(lease);}
+            catch(Exception ex){error=ex;}
+            if(dispatcher.HasShutdownStarted)return;
+            var operation=dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background,new Action(delegate{
+                using(var files=Interlocked.Exchange(ref lease,null)){
+                    if(files==null||error!=null||commit==null){
+                        deliver(null,error??new IOException("Streamline check expired. Try again."));
+                        return;
+                    }
+                    deliver(commit,null);
+                }
+            }));
+            operation.Wait(timeout);
+        }finally{
+            var remaining=Interlocked.Exchange(ref lease,null);
+            if(remaining!=null)remaining.Dispose();
+        }
+    }
+    void ConfigureStreamline(bool restore,RendererFG.StreamMode mode,RendererFG.StreamPreview preview=null){
+        if(busy||checkingLaunch||diskStopped)return;
+        var panel=streamPanel;
+        var gpu=Hardware.Current;
+        if(!restore&&!CurrentStream(panel,preview))return;
+        bool shared=RendererFG.Shared;
+        string msg=restore?"Restore the previous DLSS and frame generation settings?":
+            "Request "+RendererFG.StreamName(mode)+"? "+preview.Summary+" FrameDeck will back up the current settings and keep your quality and model choices.";
+        if(shared&&restore)msg+=" Lichii and Eden share this file. Both will change.";
+        if(!Ask(msg,"Lichii settings"))return;
+        if(page!=1||busy||checkingLaunch||diskStopped||panel!=streamPanel)return;
+        if(restore){
+            Notify(RendererFG.RestoreStream(shared));
+            LauncherPage();
+            return;
+        }
+        if(!CurrentStream(panel,preview)||shared!=preview.Shared||!gpu.SameAdapter(Hardware.Current)){
+            Notify("Setup changed. Review the current preview.");LauncherPage();return;
+        }
+        var dispatcher=view.Dispatcher;
+        var request=BeginLaunch("Verifying Lichii files and graphics adapter…");
+        Action<Func<string>,Exception> finish=delegate(Func<string> commit,Exception failure){
+            bool allowed=FinishLaunch(request);
+            if(IsDisposed||Disposing)return;
             try{
-                var game=new Longshot();bool pending=Longshot.Queued();
-                longshotStatus.Text=pending?"Change queued    ·    Waiting for Longshot to exit":game.Status();
-                ShowPart(longshotRepair,!pending&&Hardware.Current.Legacy&&game.Managed&&game.HasNgxOverride);
-                ShowPart(longshotPlay,File.Exists(Longshot.LauncherPath));
-                longshotPlay.IsEnabled=!busy&&!pending&&!game.Open&&(!game.Managed||Hardware.Current.Legacy);
-                longshotRepair.IsEnabled=!busy&&!game.Open;
-                ((TextBlock)((StackPanel)longshotAction.Content).Children[0]).Text=pending?"Cancel change":"Restore backup";
-                AutomationProperties.SetName(longshotAction,pending?"Cancel change":"Restore backup");
-                ShowPart(longshotAction,pending||game.Managed);
-                longshotAction.IsEnabled=!busy&&(pending||!game.Open);
+                if(failure!=null&&Game.DiskFault(failure)){HaltMonitoring();return;}
+                if(RefreshHardwareIfChanged(gpu)||!allowed)return;
+                if(!CurrentStream(panel,preview)){Notify("Setup changed. Review the current preview.");return;}
+                if(failure!=null){
+                    StreamResult(panel,null,failure);RefreshStreamPanel();return;
+                }
+                Notify(commit());
+                LauncherPage();
             }catch(Exception ex){
-                if(Game.DiskFault(ex))throw;
-                longshotStatus.Text=ex.Message+"  ·  Open Launcher to review the installation.";ShowPart(longshotAction,false);ShowPart(longshotRepair,false);
-                ShowPart(longshotPlay,false);
+                if(Game.DiskFault(ex))HaltMonitoring();
+                else{
+                    // A failed write may already have promoted the recovery
+                    // copy. Rebuild the controls so Restore is reachable.
+                    if(page==1&&panel==streamPanel&&!diskStopped)LauncherPage();
+                    Notify(ex.Message);
+                }
             }
-        }
-        for(int i=0;i<2;i++){
-            if(launcherConfig[i]==null)continue;
-            string[] result=RendererFG.Report(i==0).Split('\n');
-            launcherConfig[i].Text=Clean(result[0]);launcherReading[i].Text=result.Length>1?Clean(result[1]):"No report available";
-        }
+        };
+        ThreadPool.QueueUserWorkItem(delegate{
+            try{
+                VerifyStream(dispatcher,files=>RendererFG.PrepareStream(files,shared,mode,preview),finish,TimeSpan.FromSeconds(5));
+            }catch(Exception ex){
+                if(!dispatcher.HasShutdownStarted)dispatcher.BeginInvoke(new Action(delegate{
+                    if(request==launchCheck)finish(null,ex);
+                }));
+            }
+        });
+    }
+    void UpdateLaunchers(){
+        UpdateFourSetup();
+        ReadRenderers(true);
+        if(longshotStatus!=null)ProbeLongshot(true);
     }
 }

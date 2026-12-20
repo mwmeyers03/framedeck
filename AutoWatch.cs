@@ -6,6 +6,25 @@ using System.ComponentModel;
 using System.Windows.Forms;
 
 partial class Deck {
+    // Keep the slot of an updated installation. Appending a replacement
+    // renumbers unrelated copies of the same title on every idle repair.
+    internal static List<Game> UpdatedInventory(List<Game> inventory,Game changed){
+        var result=new List<Game>(inventory.Count+1);
+        bool inserted=false;
+        bool replacing=inventory.Any(g=>g==changed||!String.IsNullOrEmpty(changed.AppId)&&g.AppId==changed.AppId&&
+            g.Platform==changed.Platform&&String.Equals(g.Root,changed.Root,StringComparison.OrdinalIgnoreCase));
+        foreach(var g in inventory){
+            bool id=!String.IsNullOrEmpty(changed.AppId)&&g.AppId==changed.AppId&&g.Platform==changed.Platform;
+            bool same=g==changed||id&&String.Equals(g.Root,changed.Root,StringComparison.OrdinalIgnoreCase);
+            if(id&&!same&&!g.Deferred)g.Ambiguous=changed.Ambiguous=true;
+            bool placeholder=OtherStores.CanReplacePlaceholder(g,changed);
+            if(!same&&!placeholder){result.Add(g);continue;}
+            if(!same&&replacing)continue;
+            if(!inserted){result.Add(changed);inserted=true;}
+        }
+        if(!inserted)result.Add(changed);
+        return result;
+    }
     InstallWatch steamWatch;
     DateTime watchDue,coverageDue=DateTime.MaxValue;
     bool polling,waitingForProfiles;
@@ -38,7 +57,9 @@ partial class Deck {
                 game.Scaling.Block("External profile saved. Automatic startup with Game watch is off.");
             }
         }
-        InstallWatch.Disable(Home);MarkWatchReady(false);steamWatch=null;watchStatus=lastReport="";
+        InstallWatch.Disable(Home);MarkWatchReady(false);
+        if(steamWatch!=null)steamWatch.RememberResults(false);
+        steamWatch=null;watchStatus=lastReport="";
         tray.Text="FrameDeck  •  Click to open";
     }
     string WatchConsent(){
@@ -120,14 +141,17 @@ partial class Deck {
         var check=new BackgroundWorker();
         bool tuning=lastGame!=null;
         var prior=playWindow;
+        List<PreferenceAudit> updates=null;
         check.DoWork+=delegate(object sender,DoWorkEventArgs e){
             var saved=InstallWatch.Load(home);
             if(!AutoInstall.Full(home)||saved==null||current.Other!=saved.Other||!current.Drives.SequenceEqual(saved.Drives))
                 throw new IOException("Review Auto setup and selected drives.");
-            e.Result=WatchPass.Check(tuning,()=>PlayGuard.Observe(inventory,prior),
+            var pass=WatchPass.Check(tuning,()=>PlayGuard.Observe(inventory,prior),
                 ()=>current.Changes(current.Snapshot(common),inventory,home),
                 ()=>DateTime.UtcNow>=coverageDue||waitingForProfiles&&File.Exists(Lossless.FileName),
                 ()=>InstallWatch.ActiveGame(inventory)||Lossless.ActiveProfileRunning());
+            if(pass.Queue!=null&&pass.Queue.Count==0&&!pass.RetryCoverage&&!pass.Waiting)updates=current.ReadChanges(inventory);
+            e.Result=pass;
         };
         check.RunWorkerCompleted+=delegate(object sender,RunWorkerCompletedEventArgs e){
             check.Dispose();polling=false;
@@ -138,6 +162,10 @@ partial class Deck {
             var queue=pass.Queue;
             pass.Record(health,DateTime.UtcNow);
             if(queue==null)return;
+            if(updates!=null&&!WatchPlaying){
+                foreach(var item in updates)if(item.Apply(current,PreferenceUpdated))failedChecks.Remove(item.Game);
+                if(refreshHealthRows!=null)refreshHealthRows();
+            }
             MarkWatchReady(true);
             tray.Text="FrameDeck  •  Game watch  •  "+DateTime.Now.ToString("HH:mm:ss");
             if(queue.Count==0&&pass.RetryCoverage&&!WatchPlaying&&!checkingLaunch&&finder==null&&Enabled&&OwnedForms.Length==0&&
@@ -152,7 +180,8 @@ partial class Deck {
                 ReportWatch(watchStatus,false);return;
             }
             if(checkingLaunch||finder!=null||!Enabled||OwnedForms.Length!=0||openMenu!=null&&openMenu.IsOpen)return;
-            busy=true;BusyState();
+            current.RememberResults(shelf!=null&&shelf.Remember);
+            var finishSetup=BeginWatchSetup();
             var work=new BackgroundWorker();Game changed=null;var previous=Hardware.Current;
             work.DoWork+=delegate(object unused,DoWorkEventArgs result){
                 Hardware.Detect();
@@ -162,21 +191,23 @@ partial class Deck {
             work.RunWorkerCompleted+=delegate(object unused,RunWorkerCompletedEventArgs result){
                 work.Dispose();if(IsDisposed)return;
                 busy=false;
-                if(result.Error!=null&&Game.DiskFault(result.Error)){WatchError(result.Error);BusyState();return;}
-                RefreshHardwareIfChanged(previous);
-                if(result.Error==null&&changed!=null){
-                    games=inventory.Where(x=>x.AppId!=changed.AppId&&!(changed.Launcher!=null&&x.AppId==null&&x.Root!=null&&(String.Equals(x.Root,changed.Root,StringComparison.OrdinalIgnoreCase)||x.Deferred&&Catalog.Under(x.Root,changed.Root)))).Concat(new[]{changed}).ToList();
-                    indexed=null;
-                    if(view!=null&&Visible)Filter(true);
-                }
-                BusyState();
-                if(result.Error!=null){WatchError(result.Error);return;}
+                try{
+                    if(result.Error!=null&&Game.DiskFault(result.Error)){WatchError(result.Error);return;}
+                    RefreshHardwareIfChanged(previous);
+                    if(result.Error!=null){WatchError(result.Error);return;}
+                    if(changed!=null){
+                        games=UpdatedInventory(inventory,changed);
+                        indexed=null;
+                        if(view!=null&&Visible)Filter(true);
+                    }
+                }finally{finishSetup();}
                 watchStatus=(string)result.Result??"";
                 if(watchStatus!="")ReportWatch(watchStatus,watchStatus==current.Status&&
                     (changed==null||changed.Launcher==null||watchStatus.Contains("installed.")||watchStatus.Contains("configured.")&&!watchStatus.Contains("already")));
                 if(queue.Count>1&&watchStatus==current.Status)watchDue=DateTime.UtcNow.AddSeconds(3);
             };
-            work.RunWorkerAsync();
+            try{work.RunWorkerAsync();}
+            catch{work.Dispose();finishSetup();throw;}
         };
         check.RunWorkerAsync();
     }

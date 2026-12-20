@@ -69,8 +69,9 @@ static class Router {
 
     // Close only the user's existing LS instance, politely, when we actually need to edit XML.
     internal sealed class Session:IDisposable {
-        string restart;
+        string restart=null;
         public void Pause(){
+#if !FRAMEDECK_TEST
             if(ScalingApp.Pending)throw new IOException("Lossless Scaling is starting. Wait a moment before changing profiles.");
             var apps=Process.GetProcessesByName("LosslessScaling");
             try{
@@ -84,6 +85,7 @@ static class Router {
                     throw new IOException("Lossless Scaling is busy. Exit it from the tray, then rescan.");
                 restart=path;
             }finally{foreach(var p in apps)p.Dispose();}
+#endif
         }
         public void Dispose(){
             if(restart!=null&&!Lossless.Running("LosslessScaling"))
@@ -230,7 +232,7 @@ static class Router {
             g.Decision=("Manual choice preserved. "+graphics).Trim();
         }
     }
-    public static int Run(string home,string zip,List<Game> games,List<string> warnings,bool background=false){
+    public static int Run(string home,string zip,List<Game> games,List<string> warnings,bool background=false,InstallWatch.SetupBatch batch=null){
         var preference=AutoInstall.Load(home);
         if(!preference.Full||preference.Zip!=zip){warnings.Add("Auto setup changed. Scan again.");return 0;}
         var ls=Read();
@@ -273,6 +275,7 @@ static class Router {
                         g.Decision="Auto Scale enabled.";
                     }else ToEncore(g,zip,p.Item2==Route.Upgrade?sdk:null,delegate{EnsureConsent(home,g,preference,background);},home);
                     count++;
+                    if(batch!=null)batch.Record(g,InstallWatch.SetupBatch.RouteResult(p.Item2,g));
                 }catch(Exception ex){
                     if(Game.DiskFault(ex))throw;
                     g.Inspect(true);g.ReadProfile(Read());g.Decision=ex.Message;

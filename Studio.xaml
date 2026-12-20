@@ -126,7 +126,7 @@
       </Image>
       <StackPanel VerticalAlignment="Center" Grid.Column="1" Margin="13,0,2,0">
        <TextBlock Text="{Binding CardName}" TextWrapping="NoWrap" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-       <DockPanel Margin="0,5,0,0"><Ellipse Width="6" Height="6" Fill="{Binding Dot}" Margin="0,2,7,0"/><TextBlock Text="{Binding CardStatus}" FontSize="12" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" Foreground="#BABDCC"/></DockPanel>
+       <DockPanel Margin="0,5,0,0"><Ellipse Width="6" Height="6" Fill="{Binding Dot}" Margin="0,2,7,0"/><TextBlock Text="{Binding CardSubtitle}" FontSize="12" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" Foreground="#BABDCC"/></DockPanel>
       </StackPanel>
      </Grid>
     </DataTemplate></ListBox.ItemTemplate>
@@ -143,6 +143,7 @@
 <Border Grid.Row="2" Background="#1D202A" BorderBrush="#303341" BorderThickness="0,1,0,0" x:Name="alert" Visibility="Collapsed">
  <DockPanel Margin="18,5,16,5"><Button DockPanel.Dock="Right" x:Name="dismiss" FontFamily="Segoe MDL2 Assets" Content="&#xE711;" AutomationProperties.Name="Dismiss message" Background="Transparent" Padding="7,3" MinHeight="26"/>
   <Button x:Name="cancelCheck" DockPanel.Dock="Right" Content="Cancel" Visibility="Collapsed" AutomationProperties.Name="Cancel pending action" MinHeight="28" Padding="12,3"/>
+  <ContentControl x:Name="noticeLink" DockPanel.Dock="Right" Margin="12,0,6,0" Visibility="Collapsed" Focusable="False"/>
   <TextBlock x:Name="notice" Foreground="#E4E2EF" FontSize="13" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxHeight="54" ToolTip="{Binding RelativeSource={RelativeSource Self},Path=Text}"/>
  </DockPanel>
 </Border>

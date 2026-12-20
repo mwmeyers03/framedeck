@@ -58,7 +58,7 @@ partial class Lossless {
     }
     internal bool StaleShared(Game g){
         return !sharedBlocked&&!g.Deferred&&!g.Desktop&&g.Install!=null&&!g.Incomplete&&!g.Ambiguous&&
-            profiles.Elements("Profile").Skip(1).Any(p=>Shared(p)&&InRoot(Value(p,"Path"),g.Root)&&
+            ForGame(g).Any(p=>Shared(p)&&InRoot(Value(p,"Path"),g.Root)&&
                 g.ScannedBinary(Value(p,"Path"))==null);
     }
     internal bool IsShared(Game g){return !sharedBlocked&&Shared(Own(g));}

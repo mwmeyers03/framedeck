@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Diagnostics;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
@@ -36,6 +37,20 @@ using System.Windows.Forms;
     [DataMember] public Feature frameGeneration {get;set;}
     [DataMember] public Feature neuralRendering {get;set;}
     [DataMember] public Feature smoothMotion {get;set;}
+    static bool SameSize(int[] a,int[] b){return a==b||a!=null&&b!=null&&a.SequenceEqual(b);}
+    static bool SameFeature(Feature a,Feature b){
+        return a==b||a!=null&&b!=null&&a.dll==b.dll&&a.state==b.state&&a.mode==b.mode&&
+            a.preset==b.preset&&a.reason==b.reason&&a.multiplier==b.multiplier&&
+            SameSize(a.render,b.render)&&SameSize(a.output,b.output);
+    }
+    internal bool SameStatus(Live other){
+        return other!=null&&process!=null&&other.process!=null&&stamp==other.stamp&&state==other.state&&api==other.api&&
+            process.id==other.process.id&&process.startedAt==other.process.startedAt&&
+            String.Equals(process.executable,other.process.executable,StringComparison.OrdinalIgnoreCase)&&
+            (gpu==other.gpu||gpu!=null&&other.gpu!=null&&gpu.driver==other.gpu.driver&&gpu.architecture==other.gpu.architecture)&&
+            SameFeature(superResolution,other.superResolution)&&SameFeature(frameGeneration,other.frameGeneration)&&
+            SameFeature(neuralRendering,other.neuralRendering)&&SameFeature(smoothMotion,other.smoothMotion);
+    }
     public static Live Read(Game game){
         string path=game.At(@"rtx-encore-logs\rtx-encore-status.json");
         if(!File.Exists(path))return null;

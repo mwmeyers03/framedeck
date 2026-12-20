@@ -7,6 +7,11 @@ using System.Xml.Linq;
 static class ScalingTests {
     static void Check(bool ok,string why){if(!ok)throw new Exception("LSFG readiness: "+why);}
     static void ManualScaling(string home,Game scan,string file){
+        var open=ScalingStatus.Describe(null,"",true,null,DateTime.UtcNow);
+        Check(open.Title=="Lossless Scaling is open"&&open.Detail.Contains("FPS overlay")&&
+            open.Detail.Contains("unscale once")&&!open.Detail.Contains("verified"),"opening the helper cannot prove active capture");
+        Check(!ScalingStatus.Describe(null,"Manual choice",true,null,DateTime.UtcNow).Detail.Contains("unscale once"),
+            "no re-entry suggestion on a held profile");
         int value;
         Check(FlowDialog.TargetValid("240",out value)&&value==240,"manual rate");
         foreach(var bad in new[]{"","0","29","601","1e2","240.5"," 240","-60"})

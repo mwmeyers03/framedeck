@@ -23,14 +23,77 @@ sealed class SteamInstall {
     }
     static readonly Regex Field=new Regex("^\"([a-zA-Z0-9_]+)\"\\s+\"([^\"]*)\"$");
     internal static SteamInstall Read(string path){return Read(path,false);}
+    // Cache the parser result, never a trusted install. File bytes, the complete
+    // path chain and the game directory are checked even on a warm hit. No
+    // timestamps, directory events or cached permission decisions are trusted.
+    internal sealed class ManifestIndex {
+        sealed class Entry {internal byte[] Content;internal Dictionary<string,string> Fields;}
+        readonly Dictionary<string,Entry> items=new Dictionary<string,Entry>(StringComparer.OrdinalIgnoreCase);
+        int bytes;
+        internal int Hits,Misses;
+        internal Dictionary<string,string> Parse(string path,FileStream stream){
+            if(stream.Length>65536)return Fields(stream);
+            byte[] raw=new BinaryReader(stream).ReadBytes((int)stream.Length);
+            if(raw.Length!=stream.Length)throw new IOException("Incomplete manifest.");
+            lock(items){
+                Entry old;
+                if(items.TryGetValue(path,out old)){
+                    int n=0;
+                    if(raw.Length==old.Content.Length){
+                        while(n<raw.Length&&raw[n]==old.Content[n])n++;
+                        if(n==raw.Length){Hits++;return old.Fields;}
+                    }
+                    bytes-=old.Content.Length;
+                    items.Remove(path);
+                }
+                Misses++;
+                Dictionary<string,string> parsed;
+                using(var memory=new MemoryStream(raw,false))parsed=Fields(memory);
+                if(parsed!=null&&items.Count<4096&&bytes+raw.Length<=16*1024*1024){
+                    items[path]=new Entry{Content=raw,Fields=parsed};
+                    bytes+=raw.Length;
+                }
+                return parsed;
+            }
+        }
+    }
+    internal static readonly ManifestIndex LibraryIndex=new ManifestIndex();
+    // Bound parallel reads to a large local system-drive library. Other drives
+    // stay serial. Never run discovery callbacks or mutations on these workers.
+    internal static SteamInstall[] InspectBatch(string dir,string[] files,bool browse){
+        var results=new SteamInstall[files.Length];
+        Action<int> inspect=i=>{
+            try{results[i]=Read(files[i],false,LibraryIndex);}
+            catch(Exception ex){if(!browse||Game.DiskFault(ex))throw;}
+        };
+        if(files.Length<24||Environment.ProcessorCount<4||
+            !String.Equals(Path.GetPathRoot(dir),Path.GetPathRoot(Environment.SystemDirectory),StringComparison.OrdinalIgnoreCase)){
+            for(int i=0;i<files.Length;i++)inspect(i);
+        }else{
+            try{
+                var options=new System.Threading.Tasks.ParallelOptions{MaxDegreeOfParallelism=3};
+                System.Threading.Tasks.Parallel.For(0,files.Length,options,inspect);
+            }catch(AggregateException ex){
+                var errors=ex.Flatten().InnerExceptions;
+                throw errors.FirstOrDefault(e=>Game.DiskFault(e))??errors[0];
+            }
+        }
+        return results;
+    }
     // Queued updates only qualify for matching a previously saved external
     // profile. Never return them as an install candidate or a launch record.
-    internal static SteamInstall Read(string path,bool queued){
+    internal static SteamInstall Read(string path,bool queued,ManifestIndex index=null){
         var dir=Directory.GetParent(path);
         if(dir==null||!dir.Name.Equals("steamapps",StringComparison.OrdinalIgnoreCase)||!Regular(path))return null;
         Game.CheckPath(dir.FullName);
-        var fields=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        Dictionary<string,string> fields;
         using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete))
+            fields=index==null?Fields(stream):index.Parse(path,stream);
+        if(fields==null)return null;
+        return Validate(fields,dir,path,queued);
+    }
+    static Dictionary<string,string> Fields(Stream stream){
+        var fields=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
         using(var reader=new StreamReader(stream)){
             if(stream.Length>1024*1024)return null;
             int depth=0;string line;bool header=false,done=false;
@@ -47,6 +110,9 @@ sealed class SteamInstall {
             }
             if(!done)return null;
         }
+        return fields;
+    }
+    static SteamInstall Validate(Dictionary<string,string> fields,DirectoryInfo dir,string path,bool queued){
         string id,title,folder,build,flags,change;
         if(!fields.TryGetValue("appid",out id)||!Regex.IsMatch(id,@"^[1-9][0-9]{0,9}$")||id=="228980"||
             Path.GetFileName(path)!="appmanifest_"+id+".acf"||!fields.TryGetValue("name",out title)||String.IsNullOrWhiteSpace(title)||

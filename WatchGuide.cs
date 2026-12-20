@@ -39,7 +39,8 @@ sealed class WatchGuide {
                 return new WatchGuide("Review installation","Resolve the installation or launch warning before automatic setup.");
             if(gpu.ReviewMod(g))return new WatchGuide("Check installed mod",gpu.Guide(g));
             if(gpu.Uncertain)return new WatchGuide("GPU check needed",gpu.Guide(g));
-            if(g.ReviewScaling)return new WatchGuide("Review LSFG","Check the profile warning below before switching generators.");
+            if(g.ReviewScaling&&g.FGState!=FgSetting.Conflict&&notice!=WatchNotice.Repair&&notice!=WatchNotice.SettingsChanged)
+                return new WatchGuide("Review LSFG","Check the profile warning below before switching generators.");
             if(Monitor)return new WatchGuide("Monitoring only","Automatic tests and setup are paused for this game. Other safety pauses stay in place when you leave monitor mode.");
             if(Paused)return new WatchGuide("Automatic tests paused","A saved tuning pause blocks setup. Review the previous test before making changes.");
             if(Choice==ScalingChoice.PreferGame)return new WatchGuide("In-game controls selected","Automatic setup is paused for this title. Resume auto lets FrameDeck choose again.");
@@ -54,7 +55,9 @@ sealed class WatchGuide {
             if(!Included)return new WatchGuide("Outside Game watch","Review the watched drives and check the game’s installation.",Steam);
             if(failed||overdue)return new WatchGuide(failed?"Watch check failed":"Watch check overdue","Check the latest library status in Settings.",Steam);
             if(notice!=null){
-                if(notice==WatchNotice.SettingsChanged||notice==WatchNotice.Unreadable)
+                if(notice==WatchNotice.Repair)return new WatchGuide("Auto repair queued",notice.Detail);
+                if(notice==WatchNotice.SettingsChanged)return new WatchGuide("Refreshing settings",notice.Detail);
+                if(notice==WatchNotice.Unreadable)
                     return new WatchGuide("Check graphics files",notice.Detail);
                 bool later=notice.Until>now;
                 string title=later?"Retry after "+notice.Until.ToLocalTime().ToString("T"):
@@ -62,6 +65,8 @@ sealed class WatchGuide {
                 return new WatchGuide(title,notice.Detail,null,later);
             }
             if(g.Recomp&&g.RecompMode=="native")return new WatchGuide("Built-in generation selected","Leave external generation off for this game.");
+            if(g.Scaling!=null&&g.FGState==FgSetting.Conflict)
+                return new WatchGuide("Conflicting settings","Check the saved in-game generator before using the external profile.");
             bool restricted=g.Blocked||g.Info.Protected||g.Info.Multiplayer||g.Info.NeedsNetwork;
             if(!restricted&&GameFrameSettings.RouteAvailable(g,gpu)){
                 if(unavailable)return new WatchGuide("Waiting for settings","The most recent check couldn’t confirm the saved preference.");

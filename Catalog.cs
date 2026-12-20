@@ -11,9 +11,14 @@ class SteamInfo {
     public string Name="", Type="", Id="";
     public bool OfflineEvidence,NeedsNetwork,Protected;
     public HashSet<int> Tags=new HashSet<int>();
-    public bool Multiplayer {get{return new[]{1,9,20,24,27,36,37,38,39,47,48,49}.Any(Tags.Contains);}}
+    static readonly int[] onlineTags={1,9,20,24,27,36,37,38,39,47,48,49};
+    public bool Multiplayer {get{
+        if(Tags.Count==0||Tags.Count==1&&Single)return false;
+        foreach(var tag in onlineTags)if(Tags.Contains(tag))return true;
+        return false;
+    }}
     public bool Single {get{return Tags.Contains(2);}}
-    public bool Eligible {get{return Single&&!Multiplayer&&!Protected&&!NeedsNetwork&&OfflineEvidence&&Type.Equals("game",StringComparison.OrdinalIgnoreCase);}}
+    public bool Eligible {get{return Single&&!Multiplayer&&!Protected&&!NeedsNetwork&&OfflineEvidence&&String.Equals(Type,"game",StringComparison.OrdinalIgnoreCase);}}
     public string Mode {get{
         if(Protected)return "Anti-cheat listed";
         if(NeedsNetwork)return "Internet required";
@@ -185,8 +190,26 @@ static class Catalog {
             Game.CheckPath(common);
             var parent=Directory.GetParent(common);
             if(parent!=null&&parent.Name.Equals("steamapps",StringComparison.OrdinalIgnoreCase)){
-                foreach(var manifest in Directory.GetFiles(parent.FullName,"appmanifest_*.acf")){
+                var manifests=Directory.GetFiles(parent.FullName,"appmanifest_*.acf");
+                var inspected=SteamInstall.InspectBatch(parent.FullName,manifests,true);
+                for(int manifestIndex=0;manifestIndex<manifests.Length;manifestIndex++){
+                    string manifest=manifests[manifestIndex];
                     try{
+                        // A verified complete install supplies all display fields in
+                        // one pass. Keep incomplete installs visible without giving
+                        // their permissive presentation parser authority to act.
+                        SteamInstall complete=inspected[manifestIndex];
+                        if(complete!=null){
+                            var installed=new Game{Name=complete.Name,AppId=complete.Id,Root=complete.Root,Library=common,
+                                SteamBase=allowCache?steam:null,Install=complete};
+                            Game prior;
+                            if(byId.TryGetValue(complete.Id,out prior)&&!prior.Deferred)prior.Ambiguous=installed.Ambiguous=true;
+                            if(byRoot.TryGetValue(complete.Root,out prior))prior.Ambiguous=installed.Ambiguous=true;
+                            byId[complete.Id]=installed;byRoot[complete.Root]=installed;
+                            continue;
+                        }
+                        if(!SteamInstall.Regular(manifest))continue;
+                        Game.CheckPath(parent.FullName);
                         var fields=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
                         foreach(var line in File.ReadLines(manifest)){
                             var m=pair.Match(line);if(!m.Success)continue;
@@ -202,8 +225,8 @@ static class Catalog {
                         if(byId.TryGetValue(id,out previous)&&!previous.Deferred){previous.Ambiguous=g.Ambiguous=true;}
                         if(byRoot.TryGetValue(root,out previous)){previous.Ambiguous=g.Ambiguous=true;}
                         byId[id]=g;byRoot[root]=g;
-                        g.SteamBase=allowCache?steam:null;g.Install=SteamInstall.Read(manifest);
-                        if(g.Install==null&&fields.ContainsKey("StateFlags")&&fields["StateFlags"]=="6")
+                        g.SteamBase=allowCache?steam:null;
+                        if(fields.ContainsKey("StateFlags")&&fields["StateFlags"]=="6")
                             g.QueuedForScaling=SteamInstall.Read(manifest,true);
                     }catch(Exception ex){if(Game.DiskFault(ex))throw;}
                 }
@@ -229,7 +252,7 @@ static class Catalog {
         if(allowCache)try{infos=SteamInfo.Load(steam,new HashSet<string>(byId.Keys));}catch(Exception ex){if(Game.DiskFault(ex))throw;warnings.Add("Steam metadata unavailable");}
         var list=byRoot.Values.Concat(byId.Values).Distinct().ToList();
         Lossless ls=null;
-        try{if(File.Exists(Lossless.FileName))ls=new Lossless(Lossless.FileName);}catch(Exception ex){if(Game.DiskFault(ex))throw;warnings.Add("Could not read LSFG profiles.");}
+        try{if(File.Exists(Lossless.FileName))ls=Lossless.Survey(Lossless.FileName);}catch(Exception ex){if(Game.DiskFault(ex))throw;warnings.Add("Could not read LSFG profiles.");}
         foreach(Game g in list){
             SteamInfo i;
             if(g.AppId!=null&&infos.TryGetValue(g.AppId,out i)){

@@ -25,7 +25,7 @@ static partial class RuntimeSet {
     };
     internal static string ProductionHash(string name){return Rules.Single(x=>x[0]==name)[2];}
     public static string Home=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"FrameDeck");
-    static string Sum(Stream stream){using(var alg=SHA256.Create())return BitConverter.ToString(alg.ComputeHash(stream)).Replace("-","");}
+    internal static string Sum(Stream stream){using(var alg=SHA256.Create())return BitConverter.ToString(alg.ComputeHash(stream)).Replace("-","");}
     public static string Hash(string file){
         Game.CheckPath(Path.GetDirectoryName(file));
         if((File.GetAttributes(file)&FileAttributes.ReparsePoint)!=0)throw new IOException("Linked file refused.");

@@ -9,7 +9,11 @@ using System.Xml;
 using System.Xml.Linq;
 
 partial class Lossless {
+#if FRAMEDECK_TEST
+    public static readonly string FileName=Path.Combine(Path.GetTempPath(),"FrameDeck-LS-"+Guid.NewGuid().ToString("N"),"settings.xml");
+#else
     public static readonly string FileName=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Lossless Scaling","settings.xml");
+#endif
     readonly string path;
     readonly byte[] initial;
     string previous;byte[] written;
@@ -31,13 +35,14 @@ partial class Lossless {
     }
     public bool Custom(Game g){
         var owned=Own(g);
-        return Auto(defaults)||profiles.Elements("Profile").Skip(1).Any(x=>(Match(x,g)||Value(x,"Title")==Title(g))&&(x!=owned||!Auto(x)||!SupportedFG(x)||Value(x,"LSFG3Mode1")!="ADAPTIVE"||Value(x,"Path").Contains(";")));
+        return Auto(defaults)||ForGame(g).Any(x=>(Match(x,g)||Value(x,"Title")==Title(g))&&(x!=owned||!Auto(x)||!SupportedFG(x)||Value(x,"LSFG3Mode1")!="ADAPTIVE"||Value(x,"Path").Contains(";")));
     }
-    public void RevertLastSave(){
-        if(previous==null||Running("LosslessScaling")||!written.SequenceEqual(Snapshot(path))||!initial.SequenceEqual(File.ReadAllBytes(previous)))
+    public void RevertLastSave(){RevertLastSave(null);}
+    internal void RevertLastSave(Action recheck){
+        if(previous==null||Running("LosslessScaling")||ScalingApp.Pending)
             throw new IOException("Lossless Scaling settings changed. Original backup preserved.");
-        string temp=path+"."+Guid.NewGuid().ToString("N");
-        try{File.Copy(previous,temp);File.Replace(temp,path,null);}finally{if(File.Exists(temp))File.Delete(temp);}
+        CommitProfile(written,initial,true,recheck);
+        written=null;previous=null;
     }
     readonly XDocument doc;
     readonly XElement profiles,defaults;
@@ -63,6 +68,8 @@ partial class Lossless {
     // The helper saves on startup and while switching profiles. Never deny
     // it write or replacement access while observing its settings.
     internal static byte[] Snapshot(string path){
+        Game.CheckPath(Path.GetDirectoryName(path));
+        if(!SteamInstall.Regular(path))throw new IOException("Unsafe or unavailable Lossless Scaling settings file.");
         DateTime before=File.GetLastWriteTimeUtc(path);
         byte[] bytes;
         using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)){
@@ -102,7 +109,7 @@ partial class Lossless {
     XElement Own(Game g){
         if(g.Deferred||g.Root==null)return null;
         string title=Title(g);
-        foreach(var p in profiles.Elements("Profile").Skip(1)){
+        foreach(var p in ForGame(g)){
             string file=Value(p,"Path");
             if(!InRoot(file,g.Root)||!ExactFile(file))continue;
             if(Shared(p)){
@@ -116,7 +123,7 @@ partial class Lossless {
     internal string LauncherName(Game g){
         if(g.Launcher==null||g.Platform!="Epic"||g.Launcher.Id!=null||g.Exe==null)return g.Name;
         string prefix="FrameDeck Epic - ";
-        var names=profiles.Elements("Profile").Skip(1).Where(p=>Equal(Value(p,"Path"),g.Exe))
+        var names=ForGame(g).Where(p=>Equal(Value(p,"Path"),g.Exe))
             .Select(p=>Value(p,"Title")).Where(t=>t.StartsWith(prefix,StringComparison.Ordinal)&&t.Length>prefix.Length&&t.Length<180).ToArray();
         return names.Length==1?names[0].Substring(prefix.Length):g.Name;
     }
@@ -143,7 +150,7 @@ partial class Lossless {
         }
     }
     public string ProfileLabel(Game g){
-        foreach(var p in profiles.Elements("Profile").Skip(1)){
+        foreach(var p in ForGame(g)){
             string path=Value(p,"Path");
             if(!Auto(p)||!SupportedFG(p))continue;
             if(g.Deferred){
@@ -155,17 +162,17 @@ partial class Lossless {
             if(Value(p,"LSFG3Mode1")=="ADAPTIVE"&&int.TryParse(Value(p,"LSFG3Target"),out fps))return AdaptiveLabel(p,fps);
             return Model(p);
         }
-        if(!g.Deferred&&g.Install!=null&&profiles.Elements("Profile").Skip(1).Any(p=>Auto(p)&&SupportedFG(p)&&Value(p,"Title")==Title(g)))
+        if(!g.Deferred&&g.Install!=null&&ForGame(g).Any(p=>Auto(p)&&SupportedFG(p)&&Value(p,"Title")==Title(g)))
             return "LSFG path changed";
         return "";
     }
-    public bool Enabled(Game g){return Auto(defaults)||profiles.Elements("Profile").Any(p=>Match(p,g)&&Auto(p));}
+    public bool Enabled(Game g){return Auto(defaults)||ForGame(g).Any(p=>Match(p,g)&&Auto(p));}
     public static bool Active(Game g){return File.Exists(FileName)&&new Lossless(FileName).Enabled(g);}
     public static void CheckConflict(Game g){
         if(Active(g))throw new IOException("Lossless Scaling Auto Scale matches this game. Remove or disable that profile and restart Lossless Scaling before enabling the mod.");
     }
     public string Status(Game g){
-        var matched=profiles.Elements("Profile").Skip(1).Where(x=>Match(x,g)).ToList();
+        var matched=ForGame(g).Where(x=>Match(x,g)).ToList();
         if(matched.Count>1)return "Multiple filters match. Check the profiles in Lossless Scaling.";
         var p=matched.FirstOrDefault()??defaults;
         bool adaptive=SupportedFG(p)&&Value(p,"LSFG3Mode1")=="ADAPTIVE";
@@ -175,10 +182,13 @@ partial class Lossless {
     // to defer a restart. Never inspect another process to resolve its path.
     internal bool MayBeRunning(System.Collections.Generic.IEnumerable<string> processes){
         if(Auto(defaults))return true;
+        return MayMatch(profiles.Elements("Profile").Skip(1).Where(Auto).Select(p=>Value(p,"Path")),processes);
+    }
+    internal static bool MayMatch(System.Collections.Generic.IEnumerable<string> filters,System.Collections.Generic.IEnumerable<string> processes){
         var names=new System.Collections.Generic.HashSet<string>(processes.Select(n=>n+".exe"),StringComparer.OrdinalIgnoreCase);
-        foreach(var p in profiles.Elements("Profile").Skip(1).Where(Auto)){
+        foreach(string path in filters){
             bool any=false;
-            foreach(string item in Value(p,"Path").Split(';')){
+            foreach(string item in path.Split(';')){
                 string filter=item.Trim().Trim('"').Replace('/','\\');
                 if(filter.Length==0)continue;
                 any=true;
@@ -202,6 +212,9 @@ partial class Lossless {
         finally{foreach(var p in all)p.Dispose();}
     }
     public static bool Running(string process){
+#if FRAMEDECK_TEST
+        if(process=="LosslessScaling")return false;
+#endif
         var list=Process.GetProcessesByName(process);
         foreach(var p in list)p.Dispose();return list.Length>0;
     }
@@ -288,19 +301,60 @@ partial class Lossless {
             profile.SetElementValue("Title",SharedTitle);
         if(old==null)profiles.Add(profile);else old.ReplaceWith(profile);
     }
-    public void Save(){
+    public void Save(){Save(null);}
+    internal void Save(Action recheck){
+        if(survey)throw new InvalidOperationException("An inspection snapshot cannot be saved.");
         if(ScalingApp.Pending)throw new IOException("Lossless Scaling is starting. Wait before saving a profile.");
         if(Running("LosslessScaling"))throw new IOException("Exit Lossless Scaling from its tray icon first, then try again.");
-        string temp=path+"."+Guid.NewGuid().ToString("N");
-        try{
-            byte[] intended=SerializeSettings();
-            using(var output=new FileStream(temp,FileMode.CreateNew))output.Write(intended,0,intended.Length);
-            var check=new Lossless(temp);
-            if(!intended.SequenceEqual(check.initial)||!MatchesRules(check)||!initial.SequenceEqual(Snapshot(path))||Running("LosslessScaling"))
-                throw new IOException("Settings changed. Reopen this panel.");
-            string backup=path+".FrameDeck-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N").Substring(0,5)+".bak";
-            written=intended;File.Replace(temp,path,backup);previous=backup;
-        }finally{if(File.Exists(temp))File.Delete(temp);}
+        byte[] intended=SerializeSettings();
+        if(!MatchesRules(new Lossless(path,intended)))throw new IOException("Profile validation failed.");
+        previous=CommitProfile(initial,intended,false,recheck);
+        written=intended;
+    }
+    // File.Replace would require releasing the lock or allowing a rename.
+    // Compare and write on one exclusive handle. Keep a durable preimage
+    // because an interrupted in-place write is not crash-atomic.
+    partial void BeforeProfileWrite(bool reverting);
+    string CommitProfile(byte[] expected,byte[] desired,bool reverting,Action recheck){
+        Game.CheckPath(Path.GetDirectoryName(path));
+        if(!SteamInstall.Regular(path)||reverting&&!SteamInstall.Regular(previous))
+            throw new IOException("Unavailable Lossless Scaling file.");
+        using(var live=new FileStream(path,FileMode.Open,FileAccess.ReadWrite,FileShare.None)){
+            Compare.FileId id;
+            if(!Compare.GetFileInformationByHandle(live.SafeFileHandle,out id)||id.links!=1||
+                !SameBytes(live,expected))throw new IOException("Settings changed or linked. Check the profile again.");
+            string backup=reverting?previous:path+".FrameDeck-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N")+".bak";
+            using(var copy=new FileStream(backup,reverting?FileMode.Open:FileMode.CreateNew,
+                reverting?FileAccess.Read:FileAccess.ReadWrite,FileShare.None)){
+                if(!reverting)WriteVerified(copy,expected);
+                else if(!SameBytes(copy,desired))throw new IOException("The original backup changed.");
+                BeforeProfileWrite(reverting);
+                if(recheck!=null)recheck();
+                if(ScalingApp.Pending||Running("LosslessScaling"))throw new IOException("Lossless Scaling started during the check.");
+                try{WriteVerified(live,desired);}
+                catch(Exception ex){
+                    if(!Game.DiskFault(ex))WriteVerified(live,expected);
+                    throw;
+                }
+            }
+            return backup;
+        }
+    }
+    internal static bool SameBytes(FileStream file,byte[] bytes){
+        if(file.Length!=bytes.Length)return false;
+        file.Position=0;
+        byte[] block=new byte[16384];
+        for(int offset=0;offset<bytes.Length;){
+            int count=file.Read(block,0,Math.Min(block.Length,bytes.Length-offset));
+            if(count==0)return false;
+            for(int i=0;i<count;i++)if(block[i]!=bytes[offset+i])return false;
+            offset+=count;
+        }
+        return true;
+    }
+    internal static void WriteVerified(FileStream file,byte[] bytes){
+        file.Position=0;file.Write(bytes,0,bytes.Length);file.SetLength(bytes.Length);file.Flush(true);
+        if(!SameBytes(file,bytes))throw new IOException("Could not verify the saved settings.");
     }
 }
 

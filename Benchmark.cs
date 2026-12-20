@@ -131,6 +131,8 @@ sealed class DisplayTarget {
     [DllImport("user32.dll")]static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint pid);
     [DllImport("user32.dll")]static extern IntPtr MonitorFromWindow(IntPtr hwnd,uint flags);
+    [DllImport("user32.dll")]static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32.dll")]static extern bool IsWindowVisible(IntPtr hwnd);
     internal static string MatchAdapter(string device,IEnumerable<KeyValuePair<string,string>> outputs){
         if(String.IsNullOrEmpty(device))return "";
         var matches=outputs.Where(x=>String.Equals(x.Key,device,StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
@@ -178,8 +180,34 @@ sealed class DisplayTarget {
             }
         }catch{return Unknown;}
     }
+    // This is only a hint for a live report. Use the same process handle
+    // as the renderer check, even when FrameDeck itself has the focus.
+    internal static DisplayTarget ReportWindow(Process process){
+        try{
+            IntPtr window=process.MainWindowHandle;uint pid;
+            if(window==IntPtr.Zero||!IsWindowVisible(window)||IsIconic(window)||
+                GetWindowThreadProcessId(window,out pid)==0||pid!=process.Id)return Unknown;
+            IntPtr monitor=MonitorFromWindow(window,0);
+            if(monitor==IntPtr.Zero)return Unknown;
+            var mode=Read(Screen.FromHandle(window),false);
+            return IsWindowVisible(window)&&!IsIconic(window)&&MonitorFromWindow(window,0)==monitor&&
+                GetWindowThreadProcessId(window,out pid)!=0&&pid==process.Id&&!process.HasExited?mode:Unknown;
+        }catch{return Unknown;}
+    }
     internal static DisplayTarget Primary(bool identify=true){
         try{return Read(Screen.PrimaryScreen,identify);}catch{return Unknown;}
+    }
+    // Only consulted for a matched renderer on a slower display. Do not
+    // resolve adapters or monitor identifiers for this suggestion.
+    internal static DisplayTarget Other240(DisplayTarget current){
+        try{
+            foreach(var screen in Screen.AllScreens.OrderByDescending(s=>s.Primary)){
+                if(String.Equals(current.Device,screen.DeviceName,StringComparison.OrdinalIgnoreCase))continue;
+                var mode=Read(screen,false);
+                if(mode.Known&&mode.Target>=240)return mode;
+            }
+        }catch{}
+        return Unknown;
     }
     internal static DisplayTarget Foreground(int processId,bool identify=true){
         if(processId<=0)return Unknown;

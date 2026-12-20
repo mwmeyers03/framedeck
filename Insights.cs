@@ -7,6 +7,7 @@ using System.Threading;
 
 // Observational only. No UI objects, tuning actions or changes to game files.
 // Source frame estimates, software presentations and Reflex timings are distinct.
+enum TimingPressure { Unknown,Gpu,Simulation,Both }
 sealed class Insights {
     public DateTime End;
     public double FromMs,ToMs;
@@ -14,12 +15,23 @@ sealed class Insights {
     public int Samples,Batches,Factor;
     public int Target;
     public double Budget {get{return Target>0?1000.0*Factor/Target:0;}}
+    internal TimingPressure Pressure {
+        get{
+            if(Target<=0||Factor<=0)return TimingPressure.Unknown;
+            if(Gpu>Budget&&Sim>Budget)return TimingPressure.Both;
+            if(Gpu>Budget&&Util>=92)return TimingPressure.Gpu;
+            if(Sim>Budget&&Gpu<Budget&&Util<92)return TimingPressure.Simulation;
+            return TimingPressure.Unknown;
+        }
+    }
     public string Limit {
         get{
             if(Target<=0)return "Target unverified";
-            if(Gpu>Budget&&Sim>Budget)return "Mixed load";
-            if(Gpu>Budget&&Util>=92)return "Likely GPU limit";
-            if(Sim>Budget&&Gpu<Budget&&Util<92)return "Simulation pressure";
+            switch(Pressure){
+                case TimingPressure.Both:return "Mixed load";
+                case TimingPressure.Gpu:return "Likely GPU limit";
+                case TimingPressure.Simulation:return "Simulation pressure";
+            }
             if(Batches>=5&&HitRate>=90)return "Near target";
             return "No clear limit";
         }

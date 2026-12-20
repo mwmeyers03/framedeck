@@ -42,25 +42,47 @@ static class AdaptiveCoverage {
             !g.TuningPaused&&!AutoInstall.Held(home,g)&&g.GenerationClear()&&!RuntimeSet.Active(g);
     }
     internal static string Candidate(string home,Game g,Hardware gpu,Lossless ls){
-        if(!g.AutoScaleScope||ls==null||ls.SharedBlocked||ls.OwnedPath(g)!=null||ls.Custom(g)||!Eligible(home,g,gpu))return null;
+        return g.AutoScaleScope?MissingRule(home,g,gpu,ls):null;
+    }
+    internal static string MissingRule(string home,Game g,Hardware gpu,Lossless ls){
+        if(ls==null||ls.SharedBlocked||ls.OwnedPath(g)!=null||ls.Custom(g)||ls.StaleShared(g)||!g.CanSelectExternal)return null;
+        Game.CheckPath(g.Root);
         string exe=Renderer(g);
-        if(exe==null||ls.Overlaps(g,exe)||Lossless.NewConflict(g,exe,false))return null;
+        if(exe==null||ls.Overlaps(g,exe))return null;
+        return ClearForScaling(home,g,gpu,exe)?exe:null;
+    }
+    // Safe to run again under the settings.xml lock. Never reopen that
+    // profile here, and never treat a previously scanned renderer as proof.
+    static bool ClearForScaling(string home,Game g,Hardware gpu,string exe){
+        Game.CheckPath(Path.GetDirectoryName(exe));
+        if(!SteamInstall.Regular(exe)||!Eligible(home,g,gpu)||Lossless.NewConflict(g,exe,false))return false;
         bool helper;
         var dir=Path.GetDirectoryName(exe);
-        if(g.LoaderName(dir,true,out helper)!=null||g.UnresolvedLoader&&!helper)return null;
+        if(g.LoaderName(dir,true,out helper)!=null||g.UnresolvedLoader&&!helper)return false;
         try{GameFrameSettings.RequireExternalClear(g);}
-        catch(Exception ex){if(Game.DiskFault(ex))throw;return null;}
-        return exe;
+        catch(Exception ex){if(Game.DiskFault(ex))throw;return false;}
+        return true;
+    }
+    internal static void VerifyAddition(string home,InstallWatch watch,Game g,Lossless proposed,string exe,string identity){
+        if(g.Launcher==null)g.Install.RequireCurrent(g);
+        else if(OtherStores.Map(g.Launcher).Key!=g.Install.Key)throw new IOException("Launcher build changed before saving.");
+        if(!Scope(home,watch,g,proposed)||AutoInstall.Held(home,g)||
+            !String.Equals(exe,proposed.OwnedPath(g),StringComparison.OrdinalIgnoreCase)||
+            SettingsSweep.Identity(exe)!=identity||!Game.X64(exe,false)&&!Game.X86(exe)||
+            !ClearForScaling(home,g,Hardware.Current,exe))
+            throw new IOException("Automatic setup or generation settings changed before saving.");
+        Lossless.CheckExe(g,exe);
     }
     internal static bool Scope(string home,InstallWatch watch,Game g,Lossless ls){
         if(watch==null||ls==null||!watch.Includes(g,true)||g.Deferred||
             String.IsNullOrEmpty(g.AppId)||!g.AppId.All(Char.IsDigit)||g.TuningPaused)return false;
         return !AutoInstall.Held(home,g)||AutoInstall.AllowsScaling(home,g,ls.OwnedPath(g));
     }
-    internal static int Apply(string home,InstallWatch watch,IEnumerable<Game> selected,List<Game> inventory,List<string> notes,bool background=false){
+    internal static int Apply(string home,InstallWatch watch,IEnumerable<Game> selected,List<Game> inventory,List<string> notes,bool background=false,string expectedRenderer=null,string expectedIdentity=null,InstallWatch.SetupBatch batch=null){
         if(!Active(home,watch)||!File.Exists(Lossless.FileName))return 0;
         var ls=new Lossless(Lossless.FileName);
         var todo=new Dictionary<Game,string>();
+        var identities=new Dictionary<Game,string>();
         foreach(var g in selected){
             bool previous=g.AutoScaleScope;
             g.AutoScaleScope=Scope(home,watch,g,ls);
@@ -73,16 +95,25 @@ static class AdaptiveCoverage {
                 continue;
             }
             var file=Candidate(home,g,Hardware.Current,ls);
-            if(file!=null)todo.Add(g,file);
+            if(file!=null&&(expectedRenderer==null||String.Equals(file,expectedRenderer,StringComparison.OrdinalIgnoreCase))){
+                var identity=SettingsSweep.Identity(file);
+                if(expectedIdentity!=null&&expectedIdentity!=identity)continue;
+                identities.Add(g,identity);
+                todo.Add(g,file);
+            }
         }
+#if FRAMEDECK_TEST
+        var display=new DisplayTarget("Fixture","Test",2560,1440,240);
+#else
         var display=DisplayTarget.Primary(false);
+#endif
         bool compact=!background&&display.Known&&ls.GroupIdentical(selected,display.Target)>0;
         if(todo.Count==0&&!compact)return 0;
         if(!display.Known||ScalingApp.Pending||InstallWatch.ActiveGame(inventory.Concat(todo.Keys))||Lossless.ActiveProfileRunning())
             throw new IOException("Waiting for the display, games and Lossless Scaling to settle.");
-        var stores=todo.Keys.Any(g=>g.Launcher!=null)?OtherStores.Read(Deck.DefaultRoot(),watch.Drives):new List<SteamInstall>();
         using(var session=new Router.Session()){
             session.Pause();
+            var stores=todo.Keys.Any(g=>g.Launcher!=null)?OtherStores.Read(Deck.DefaultRoot(),watch.Drives):new List<SteamInstall>();
             ls=new Lossless(Lossless.FileName);
             int grouped=compact?ls.GroupIdentical(selected,display.Target):0;
             int target=ls.SharedTarget(display.Target);
@@ -93,7 +124,7 @@ static class AdaptiveCoverage {
                     if(g.Launcher==null)g.Install.RequireCurrent(g);
                     else if(stores.Count(e=>e.Id==g.AppId)!=1||!stores.Any(e=>e.Key==g.Install.Key&&String.Equals(e.Root,g.Root,StringComparison.OrdinalIgnoreCase)))
                         throw new IOException("Launcher record changed.");
-                    if(Candidate(home,g,Hardware.Current,ls)!=pair.Value)continue;
+                    if(!Scope(home,watch,g,ls)||Candidate(home,g,Hardware.Current,ls)!=pair.Value)continue;
                     ls.EditSelected(g,pair.Value,target);
                     added.Add(g);
                 }catch(Exception ex){
@@ -103,13 +134,18 @@ static class AdaptiveCoverage {
             }
             if(added.Count==0&&grouped==0)return 0;
             if(!Active(home,watch)||InstallWatch.ActiveGame(inventory.Concat(added)))throw new IOException("Game or watch settings changed. Retrying later.");
-            ls.Save();
+            ls.Save(delegate{
+                foreach(var g in added)VerifyAddition(home,watch,g,ls,todo[g],identities[g]);
+                if(!Active(home,watch)||InstallWatch.ActiveGame(inventory.Concat(added)))
+                    throw new IOException("Game or watch settings changed. Retrying later.");
+            });
             var check=new Lossless(Lossless.FileName);
             foreach(var g in added){
                 if(check.OwnedTarget(g)!=target||check.OwnedPath(g)!=todo[g]||!check.Enabled(g))
                     throw new IOException("Could not verify the new Auto Scale profile.");
                 g.ReadProfile(check);
                 g.Decision="LSFG Adaptive configured.";
+                if(batch!=null)batch.Record(g,InstallWatch.SetupBatch.RuleResult(g));
             }
             if(grouped>0)notes.Add("Combined "+grouped+" identical rules into the shared games profile.");
             if(added.Count>0)notes.Add("Adaptive "+target+" FPS set for "+added.Count+" game"+(added.Count==1?"":"s")+".");
@@ -147,7 +183,7 @@ partial class Lossless {
     }
     internal bool Overlaps(Game g,string exe){
         var own=Own(g);
-        return Auto(defaults)||profiles.Elements("Profile").Skip(1).Any(p=>p!=own&&
+        return Auto(defaults)||ForGame(g,exe).Any(p=>p!=own&&
             (Match(p,g)||Equal(Value(p,"Title"),Title(g))||FilterMatches(Value(p,"Path"),exe)));
     }
 }

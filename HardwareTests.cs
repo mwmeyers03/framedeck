@@ -26,8 +26,13 @@ static class HardwareTests {
             foreach(string bad in new[]{"NVIDIA GeForce RTX 3080Ti","NVIDIA GeForce RTX 3080 Ti Ti","NVIDIA GeForce GTX 1080","NVIDIA RTX A3000"})
                 Check(Hardware.Classify(bad).Uncertain&&Hardware.Classify(bad).AvoidExternal(new Game()),"unsupported adapter "+bad);
             var four=new RendererFG.Status{appliedFrameGenerationOn=true,activeFrameGeneration="dlss",mode="follow",
-                actualFramesPresented=2,wrapperNativeMaximumMultiplier=4,safeMaximumMultiplier=4};
+                actualFramesPresented=2,appliedMultiplier=2,wrapperNativeMaximumMultiplier=4,safeMaximumMultiplier=4};
             Check(RendererFG.SupportsFour(four)&&RendererFG.BlockReason(true,a)==null&&RendererFG.BlockReason(true,b)==null,"capable renderer");
+            four.followGame=false;Check(!RendererFG.SupportsFour(four),"conflicting mode");
+            four.followGame=true;four.requestRevision=3;Check(!RendererFG.SupportsFour(four),"pending switch");
+            four.appliedRevision=3;four.actualFramesPresented=1;Check(!RendererFG.SupportsFour(four),"no presented generation");
+            four.actualFramesPresented=3;Check(!RendererFG.SupportsFour(four),"conflicting presentation counts");
+            four.actualFramesPresented=2;Check(RendererFG.SupportsFour(four),"resolved and capable");
             four.safeMaximumMultiplier=2;Check(!RendererFG.SupportsFour(four),"respect safe maximum");
             four.safeMaximumMultiplier=4;four.ampereOutputReuseLatches=1;Check(!RendererFG.SupportsFour(four),"respect output reuse protection");
             foreach(var gpu in new[]{Hardware.Classify("NVIDIA GeForce RTX 4070"),Hardware.Classify(),Hardware.Classify("AMD Radeon RX 9070 XT"),

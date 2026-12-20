@@ -9,6 +9,14 @@ using System.Text;
 
 // Watch only the foreground Encore game. The CSV alone doesn't tell us whether NR ran.
 sealed class Compare {
+    // Most foreground windows aren't games. Reject unrelated suffixes
+    // without allocating a basename for every installed executable.
+    // Keep the original filename check for all possible matches.
+    internal static bool SameName(string path,string name){
+        if(path==null||name==null)return path==name;
+        return path.EndsWith(name,StringComparison.OrdinalIgnoreCase)&&
+            String.Equals(Path.GetFileName(path),name,StringComparison.OrdinalIgnoreCase);
+    }
     [DllImport("user32.dll")]static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint id);
     internal static Game MatchScaling(IEnumerable<Game> games,string path){
@@ -20,7 +28,7 @@ sealed class Compare {
     // evidence of a renderer, gameplay, or permission to open a game process.
     internal static Game AppHint(IEnumerable<Game> games,string name){
         var matches=games.Where(g=>g.Scaling!=null&&(g.Scaling.Matched||g.Scaling.NeedsProof&&g.Scaling.Issue=="")&&
-            String.Equals(Path.GetFileName(g.Scaling.File),name,StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+            SameName(g.Scaling.File,name)).Take(2).ToArray();
         if(matches.Length!=1)return null;
         var g0=matches[0];
         return g0.AutoScaleScope&&(g0.Scaling.ExternalOnly||g0.Scaling.NeedsProof)&&!g0.BrowseOnly&&!g0.Deferred&&!g0.RecompCrash?g0:null;
@@ -29,8 +37,7 @@ sealed class Compare {
     // pending game. Never query a module path to disambiguate these cases.
     internal static bool RestrictedName(IEnumerable<Game> games,string name){
         return games.Any(g=>(g.Blocked||g.Info.Protected||g.QueuedForScaling!=null||g.Scaling!=null&&g.Scaling.ExternalOnly)&&
-            (g.CouldRun(name)||String.Equals(Path.GetFileName(g.Exe),name,StringComparison.OrdinalIgnoreCase)||
-            g.Scaling!=null&&String.Equals(Path.GetFileName(g.Scaling.File),name,StringComparison.OrdinalIgnoreCase)));
+            (g.CouldRun(name)||SameName(g.Exe,name)||g.Scaling!=null&&SameName(g.Scaling.File,name)));
     }
     public static Game ExternalFocus(IEnumerable<Game> games,out string key){
         Game hint;
@@ -49,7 +56,7 @@ sealed class Compare {
                     return null;
                 }
                 if(!games.Any(g=>g.Scaling!=null&&g.Scaling.Ready&&
-                    String.Equals(Path.GetFileName(g.Scaling.File),name,StringComparison.OrdinalIgnoreCase)))return null;
+                    SameName(g.Scaling.File,name)))return null;
                 if(RestrictedName(games,name))return null;
                 var game=MatchScaling(games,p.MainModule.FileName);
                 if(game==null||p.HasExited||GetForegroundWindow()!=window)return null;
@@ -66,7 +73,7 @@ sealed class Compare {
             using(var p=Process.GetProcessById((int)id)){
                 string name=p.ProcessName+".exe";
                 return games.FirstOrDefault(g=>!g.BrowseOnly&&!g.Deferred&&g.HasEncore&&!g.Incomplete&&!g.Blocked&&g.Info.Eligible&&
-                    string.Equals(Path.GetFileName(g.Exe),name,StringComparison.OrdinalIgnoreCase)&&
+                    SameName(g.Exe,name)&&
                     !RestrictedName(games,name)&&string.Equals(g.Exe,p.MainModule.FileName,StringComparison.OrdinalIgnoreCase));
             }
         }catch{return null;}

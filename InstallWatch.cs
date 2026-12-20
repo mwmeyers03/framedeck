@@ -28,7 +28,10 @@ sealed partial class InstallWatch {
         attempts[key]=Math.Min(5,count+1);
         if(count>=4)backoff[key]=DateTime.UtcNow.AddMinutes(15);
         DateTime until;backoff.TryGetValue(key,out until);
-        lock(noticeGate)notices[key]=new WatchNotice(WatchNotice.Reason(message),until);
+        lock(noticeGate){
+            notices[key]=new WatchNotice(WatchNotice.Reason(message),until);
+            RecordResult(key,WatchAction.Retry,message);
+        }
     }
     internal static string[] Scope(string home){
         string path=Path.Combine(home,Book);
@@ -123,8 +126,7 @@ sealed partial class InstallWatch {
             if(!Drives.Any(d=>Catalog.Under(dir,d))||new DriveInfo(Path.GetPathRoot(dir)).DriveType!=DriveType.Fixed)
                 throw new IOException("Unsupported Steam library drive.");
             Game.CheckPath(dir);
-            foreach(var file in Directory.EnumerateFiles(dir,"appmanifest_*.acf")){
-                var entry=SteamInstall.Read(file);
+            foreach(var entry in SteamInstall.InspectBatch(dir,Directory.GetFiles(dir,"appmanifest_*.acf"),false)){
                 if(entry!=null)result.Add(entry);
             }
         }
@@ -133,6 +135,7 @@ sealed partial class InstallWatch {
     }
     readonly HashSet<string> checkedFG=new HashSet<string>();
     internal volatile SettingsSweep LastSweep;
+    readonly Lossless.SurveyCache surveyCache=new Lossless.SurveyCache();
     internal bool Revisit(string home,Game g,Dictionary<string,WatchNotice> findings=null,SettingsSweep sweep=null){
         if(!g.FoundFG||!Includes(g)||g.Deferred||!g.Info.Eligible||g.Ambiguous||g.Blocked||g.Incomplete||
             g.TuningPaused||AutoInstall.Held(home,g)||g.Install.Id!=g.AppId||g.Info.Id!=g.AppId)return false;
@@ -171,6 +174,14 @@ sealed partial class InstallWatch {
         var missed=new HashSet<string>();
         var consent=home==null?null:AutoInstall.Load(home);
         var sweep=new SettingsSweep(this,home,consent,now);
+        Lossless profiles=null;
+        try{
+            if(inventory!=null&&home!=null&&AdaptiveCoverage.Active(home,this)&&File.Exists(Lossless.FileName))
+                profiles=surveyCache.Read(Lossless.FileName);
+            else surveyCache.Clear();
+        }catch(Exception ex){surveyCache.Clear();if(Game.DiskFault(ex))throw;}
+        var next=new Dictionary<string,HealthRepair>();
+        repairs.Clear();
         bool revisit=consent!=null&&consent.Full&&(!consent.External||sweep.Automatic);
         if(inventory!=null)foreach(var g in inventory){
             if(g.Install==null||g.Install.Id==null)continue;
@@ -182,9 +193,30 @@ sealed partial class InstallWatch {
                     findings[key]=WatchNotice.BuildChanged;
                 continue;
             }
-            if(revisit&&Done.Contains(key)&&prior.Contains(key)&&!backoff.ContainsKey(key)&&Revisit(home,g,findings,sweep))
+            if(!Done.Contains(key)||backoff.ContainsKey(key))continue;
+            if(profiles!=null){
+                try{
+                    var plan=HealthRepair.Plan(home,this,g,Hardware.Current,profiles,sweep.Automatic,choice=>{
+                        // A shared rule can outlive a preference change. Refresh
+                        // Health even when a conflict prevents any repair.
+                        if(PreferenceAudit.Eligible(g)&&!choice.Same(g.Preference))
+                            findings[key]=WatchNotice.SettingsChanged;
+                    });
+                    if(ConfirmRepair(key,plan,next)&&prior.Contains(key)){
+                        missed.Add(key);
+                        continue;
+                    }
+                    if(plan!=null)continue;
+                }catch(Exception ex){
+                    if(Game.DiskFault(ex))throw;
+                    findings[key]=WatchNotice.Unreadable;
+                    continue;
+                }
+            }
+            if(revisit&&prior.Contains(key)&&Revisit(home,g,findings,sweep))
                 missed.Add(key);
         }
+        observations=next;
         var due=valid.Where(x=>prior.Contains(x.Key)&&!backoff.ContainsKey(x.Key)&&(!Done.Contains(x.Key)||missed.Contains(x.Key)||
             inventory!=null&&x.Launcher!=null&&x.Launcher.Store=="RecompLauncher"&&
             !inventory.Any(g=>g.Recomp&&g.Install.Key==x.Key))).ToList();
@@ -276,6 +308,7 @@ sealed partial class InstallWatch {
         if(ActiveGame(inventory)||Lossless.ActiveProfileRunning())return Waiting(queue);
         var entry=Next(queue);
         string key=entry.Key;int tries;attempts.TryGetValue(key,out tries);
+        var outcome=WatchAction.Checked;
         var notes=new List<string>();
         bool retry=false;
         string message;
@@ -290,18 +323,26 @@ sealed partial class InstallWatch {
                 // Choose once for this snapshot. Run re-reads the profile and checks consent before any changes.
                 var route=Router.Choose(home,g,File.Exists(Lossless.FileName)?new Lossless(Lossless.FileName):null);
                 bool promote=route==Route.Encore||route==Route.Upgrade;
-                if(Done.Contains(key)&&(entry.Launcher==null||entry.Launcher.Store!="RecompLauncher")&&!Revisit(home,g)){
+                HealthRepair repair;
+                if(repairs.TryGetValue(key,out repair)){
+                    message=repair.Run(home,this,g,inventory,out outcome);
+                }else if(Done.Contains(key)&&(entry.Launcher==null||entry.Launcher.Store!="RecompLauncher")&&!Revisit(home,g)){
                     // The choice or capabilities changed between the two snapshots.
-                    message="Existing setup preserved.";
+                    message="Existing setup preserved.";outcome=WatchAction.Preserved;
                 }else if(GameFrameSettings.RouteAvailable(g,Hardware.Current)&&GameFrameSettings.Automatic(home)&&
                     !g.TuningPaused&&!AutoInstall.Held(home,g)){
                     RequireEvidence(g);
-                    message=GameFrameSettings.Configure(g,home,out retry);
-                }else if(!promote&&AdaptiveCoverage.Apply(home,this,new[]{g},inventory,notes,true)>0)message=g.Decision;
+                    message=GameFrameSettings.Configure(g,home,out retry,out outcome);
+                }else if(!promote&&AdaptiveCoverage.Apply(home,this,new[]{g},inventory,notes,true)>0){
+                    outcome=SetupBatch.RuleResult(g);
+                    message=outcome==WatchAction.VerifiedRule?g.Decision:"Rule saved. Check the renderer in Game setup.";
+                }
                 else if(!promote&&g.Scaling!=null&&g.Scaling.ExternalOnly)message="LSFG Adaptive already configured.";
                 else if(g.Incomplete||g.Blocked||g.Info.Protected)message=g.Reason;
                 else if(g.Info.Id!=entry.Id||entry.Id=="993090")message="Not an eligible Steam game.";
-                else if(g.TuningPaused||AutoInstall.Held(home,g))message="Paused. Existing settings preserved.";
+                else if(g.TuningPaused||AutoInstall.Held(home,g)){
+                    message="Paused. Existing settings preserved.";outcome=WatchAction.Preserved;
+                }
                 else if(Hardware.Current.Uncertain){message=Hardware.Current.Guide(g);retry=true;}
                 else if(g.HasEncore){
                     message="Encore installation checked.";
@@ -311,15 +352,19 @@ sealed partial class InstallWatch {
                     if(route==Route.Adaptive&&!g.Learned&&g.Launcher==null&&(!g.Info.Single&&!g.Info.Multiplayer||g.LaunchTarget()==null||
                        !String.Equals(g.LaunchTarget(),Router.RenderExe(g),StringComparison.OrdinalIgnoreCase))){
                         message="Waiting for gameplay to identify the rendering executable.";
+                        outcome=WatchAction.NeedsRenderer;
                     }else if(route==Route.Upgrade||route==Route.Encore||route==Route.Adaptive){
                         Recheck(home,g);
                         if(ActiveGame(inventory.Concat(new[]{g}))||Lossless.ActiveProfileRunning())return Waiting(queue);
-                        int changed=Router.Run(home,AutoInstall.Read(home),new List<Game>{g},notes,true);
-                        if(changed==1&&g.HasEncore){
+                        var batch=new SetupBatch(null);
+                        int changed=Router.Run(home,AutoInstall.Read(home),new List<Game>{g},notes,true,batch);
+                        if(changed==1&&batch.Latest==WatchAction.Encore){
                             Neural.Run(home,new[]{g},notes);
+                            outcome=WatchAction.Encore;
                             message=g.Decision;
                             if(notes.Count>1)message+=" Check Neural Rendering in Performance.";
-                        }else if(changed==1)message="LSFG Adaptive configured.";
+                        }else if(changed==1&&batch.Latest==WatchAction.External){message="LSFG Adaptive configured.";outcome=WatchAction.External;}
+                        else if(changed==1){message="Check the installed generator in Game setup.";outcome=WatchAction.Recheck;}
                         else{retry=true;message=notes.FirstOrDefault()??g.Decision;}
                     }else message=g.Decision;
                 }
@@ -335,8 +380,12 @@ sealed partial class InstallWatch {
         }
         Status=DateTime.Now.ToString("g")+" · "+entry.Name+" · "+message;
         bool added=Done.Add(key);
-        try{Save(home);}catch{if(added)Done.Remove(key);throw;}
-        Completed(key);
+        try{Save(home);}catch{
+            if(added)Done.Remove(key);
+            lock(noticeGate)RecordResult(key,WatchAction.RecordFailed);
+            throw;
+        }
+        Completed(key,outcome);
         return Status;
     }
 }

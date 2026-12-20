@@ -1,13 +1,53 @@
 # Promote one explicitly verified build. Never download or launch a program.
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName='Install')]
 param(
-    [Parameter(Mandatory)][string]$Folder,
-    [Parameter(Mandatory)][ValidatePattern('^[0-9A-Fa-f]{64}$')][string]$Sha256,
-    [string]$Source = (Join-Path $PSScriptRoot 'FrameDeck.exe'),
-    [string]$PreviousSha256,
-    [string]$BackupSha256
+    [Parameter(Mandatory,ParameterSetName='Install')][string]$Folder,
+    [Parameter(Mandatory,ParameterSetName='Install')][ValidatePattern('^[0-9A-Fa-f]{64}$')][string]$Sha256,
+    [Parameter(ParameterSetName='Install')][string]$Source = (Join-Path $PSScriptRoot 'FrameDeck.exe'),
+    [Parameter(ParameterSetName='Install')][string]$PreviousSha256,
+    [Parameter(ParameterSetName='Install')][string]$BackupSha256,
+    [Parameter(Mandatory,ParameterSetName='GuardTest')][switch]$TestSessionGuard
 )
 $ErrorActionPreference = 'Stop'
+# A restricted process list can omit the desktop app. The single-instance
+# event is held for the entire UI lifetime, including older builds in the tray.
+# Only open it. Waiting or setting it can consume or send an activation.
+function Assert-DeckSessionClosed([string]$EventName) {
+    $handle = $null
+    try {
+        $active = [Threading.EventWaitHandle]::TryOpenExisting($EventName,[ref]$handle)
+    } catch {
+        throw 'Cannot verify the FrameDeck session. Retry in the desktop user session.'
+    } finally {
+        if ($handle) { $handle.Dispose() }
+    }
+    if ($active) { throw 'FrameDeck is running. Retry after normal exit.' }
+}
+function Assert-DeckIdle([string]$Destination) {
+    if (Get-Process -Name FrameDeck -ErrorAction SilentlyContinue | Where-Object { !$_.Path -or $_.Path -eq $Destination }) {
+        throw 'FrameDeck is running. Retry after normal exit.'
+    }
+    Assert-DeckSessionClosed 'Local\FrameDeck7.Open'
+}
+if ($PSCmdlet.ParameterSetName -eq 'GuardTest') {
+    $fixture = 'Local\FrameDeck.InstallerTest.' + [guid]::NewGuid().ToString('N')
+    Assert-DeckSessionClosed $fixture
+    $created = $false
+    $owner = [Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::AutoReset,$fixture,[ref]$created)
+    try {
+        if (!$created) { throw 'Unexpected session fixture collision.' }
+        foreach ($signaled in @($false,$true)) {
+            if ($signaled) { [void]$owner.Set() }
+            $blocked = $false
+            try { Assert-DeckSessionClosed $fixture }
+            catch { if ($_.Exception.Message -notlike 'FrameDeck is running.*') { throw }; $blocked = $true }
+            if (!$blocked -or $owner.WaitOne(0) -ne $signaled) { throw 'Guard missed or altered the session event.' }
+        }
+    } finally { $owner.Dispose() }
+    Assert-DeckSessionClosed $fixture
+    Write-Output 'PASS isolated session guard, open, pending activation, normal exit and handle release'
+    return
+}
 function Get-DeckHash([string]$Path) {
     (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
 }
@@ -46,9 +86,6 @@ if ($upgrade) {
     if ($prior.ProductName -eq 'FrameDeck' -and $prior.FileBuildPart -ge $info.FileBuildPart) {
         throw 'Refusing to downgrade or replace a different build with the same release number.'
     }
-    if (Get-Process -Name FrameDeck -ErrorAction SilentlyContinue | Where-Object { !$_.Path -or $_.Path -eq $live }) {
-        throw 'FrameDeck is running. Retry after normal exit.'
-    }
     $hadBackup = Test-Path -LiteralPath $backup
     if ($BackupSha256 -and !$hadBackup) { throw 'Expected backup is missing.' }
     if ($hadBackup) {
@@ -62,6 +99,7 @@ if ($upgrade) {
         }
     }
 }
+Assert-DeckIdle $live
 [IO.File]::Copy($inputFile,$stage,$false)
 try {
     if ((Get-DeckHash $stage) -ne $Sha256) { throw 'Staged build verification failed.' }
@@ -72,8 +110,10 @@ try {
             Assert-DeckFile $backup
             if ((Get-DeckHash $backup) -ne $savedHash) { throw 'Rollback file changed during update.' }
         }
+        Assert-DeckIdle $live
         [IO.File]::Replace($stage,$live,$backup)
     } else {
+        Assert-DeckIdle $live
         [IO.File]::Move($stage,$live)
     }
     if ((Get-DeckHash $live) -ne $Sha256) { throw 'Installed hash mismatch. Review the rollback file.' }

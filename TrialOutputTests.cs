@@ -36,9 +36,9 @@ static class TrialOutputTests {
         Check(report.ObservedTarget(s)==0,"no implicit history goal");
         report.RememberOutput(a);Check(report.ObservedTarget(s)==240,"observed goal");
         report.RememberOutput(Output(s,165));report.RememberOutput(a);
-        Check(report.ObservedTarget(s)==0,"mixed displays withhold comparisons");
+        Check(report.ObservedTarget(s)==0&&report.MixedDisplay(s),"mixed displays withhold comparisons");
         s.process.id++;report.RememberOutput(Output(s,144));
-        Check(report.ObservedTarget(s)==144&&report.ObservedTarget(Session())==0,"distinct launch");
+        Check(report.ObservedTarget(s)==144&&report.ObservedTarget(Session())==0&&!report.MixedDisplay(s),"distinct launch");
         s=Session();
         Check(a.Hz==240&&a.StillAttached(Gpu(),Screen(240)),"current output");
         Check(!a.Same(Output(s,239))&&!a.Same(Output(s,144))&&Output(s,239).Hz==240,"nominal and raw modes");

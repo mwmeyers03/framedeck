@@ -279,7 +279,10 @@ partial class Deck {
                         "Couldn’t verify the session files. Check the installation and refresh."};
                     if(data!=null){
                         if(data.Setting!=null){
-                            if(!data.Setting.Same(prior))g.ShowPreference(data.Setting);
+                            if(!data.Setting.Same(prior)){
+                                g.ShowPreference(data.Setting);
+                                PreferenceUpdated(g);
+                            }
                             if(watch!=null)watch.ReadBack(key,pass,notice);
                         }
                         show(data);

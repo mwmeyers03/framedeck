@@ -108,6 +108,13 @@ static class WatchGuideTests {
             Check(read().Group==SetupGroup.Play,"unverified renderer");
             g.FGState=FgSetting.Conflict;
             Check(read().Group==SetupGroup.Review&&!read().CanPlay,"conflict before renderer");
+            var guide=Enabled();
+            Check(guide.Describe(g,gpu,null,DateTime.UtcNow).Title==read().Title,"conflict matches Health");
+            g.Scaling.Block("Saved generator conflicts with Auto Scale.");
+            Check(guide.Describe(g,gpu,null,DateTime.UtcNow).Title==read().Title,"conflict matches after LSFG refresh");
+            foreach(var notice in new[]{WatchNotice.Repair,WatchNotice.SettingsChanged})
+                Check(guide.Describe(g,gpu,notice,DateTime.UtcNow).Title==SetupResult.Describe(g,gpu,notice).Title,"health queue guidance");
+            g.Scaling.Issue="";
             g.FGState=FgSetting.Saved;g.Scaling.NeedsProof=false;
             Check(read().Group==SetupGroup.Review&&read().Title.Contains("Two"),"stacking warning");
             g.FGState=FgSetting.Unchecked;g.Info.Protected=true;g.FoundFG=true;

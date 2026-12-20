@@ -28,6 +28,9 @@ static class GameArtTests {
         Check(GameArt.Read(game,false,ready)==null,"unconfigured reader stays idle");
         GameArt.Configure(drives,()=>{throw new Exception("Unexpected disk stop");});
         Check(GameArt.Read(game,false,ready)==null&&GameArt.Read(game,false,ready)==null,"cache misses never block");
+        int retained=0;
+        Action<ImageSource> cover=image=>retained++;
+        GameArt.ReadForPlay(game,false,cover);GameArt.ReadForPlay(game,false,cover);
         var visible=new System.Windows.Controls.Image{DataContext=game};
         visible.SetBinding(System.Windows.Controls.Image.SourceProperty,new System.Windows.Data.Binding("Artwork"));
         var deadline=new DispatcherTimer{Interval=TimeSpan.FromSeconds(5)};
@@ -35,6 +38,7 @@ static class GameArtTests {
         try{deadline.Start();Dispatcher.PushFrame(loop);}
         finally{deadline.Stop();}
         Check(count==2&&GameArt.Read(game,false)!=null,"coalesced read reaches both subscribers and populates cache");
+        Check(retained==1,"a retained Play cover receives one callback across retries");
         Dispatcher.CurrentDispatcher.Invoke(DispatcherPriority.ContextIdle,new Action(delegate{}));
         Check(visible.Source!=null&&visible.Source.IsFrozen,"library row receives asynchronous artwork");
         GameArt.Stop();

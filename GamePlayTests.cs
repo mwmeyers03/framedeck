@@ -51,6 +51,12 @@ static class GamePlayTests {
         Check(first!=line.Points,"changed target recomputed");first=line.Points;
         chart.Values[2]=235;retained.Update(chart,360,true);
         Check(first!=line.Points&&line.Points.Count==3,"data refreshed");
+        chart.Rendered.AddRange(new double[]{52,60,59});
+        retained.Update(chart,240,true,true);
+        Check(plot.ToolTip.ToString().StartsWith("Rendered FPS")&&plot.ToolTip.ToString().Contains("52–60")&&
+            !plot.ToolTip.ToString().Contains("240"),"render-only chart excludes generated frames");
+        retained.Update(chart,240,true);
+        Check(plot.ToolTip.ToString().StartsWith("Estimated FPS"),"estimated plot resumes after confirmation");
         retained.Update(null,240,false);
         retained.Update(null,240,false);
         Check(plot.Height==143&&plot.Children.OfType<Viewbox>().Single().Visibility==System.Windows.Visibility.Collapsed,"idle chart");

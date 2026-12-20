@@ -12,6 +12,9 @@ sealed class Hardware {
     internal readonly GpuFamily Family;
     internal readonly string Name,DriverKey;
     internal static volatile Hardware Current=Classify();
+    internal bool SameAdapter(Hardware other){
+        return other!=null&&Family==other.Family&&Name==other.Name&&DriverKey==other.DriverKey;
+    }
     Hardware(GpuFamily family,string name,string driverKey=null){Family=family;Name=name;DriverKey=driverKey;}
     internal Hardware WithDriver(string id,string driver){
         Version version;
@@ -57,10 +60,41 @@ sealed class Hardware {
         names.Add(name);
         return true;
     }
-    internal static void Detect(){
-        var result=Classify();
-        var thread=new Thread(new ThreadStart(delegate{
-            try{
+    internal static void Detect(){BeginDetection()();}
+    // Overlap WMI with UI resource loading. Only the joining thread publishes
+    // the result, so a timeout can never mutate the active adapter later.
+    internal static Action BeginDetection(){return detection.Begin(ReadAdapter,3000,x=>Current=x);}
+    static readonly Detector detection=new Detector();
+    internal sealed class Detector {
+        readonly object gate=new object();
+        Thread active;
+        long epoch;
+        internal Action Begin(Func<Hardware> query,int timeout,Action<Hardware> publish){
+            var elapsed=System.Diagnostics.Stopwatch.StartNew();
+            Hardware adapter=null;
+            long finished=long.MaxValue,request;
+            Thread worker=null;
+            lock(gate){
+                request=++epoch;
+                if(active==null||!active.IsAlive){
+                    worker=active=new Thread(new ThreadStart(delegate{
+                        try{adapter=query();}catch(Exception){adapter=null;}
+                        finally{finished=elapsed.ElapsedMilliseconds;}
+                    })){IsBackground=true};
+                    worker.Start();
+                }
+            }
+            return delegate{
+                bool valid=worker!=null&&worker.Join((int)Math.Max(0,timeout-elapsed.ElapsedMilliseconds))&&finished<=timeout;
+                lock(gate){
+                    if(request!=epoch)return;
+                    epoch++;
+                    publish(valid&&adapter!=null?adapter:Classify());
+                }
+            };
+        }
+    }
+    static Hardware ReadAdapter(){
                 var names=new List<string>();
                 string id=null,driver=null;
                 using(var query=new ManagementObjectSearcher("SELECT Name,PNPDeviceID,ConfigManagerErrorCode,DriverVersion FROM Win32_VideoController"))
@@ -68,14 +102,11 @@ sealed class Hardware {
                     foreach(ManagementObject r in rows){
                         int before=names.Count;
                         string device=Convert.ToString(r["PNPDeviceID"]);
-                        if(!AddAdapter(names,Convert.ToString(r["Name"]),device,r["ConfigManagerErrorCode"]))return;
+                        if(!AddAdapter(names,Convert.ToString(r["Name"]),device,r["ConfigManagerErrorCode"]))return Classify();
                         if(names.Count!=before){id=device;driver=Convert.ToString(r["DriverVersion"]);}
                     }
                 }
-                result=Classify(names.ToArray()).WithDriver(id,driver);
-            }catch(Exception){/* Leave unknown when WMI is unavailable. */}
-        })){IsBackground=true};
-        thread.Start();Current=thread.Join(3000)?result:Classify();
+                return Classify(names.ToArray()).WithDriver(id,driver);
     }
     internal static int Report(){
         Detect();var screen=DisplayTarget.Primary();
@@ -97,11 +128,11 @@ sealed class Hardware {
             return "Use the game’s own graphics controls. No automatic mod installation. Check the publisher’s rules before using external scaling.";
         if(g!=null&&g.Recomp&&g.RecompMode=="native")return "Keep the game's built-in generation. Leave external generation off.";
         if(Native){
-            string fg=Family==GpuFamily.RTX50?"Try native Multi Frame Generation where offered. Start at 2× and compare latency before increasing it.":"Use native DLSS Frame Generation where offered.";
+            string fg=Family==GpuFamily.RTX50?"Prefer native DLSS Frame Generation where supported. For 240 FPS, try 4× from 60 real FPS if available. Check latency and output.":"Prefer native DLSS Frame Generation where supported. For 240 FPS, 2× needs 120 real FPS.";
             return (g!=null&&!g.FoundFG?"No DLSS-G file detected. Check game options before choosing external scaling.":fg)+
                 (g==null||g.FoundSR?" Start with DLSS Quality if available.":"")+" Avoid stacking generators.";
         }
-        if(Legacy)return "Start with DLSS Quality where supported. Use Encore only in eligible offline games. Prefer built-in frame generation when available.";
+        if(Legacy)return "RTX 30 supports DLSS upscaling. Native DLSS Frame Generation needs RTX 40 or newer. Prefer compatible built-in generation, then one fallback. Keep Encore to eligible offline games.";
         if(Family==GpuFamily.RTX20)return "Use DLSS Super Resolution if available. Check for built-in FSR frame generation before considering external scaling.";
         if(Family==GpuFamily.Radeon)return "Try FSR Quality where supported. Check for built-in frame generation and disable driver generation before using an external profile.";
         if(Family==GpuFamily.Arc)return "Try XeSS Quality where supported. Use the game's XeSS frame generation option if available. Keep external generation off while it runs.";

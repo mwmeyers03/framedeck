@@ -231,6 +231,39 @@ static class SessionHistoryTests {
             game.SessionProof(binding,CancellationToken.None).Contains("later launch"),"new request cannot reuse previous log");
         Console.WriteLine("PASS saved request through actual synthetic session files, build drift, clipped history and stale launch");
     }
+    internal static void PreviewCosts(){
+        string home=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"fd-cost-"+Guid.NewGuid().ToString("N"))).FullName;
+        try{
+            string dir=Directory.CreateDirectory(Path.Combine(home,"rtx-encore-logs")).FullName;
+            var game=new Game{Dir=home,Root=home,HasEncore=true,Exe=Path.Combine(home,"Test.exe")};
+            string file=Path.Combine(dir,"rtx-encore.log"),timing=Path.Combine(dir,"rtx-encore_perf.csv"),
+                status=Path.Combine(dir,"rtx-encore-status.json");
+            File.WriteAllText(status,"{\"process\":{\"id\":456,\"executable\":\"Test.exe\",\"startedAt\":\""+Owner().startedAt+"\"}}");
+            File.WriteAllLines(file,Log(false));File.WriteAllLines(timing,Csv(false));
+            foreach(var path in new[]{status,file,timing})File.SetLastWriteTimeUtc(path,Launch.ToUniversalTime().AddSeconds(62));
+            var first=TimingPreview.Read(game,null,CancellationToken.None);
+            Check(first.Scene!=null&&first.Chart!=null&&!first.Running,"synthetic stopped session");
+            foreach(bool reuse in new[]{false,true}){
+                PlayProbeTests.Measure(reuse?"validated repeat / 3000 rows":"fresh parse / 3000 rows",6,delegate{
+                    var sample=TimingPreview.Read(game,reuse?first:null,CancellationToken.None);
+                    Check(sample.Chart!=null&&sample.Chart.Estimated==200&&sample.Scene!=null&&
+                        (sample.Chart==first.Chart)==reuse,"paired observation");
+                });
+            }
+            var exchange=new PreviewExchange();
+            foreach(bool together in new[]{false,true}){
+                PlayProbeTests.Measure(together?"paired handoff / 3000 rows":"independent pair / 3000 rows",4,delegate{
+                    TimingPreview dashboard=null;
+                    Action<TimingPreview> show=current=>dashboard=current;
+                    if(together)exchange.TryServe(game,true,show);
+                    var sample=TimingPreview.Read(game,first,CancellationToken.None);
+                    if(together)exchange.Complete(sample,()=>exchange.TryServe(game,false,show));
+                    else dashboard=TimingPreview.Read(game,first,CancellationToken.None);
+                    Check(dashboard!=null&&dashboard.Chart.Estimated==200&&(sample==dashboard)==together,"same-tick delivery");
+                });
+            }
+        }finally{Directory.Delete(home,true);}
+    }
     static void CheckPreview(Game game,string file,string timing,string status){
         var start=Launch.ToUniversalTime();
         var end=start.AddSeconds(62);
@@ -245,6 +278,73 @@ static class SessionHistoryTests {
         var first=read(null);
         Check(!first.Running&&first.Scene!=null&&first.Chart!=null&&first.Chart.Estimated==200&&
             !first.CsvOnly&&!first.Waiting,"preview matches focused launch");
+        Check(first.Reusable&&first.Belongs(game)&&!first.Belongs(null),"scoped preview candidate");
+        Check(first.Chart.Rendered.Count>0&&first.Chart.Rendered.Count==first.Chart.Values.Count&&
+            first.Chart.Rendered.All(x=>Near(x,50))&&first.Chart.Values.All(x=>Near(x,200)),"rendered vs estimated plot");
+        int paints=0,refreshes=0;
+        var exchange=new PreviewExchange();
+        Action<TimingPreview> show=p=>{Check(p==first,"same paired capture");paints++;};
+        Check(exchange.TryServe(game,true,show)&&exchange.TryServe(game,true,show)&&paints==0,"defer duplicate dashboard reads");
+        exchange.Complete(first,delegate{
+            refreshes++;
+            Check(exchange.TryServe(game,false,show)&&!exchange.TryServe(game,false,show),"single consumption");
+        });
+        exchange.Complete(first,delegate{refreshes++;});
+        Check(refreshes==1&&paints==1&&!exchange.TryServe(game,false,show),"no retained handoff");
+        exchange.TryServe(game,true,show);exchange.Complete(first,null);
+        Check(!exchange.TryServe(game,false,show),"hidden dashboard discards result");
+        exchange.TryServe(game,true,show);
+        exchange.Complete(null,()=>Check(!exchange.TryServe(game,false,show),"failed foreground read permits independent retry"));
+        exchange.TryServe(game,true,show);
+        exchange.Complete(first,delegate{
+            var gpu=Hardware.Current;
+            try{
+                Hardware.Current=Hardware.Classify("NVIDIA GeForce RTX 5060");
+                Check(!exchange.TryServe(game,false,show),"new GPU between background read and UI dispatch");
+            }finally{Hardware.Current=gpu;}
+        });
+        Check(paints==1&&!exchange.TryServe(game,false,show),"mismatch cannot reappear");
+        Console.WriteLine("PASS paired foreground and dashboard handoff, one-shot delivery, cancellation, GPU change and rendered-only graph");
+        var alias=new Game{Root=game.Root,Dir=game.Dir,Exe=game.Exe,HasEncore=true};
+        Check(!first.Belongs(alias)&&TimingPreview.Read(alias,first,CancellationToken.None).Chart!=first.Chart,
+            "new inventory object cannot borrow previous preview");
+        var priorFiles=game.CheckedFiles;game.CheckedFiles="new fixture";
+        Check(!first.Belongs(game)&&read(first).Chart!=first.Chart,"plugin change drops cache");
+        game.CheckedFiles=priorFiles;
+        var install=game.Install;
+        game.Install=new SteamInstall{Root=game.Root,Id="45",Build="1"};
+        var installed=read(first);
+        Check(!first.Belongs(game)&&installed.Belongs(game),"bind to build");
+        game.Install.Build="2";
+        Check(!installed.Belongs(game)&&read(installed).Chart!=installed.Chart,"same renderer, new build");
+        game.Install=install;
+        string rows=File.ReadAllText(timing),edited=rows.Replace("2000,40000,20,4,","2000,40000,20,2,");
+        Check(edited!=rows&&rows.Length==edited.Length,"edit one middle multiplier");
+        File.WriteAllText(timing,edited);File.SetLastWriteTimeUtc(timing,end);
+        Check(read(first).Chart==null,"same file ID, size, time and anchors with different CSV payload");
+        File.AppendAllText(timing,"3001,60020,20,4,Ada,dlssg-getstate,NA,NA,NA,NA,NA\n");
+        File.SetLastWriteTimeUtc(timing,end.AddSeconds(1));
+        Check(read(first).Chart==null,"append cannot conceal middle rewrite");
+        restore();first=read(null);
+        string logText=File.ReadAllText(file);
+        File.WriteAllText(file,logText.Replace("sample=30 foreground=1","sample=30 foreground=0"));
+        File.SetLastWriteTimeUtc(file,end);
+        Check(read(first).Scene==null,"same-time in-place log change");
+        restore();
+        using(var f=new FileStream(timing,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)){
+            var mark=new TimingPreview.Mark(f);
+            File.WriteAllText(timing,edited);File.SetLastWriteTimeUtc(timing,end);
+            try{mark.Verify(f);throw new Exception("Missed mid-read edit");}catch(IOException){}
+            try{new TimingPreview.Mark(f,false,new CancellationToken(true));throw new Exception("Missed cancellation");}
+            catch(OperationCanceledException){}
+        }
+        restore();first=read(null);
+        var status1=Live.Read(game);
+        Check(status1.SameStatus(Live.Read(game)),"status stable");
+        File.WriteAllText(status,original.Replace("{\"process\"","{\"frameGeneration\":{\"multiplier\":2},\"process\""));
+        File.SetLastWriteTimeUtc(status,end);
+        Check(!status1.SameStatus(Live.Read(game)),"status changed without timestamp change");
+        Console.WriteLine("PASS preview same-timestamp edits in CSV, log and status, masked append, mid-read mutation, cancellation and scope");
         File.WriteAllText(status,original.Replace("{\"process\"","{\"api\":\"test\",\"process\""));
         File.SetLastWriteTimeUtc(status,end);
         var cached=read(first);
@@ -253,6 +353,27 @@ static class SessionHistoryTests {
         File.SetLastWriteTimeUtc(timing,end.AddSeconds(1));
         var held=read(cached);
         Check(held.Chart==cached.Chart,"held focus with continuous append");
+        Check(read(read(held)).Chart==first.Chart,"repeated reuse of validated append");
+        var rolling=held;
+        long captured=new FileInfo(timing).Length;
+        for(int part=0;part<7;part++){
+            int startIndex=3002+part*3200;
+            File.AppendAllLines(timing,Enumerable.Range(startIndex,3200)
+                .Select(i=>i+","+(i*20)+",20,4,Ada,dlssg-getstate,NA,NA,NA,NA,NA"));
+            File.SetLastWriteTimeUtc(timing,end.AddSeconds(65*(part+1)));
+            rolling=read(rolling);
+            Check(rolling.Chart==first.Chart,"held sample survives verified later rows");
+        }
+        Check(new FileInfo(timing).Length>captured+1024*1024,"sample outside current tail");
+        var stamp=File.GetLastWriteTimeUtc(timing);
+        var prefix=System.Text.Encoding.UTF8.GetBytes(edited);
+        using(var writer=File.OpenWrite(timing))writer.Write(prefix,0,prefix.Length);
+        File.SetLastWriteTimeUtc(timing,stamp);
+        Check(read(rolling).Chart==null,"original sample changed outside latest tail");
+        Console.WriteLine("PASS held chart verifies its original rows after more than 1 MiB of continuous appends");
+        restore();first=read(null);
+        File.AppendAllText(timing,"3001,60020,20,4,Ada,dlssg-getstate,NA,NA,NA,NA,NA\n");
+        File.SetLastWriteTimeUtc(timing,end.AddSeconds(1));held=read(first);
         // Same size, same timestamps and identical first and last rows. Only a middle row changed.
         string changed=File.ReadAllText(timing).Replace("2000,40000,20,4,","2000,40000,20,2,");
         File.Move(timing,timing+".prior");

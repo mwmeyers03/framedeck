@@ -132,6 +132,10 @@ static class OtherStores {
             item.Launcher.Store=="Xbox"&&g.Exe==null&&Eq(Path.GetDirectoryName(item.Root),g.Root)&&
             Eq(Path.GetFileName(item.Root),"Content");
     }
+    internal static bool CanReplacePlaceholder(Game g,Game changed){
+        return changed.Launcher!=null&&changed.Root!=null&&changed.Install.Root!=null&&
+            Placeholder(g,changed.Install)&&(g.External==""||changed.External!="")&&(!g.Blocked||changed.Blocked);
+    }
     // A library search does not enroll games in setup, watch or live tests.
     // Always build the replacement separately. Keep the existing inventory on error.
     internal static List<Game> Browse(string common,string[] drives,IEnumerable<Game> current,
@@ -156,15 +160,19 @@ static class OtherStores {
     internal static List<Game> Browse(string common,string[] drives,IEnumerable<Game> current){
         var notices=new List<Game>();
         var items=Read(common,drives,notices);
-        var ls=File.Exists(Lossless.FileName)?new Lossless(Lossless.FileName):null;
+        var ls=File.Exists(Lossless.FileName)?Lossless.Survey(Lossless.FileName):null;
         return Browse(common,drives,current,items,notices,ls);
     }
     internal static void Merge(string common,List<Game> games,IEnumerable<SteamInstall> items){
-        var ls=File.Exists(Lossless.FileName)?new Lossless(Lossless.FileName):null;
+        var ls=File.Exists(Lossless.FileName)?Lossless.Survey(Lossless.FileName):null;
         foreach(var item in items){
             if(games.Any(g=>g.AppId==item.Id||g.AppId!=null&&g.Root!=null&&(Eq(g.Root,item.Root)||Catalog.Under(item.Root,g.Root))))continue;
-            games.RemoveAll(g=>g.AppId==null&&g.Root!=null&&(Eq(g.Root,item.Root)||g.Deferred&&Catalog.Under(g.Root,item.Root)));
-            games.Add(Inspect(common,item,ls));
+            var overlap=games.Where(g=>g.AppId==null&&g.Root!=null&&(Eq(g.Root,item.Root)||g.Deferred&&Catalog.Under(g.Root,item.Root))).ToArray();
+            if(overlap.Any(g=>!Placeholder(g,item)))continue;
+            var changed=Inspect(common,item,ls);
+            if(overlap.Any(g=>!CanReplacePlaceholder(g,changed)))continue;
+            foreach(var old in overlap)games.Remove(old);
+            games.Add(changed);
         }
     }
 }
@@ -172,7 +180,30 @@ static class OtherStores {
 partial class Game {
     internal LauncherEntry Launcher {get{return Install==null?null:Install.Launcher;}}
     internal string Platform {get{return RecompListing?"RecompLauncher":Launcher!=null?Launcher.Store:AppId==null?"Local":"Steam";}}
-    readonly List<string> binaries=new List<string>();
+    // Discovery and Recomp both populate this list. Keep the scan order
+    // (including duplicates) for discovery, and index only the filename.
+    // A name match can veto inspection but never proves a renderer path.
+    sealed class Executables : IEnumerable<string> {
+        readonly List<string> paths=new List<string>();
+        readonly HashSet<string> names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        internal void Add(string path){
+            string name=Path.GetFileName(path);
+            lock(paths){names.Add(name);paths.Add(path);}
+        }
+        internal void Clear(){
+            lock(paths){paths.Clear();names.Clear();}
+        }
+        internal bool HasName(string name){lock(paths)return names.Contains(name);}
+        internal bool HasPath(string path){
+            lock(paths){
+                foreach(var file in paths)if(SamePath(file,path))return true;
+                return false;
+            }
+        }
+        public IEnumerator<string> GetEnumerator(){return paths.GetEnumerator();}
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator(){return GetEnumerator();}
+    }
+    readonly Executables binaries=new Executables();
     internal bool ExternalTarget;
     internal void ResolveLauncher(){
         ExternalTarget=false;

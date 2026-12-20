@@ -41,6 +41,7 @@ static class LauncherPlayTests {
         var g=Snapshot(index);
         string route=GamePlay.Route(g);
         Check(route!=null&&LaunchPadApps.Picker(g)==null&&index.MatchesPlay(g),"ready RecompLauncher entry");
+        Check(FrameSeries.CaptureRenderer(g)==renderer,"capture uses manifest renderer, not shortcut or setup");
         var command=LaunchPadApps.GameCommand(g,route,"RecompLauncher",launcher,drives);
         Check(command.FileName==launcher&&!command.UseShellExecute&&command.WorkingDirectory==home&&
               command.Arguments=="--play "+id,"pass only the title ID to RecompLauncher");
@@ -74,6 +75,12 @@ static class LauncherPlayTests {
         Check(!read().MatchesPlay(updated),"missing renderer");
         var waiting=Snapshot(read());
         Check(GamePlay.Route(waiting)==null&&LaunchPadApps.Picker(waiting)=="RecompLauncher","setup stays in RecompLauncher");
+        Check(FrameSeries.CaptureRenderer(waiting)==null,"missing renderer leaves imports unscoped");
+        var replacement=Binary(Path.Combine(root,"Game"),"Graphics.exe");
+        File.WriteAllText(manifest,"{\"start\":{\"program\":[\"Game/Graphics.exe\"]}}");
+        var refreshed=Snapshot(read());
+        Check(!read().MatchesPlay(updated),"launcher refuses obsolete renderer after update");
+        Check(FrameSeries.CaptureRenderer(refreshed)==replacement,"changed renderer after launcher update");
         File.WriteAllText(library,source.Replace("\"version\"","\"files_in_place\":true,\"version\""));
         Check(!read().Results().Any(),"shared folder");
         Console.WriteLine("PASS RecompLauncher Play, updates, shortcut validation and picker fallback");
@@ -132,6 +139,7 @@ static class LauncherPlayTests {
         Deck.SnapshotMod(game);
         Check(game.Blocked&&game.CanSelectExternal&&game.SuggestedRenderer()==main&&game.RendererOptions().Length==1,"protected game selects renderer only");
         Check(AdaptiveCoverage.Renderer(game)==main,"external coverage avoids launchers and services");
+        Check(FrameSeries.CaptureRenderer(game)==main&&!PlaySession.Observable(game),"protected CSV renderer only, no automatic observation");
         Check(GamePlay.Route(game)=="com.epicgames.launcher://apps/Fortnite?action=launch&silent=true"&&
             LauncherIndex.Index.CurrentEpicLibrary(a,epic),"EGL v2 latest complete entry");
         File.AppendAllLines(log,new[]{pending});

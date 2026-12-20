@@ -55,7 +55,10 @@ static class GameArt {
         if(batch.Active!=null&&batch.Active.Game==game)batch.Active.Cancelled=true;
         game.RefreshArtwork();
     }
-    internal static ImageSource Read(Game g,bool hero,Action<ImageSource> ready=null){
+    internal static ImageSource ReadForPlay(Game g,bool hero,Action<ImageSource> ready){
+        return Read(g,hero,ready,true);
+    }
+    internal static ImageSource Read(Game g,bool hero,Action<ImageSource> ready=null,bool retained=false){
         var b=batch;
         if(b==null||b.Files.Stopped||!b.UI.CheckAccess()||!b.Files.Allowed(g))return null;
         var match=b.Cache.FirstOrDefault(x=>x.Game==g&&x.Hero==hero);
@@ -72,7 +75,11 @@ static class GameArt {
         }else if(hero&&job!=b.Active){
             b.Waiting.Remove(job);b.Waiting.AddFirst(job);
         }
-        if(ready!=null)job.Ready+=ready;
+        // A retained Play cover may retry while a slow read is still queued.
+        if(ready!=null){
+            if(retained)job.Ready-=ready;
+            job.Ready+=ready;
+        }
         Next(b);
         return null;
     }

@@ -36,7 +36,7 @@ partial class Deck : Form {
         protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e){
             if(e.Item.Selected)using(var brush=new SolidBrush(Color.FromArgb(62,53,88)))e.Graphics.FillRectangle(brush,0,0,e.Item.Width,e.Item.Height);
         }
-        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e){e.TextColor=e.Item.Selected?Mint:Color.White;base.OnRenderItemText(e);}
+        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e){e.TextColor=!e.Item.Enabled?Dim:e.Item.Selected?Mint:Color.White;base.OnRenderItemText(e);}
     }
     static System.Threading.EventWaitHandle wake;
     static bool playNow;
@@ -62,6 +62,111 @@ partial class Deck : Form {
         }
     }
     readonly RendererMonitor launchers=new RendererMonitor();
+    string trayMeasurement;
+    DateTime trayMeasuredAt;
+    void RememberPortableCheck(RendererMonitor.Reading[] batch,DateTime now,TimeSpan age,int? generation=null){
+        if(generation.HasValue&&generation.Value!=playGeneration)return;
+        var reading=batch==null||batch.Length!=RendererMonitor.Count?null:batch[RendererMonitor.Portable];
+        bool recent=reading!=null&&reading.Notify&&reading.Pair!=null&&!String.IsNullOrEmpty(reading.Session)&&
+            !diskStopped&&age>=TimeSpan.Zero&&age<=TimeSpan.FromSeconds(2);
+        // A sign-in session can have no inventory yet. Load the opt-out
+        // marker only when there is a usable reading, never assume consent.
+        if(recent&&shelf==null)LoadShelf();
+        trayMeasurement=recent&&!diskStopped&&shelf!=null&&shelf.Remember?reading.Pair.Text:null;
+        trayMeasuredAt=now;
+    }
+    string PortableCheckLabel(DateTime now){
+        if(diskStopped||shelf==null||!shelf.Remember||now<trayMeasuredAt||now-trayMeasuredAt>=TimeSpan.FromSeconds(12))
+            trayMeasurement=null;
+        return trayMeasurement==null?null:"Checked "+trayMeasuredAt.ToLocalTime().ToString("T")+"\n"+trayMeasurement;
+    }
+    bool AllowTrayPortable(){
+        return !IsDisposed&&!Disposing&&Enabled&&OwnedForms.Length==0&&!busy&&!checkingLaunch&&
+            !fourOpening&&!fourRepairing&&!fourPicking&&ReportAvailable(RendererMonitor.Portable);
+    }
+    bool AllowPortablePlay(){
+        var gpu=Hardware.Current;
+        return RendererFG.OfferFour(gpu)&&AllowTrayPortable();
+    }
+    // Launching from the tray leaves the WPF library asleep until requested.
+    // This menu never polls a process or reads a log on its own.
+    bool HasTrayRecap(){
+        return !diskStopped&&shelf!=null&&shelf.Remember&&measuredFour.Recap!=null;
+    }
+    Action AddPortableTray(ContextMenuStrip menu,Action<bool> open,Action report,Action pick,Action<string> section,Action recap){
+        var group=new ToolStripMenuItem("Lichii 4×"){Available=false};
+        menu.Items.Add(group);
+        var list=new ToolStripDropDownMenu{BackColor=PanelColor,ForeColor=Color.White,ShowImageMargin=false,
+            Font=menu.Font,Renderer=new TrayTheme()};
+        group.DropDown=list;
+        var measured=list.Items.Add("");
+        measured.Enabled=false;
+        var library=list.Items.Add("Open selected library",null,delegate{if(AllowPortablePlay())open(false);});
+        var home=list.Items.Add("Start Home Menu 4×",null,delegate{if(AllowPortablePlay())open(true);});
+        var details=list.Items.Add("Renderer report and files",null,delegate{if(AllowTrayPortable())report();});
+        var game=list.Items.Add("Play a file…",null,delegate{if(AllowPortablePlay())pick();});
+        var wait=list.Items.Add("Waiting for FrameDeck to finish…");wait.Enabled=false;
+        var updates=list.Items.Add("Updates and rollback",null,delegate{
+            if(AllowTrayPortable())section(LaunchPadApps.PortableUpdates);
+        });
+        var recovery=list.Items.Add("Files and recovery",null,delegate{
+            if(AllowTrayPortable())section(LaunchPadApps.PortableRecovery);
+        });
+        var sessions=list.Items.Add("Last sample in Sessions",null,delegate{
+            if(AllowTrayPortable()&&HasTrayRecap())recap();
+        });
+        var choice=list.Items.Add(LaunchPadApps.LibraryOptions,null,delegate{
+            if(AllowTrayPortable())section(LaunchPadApps.LibraryOptions);
+        });
+        foreach(ToolStripItem item in list.Items)item.Padding=new Padding(10,6,10,6);
+        Action display=delegate{
+            if(menu.IsDisposed||group.IsDisposed)return;
+            group.Text=group.Available?FourSummaryLabel:"Lichii 4×";
+            group.AccessibleDescription=group.Available?group.Text+" "+(wait.Available?wait.Text+" ":"")+measured.Text:"";
+        };
+        fourTraySummary=display;
+        Action sync=delegate{
+            if(IsDisposed||Disposing||menu.IsDisposed||group.IsDisposed)return;
+            group.Available=ReportAvailable(RendererMonitor.Portable);
+            bool ready=group.Available&&AllowTrayPortable();
+            details.Enabled=updates.Enabled=recovery.Enabled=choice.Enabled=ready;
+            sessions.Available=group.Available&&HasTrayRecap();
+            sessions.Enabled=sessions.Available&&ready;
+            var gpu=Hardware.Current;
+            bool play=ready&&RendererFG.OfferFour(gpu);
+            library.Enabled=home.Enabled=game.Enabled=play;
+            wait.Available=!play;
+            wait.Text=ready?"Lichii 4× needs a desktop RTX 3080. Open the report for options.":"Waiting for FrameDeck to finish…";
+            string label=group.Available?PortableCheckLabel(DateTime.UtcNow):null;
+            measured.Text=label??"";
+            measured.Available=label!=null;
+            if(ready)ReadFourSummary();
+            else if(!group.Available&&(fourSummary!=null||fourSummaryPending))InvalidateFourSummary();
+            display();
+        };
+        menu.Opening+=delegate{sync();};
+        group.DropDownOpening+=delegate{sync();};
+        menu.Disposed+=delegate{if(fourTraySummary==display)fourTraySummary=null;list.Dispose();};
+        return sync;
+    }
+    void OpenPortableReport(){
+        RestoreDeck();
+        CloseFind();
+        if(page==1&&fourReading==null)Navigate(1);
+        ShowReport(RendererMonitor.Portable);
+    }
+    void OpenTrayPortableSection(string key){
+        RestoreDeck();
+        CloseFind();
+        if(!AllowTrayPortable())return;
+        if(key==LaunchPadApps.LibraryOptions)ShowFourLibraryOptions();
+        else ShowPortableSection(key);
+    }
+    void OpenTrayRecap(){
+        RestoreDeck();
+        CloseFind();
+        if(AllowTrayPortable()&&HasTrayRecap())OpenResults(null,true);
+    }
     void ShowLaunchers(object sender,EventArgs e){
         RestoreDeck();
         Navigate(1);
@@ -76,13 +181,20 @@ partial class Deck : Form {
     }
     bool diskStopped;
     void HaltMonitoring(){
+        CancelFourRepair();
+        trayMeasurement=null;
+        measuredFour.Clear();UpdateFourChart(DateTime.UtcNow);
         scalingStartup=scalingQueued=false;scalingRetry=DateTime.MaxValue;
         GameArt.Stop();diskStopped=true;MarkWatchReady(false);CancelReads();updatePage=null;
         if(view!=null&&page==HealthPage)LibraryHealth();
+        if(view!=null&&page==PlayPage)PlayHome();
         Notify("Disk error. Monitoring stopped. Exclude the affected drive before scanning again.");
     }
     void WatchGame(object sender,EventArgs e){
         PublishPulse();
+        // A popup or background update may suspend the usual Play redraw.
+        ExpirePlayReadings(DateTime.UtcNow);
+        UpdateFourChart(DateTime.UtcNow);
         if(!diskStopped&&!busy&&Enabled)try{StartScalingIfDue();}
         catch(Exception ex){
             scalingStartup=scalingQueued=false;scalingRetry=DateTime.MaxValue;
@@ -91,19 +203,20 @@ partial class Deck : Form {
         }
         if((busy||diskStopped)&&view!=null&&Visible&&page==2)RefreshHealth();
         if(busy||diskStopped)return;
+        if(Visible&&page==PlayPage&&!resultsOpen&&fourHomeSummary!=null&&fourHomeSummary.IsVisible)
+            ReadFourSummary();
+        timeline.Expire(DateTime.UtcNow);
+        ObservePlay();
         PollRecomp();
+        bool due=DateTime.UtcNow>=recoveryDue;
+        if(due)rendererTrayDue=true;
         if(view!=null&&Visible&&finder==null)UpdateDashboard();
         if(diskStopped)return;
-        if(DateTime.UtcNow>=recoveryDue){
+        RefreshAppsWhenDue();
+        if(rendererTrayDue)ReadRenderers(false);
+        if(due){
             recoveryDue=DateTime.UtcNow.AddSeconds(8);
             RefreshEnrollment();
-            foreach(bool gta in new[]{true,false}){
-                var report=launchers.Poll(gta);
-                if(report==null)continue;
-                tray.Visible=true;
-                tray.ShowBalloonTip(6000,gta?"FrameDeck   /   VODKA":"FrameDeck   /   Lichii",report,ToolTipIcon.Info);
-                Notify(report);
-            }
             foreach(var g in games.Where(g=>!g.BrowseOnly&&VerifiedEncore(g))){
                 try{
                     if(AutoNR.Pending(g)!=null&&AutoNR.Recover(g)){
@@ -218,7 +331,8 @@ partial class Deck : Form {
     }
 
 
-    public Deck(){
+    public Deck():this(null){}
+    Deck(Action finishDetection){
         BackColor=StudioSurface.Back;
         if(playNow){
             // Keep the sign-in path free of WPF layout, decoding and chart work.
@@ -226,11 +340,14 @@ partial class Deck : Form {
         }else InitializeStudio();
         Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath)??SystemIcons.Application;
         tray.Icon=Icon;
+        if(finishDetection!=null)finishDetection();
         if(AutoInstall.Dynamic(Home))encoreZip=AutoInstall.Read(Home)??encoreZip;else zip=AutoInstall.Read(Home)??zip;UpdateAuto();
         LoadWatch();
         FormClosing+=delegate(object sender,FormClosingEventArgs e){if(busy&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;Notify("Wait for the scan to finish before closing.");}};
         var menu=new ContextMenuStrip{BackColor=PanelColor,ForeColor=Color.White,ShowImageMargin=false,Font=new Font("Segoe UI",10),Renderer=new TrayTheme()};
         menu.Items.Add("Open FrameDeck",null,delegate{RestoreDeck();});
+        menu.Items.Add("Play games",null,delegate{RestoreDeck();Navigate(PlayPage);});
+        AddPortableTray(menu,StartPortable,OpenPortableReport,PickPortableGame,OpenTrayPortableSection,OpenTrayRecap);
         menu.Items.Add("Setup health",null,delegate{RestoreDeck();Navigate(HealthPage);});
         menu.Items.Add("Open Lossless Scaling",null,delegate{OpenScalingApp();});
         menu.Items.Add("Game watch & settings",null,delegate{RestoreDeck();OpenSettings(0);});
@@ -254,7 +371,8 @@ partial class Deck : Form {
         Resize+=delegate{if(WindowState==FormWindowState.Minimized)CancelLaunch();else if(Visible)tray.Visible=false;};
         watch.Tick+=WatchGame;
         FormClosed+=delegate{StopAudit();};
-        FormClosed+=delegate{GameArt.Stop();rendererWatch.Dispose();StopWake();MarkWatchReady(false);CancelReads();if(typing!=null)typing.Stop();watch.Dispose();tray.Visible=false;tray.Dispose();menu.Dispose();};
+        FormClosed+=delegate{if(!diskStopped&&journal.Persistent&&!resultsLocked)SaveResults(true,true);};
+        FormClosed+=delegate{CancelFourRepair();GameArt.Stop();rendererWatch.Dispose();StopWake();MarkWatchReady(false);CancelReads();if(typing!=null)typing.Stop();watch.Dispose();tray.Visible=false;tray.Dispose();menu.Dispose();};
         if(!playNow)RefreshDetails();
         Action startup=delegate{
             StartWake();
@@ -331,15 +449,26 @@ partial class Deck : Form {
         if(!inventoryLoaded||drives.Count==0){ChooseDrives();return;}
         LoadLibrary(false,true);
     }
+    InstallWatch.SetupBatch NewSetupBatch(bool browseOnly){
+        if(browseOnly||steamWatch==null||diskStopped)return null;
+        LoadShelf();
+        return !diskStopped&&shelf!=null&&shelf.Remember?new InstallWatch.SetupBatch(steamWatch):null;
+    }
     void LoadLibrary(bool trayStartup,bool browseOnly=false){
         if(busy)return;
         var previous=games;
+        bool stopped=diskStopped;
+        var batch=NewSetupBatch(browseOnly);
+        if(!stopped&&diskStopped)return;
         var browseScope=WatchingStores||trayStartup?new string[0]:BrowseScope(drives,browseDrives);
         inventoryLoaded=false;
         var warnings=new List<string>();
         profileWrite=File.GetLastWriteTimeUtc(Lossless.FileName);
         var roots=new List<string>(drives);var folders=new List<string>(extra);
-        preferred=Selected;
+        if(Selected!=null){
+            preferred=Selected;
+            preferredSetup=section==SetupTab;
+        }
         GameArt.Stop();busy=true;CancelReads();RetireLibrary();BusyState();
         Notify((browseOnly?"Finding launcher games on ":"Checking libraries on ")+String.Join(", ",roots)+" …");
         var worker=new System.ComponentModel.BackgroundWorker();
@@ -357,11 +486,11 @@ partial class Deck : Form {
                 var scoped=roots.Intersect(steamWatch.Drives,StringComparer.OrdinalIgnoreCase).ToArray();
                 OtherStores.Merge(steam,found,OtherStores.Read(steam,scoped,found));
             }
-            if(!trayStartup)AutoInstall.Run(Home,found,warnings);
+            if(!trayStartup)AutoInstall.Run(Home,found,warnings,batch);
             foreach(var g in found)SnapshotMod(g);
             try{
                 waitingForProfiles=AdaptiveCoverage.Active(Home,steamWatch)&&!File.Exists(Lossless.FileName);
-                AdaptiveCoverage.Apply(Home,steamWatch,found,found,warnings);
+                AdaptiveCoverage.Apply(Home,steamWatch,found,found,warnings,batch:batch);
                 coverageDue=DateTime.MaxValue;
             }catch(Exception ex){
                 if(Game.DiskFault(ex))throw;
@@ -382,7 +511,10 @@ partial class Deck : Form {
             if(e.Error==null){diskStopped=false;inventoryLoaded=true;GameArt.Configure(roots,HaltMonitoring);}
             else if(Game.DiskFault(e.Error))HaltMonitoring();
             else if(browseOnly)inventoryLoaded=true;
-            else if(steamWatch!=null){steamWatch=null;watchStatus="Review your library before enabling Steam watch again.";MarkWatchReady(false);}
+            else if(steamWatch!=null){
+                steamWatch.RememberResults(false);steamWatch=null;
+                watchStatus="Review your library before enabling Steam watch again.";MarkWatchReady(false);
+            }
             if(browseOnly&&e.Error==null){
                 browseDrives=roots.ToArray();
                 int total=games.Count(g=>g.BrowseOnly);
@@ -390,6 +522,10 @@ partial class Deck : Form {
                 if(total>0&&Visible&&view!=null&&page!=2){
                     filter=10;filling=true;search.Clear();filling=false;Navigate(0);
                 }
+            }
+            if(e.Error==null&&batch!=null&&batch.Any&&steamWatch!=null&&!diskStopped&&shelf!=null){
+                steamWatch.RememberResults(shelf.Remember);
+                batch.Publish(steamWatch,shelf.Remember);
             }
             busy=false;BusyState();
             Notify(e.Error!=null?(Game.DiskFault(e.Error)?"Disk error. Scan stopped. Exclude the affected drive before retrying. ":"")+e.Error.Message:warnings.Count>0?String.Join(" · ",warnings.Take(2)):"");
@@ -648,6 +784,13 @@ partial class Deck : Form {
     }
     [STAThread] public static void Main(){
         var args=Environment.GetCommandLineArgs().Skip(1).ToArray();
+        if(args.Any(a=>a.StartsWith(RendererFG.FourLaunch,StringComparison.Ordinal))){
+            Environment.ExitCode=RendererFG.FourCommand(args,message=>MessageBox.Show(message,"FrameDeck · Lichii 4×"));return;
+        }
+        if(args.Contains("--health")){
+            Environment.ExitCode=args.Length==1?MonitorHealth.Bounded(()=>MonitorHealth.Check(true),60000):2;
+            return;
+        }
         if(args.Contains("--version")){
             if(args.Length!=1){Environment.ExitCode=2;return;}
             Console.WriteLine("FrameDeck "+BuildNumber);return;
@@ -676,9 +819,9 @@ partial class Deck : Form {
                 if(!playNow){TransferActivation();signal.Set();}
                 return;
             }
-            Hardware.Detect();
+            var finishDetection=Hardware.BeginDetection();
             wake=signal;
-            EnableDpi();Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);Application.Run(new Deck());
+            EnableDpi();Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);Application.Run(new Deck(finishDetection));
         }
     }
 }
@@ -748,16 +891,16 @@ static partial class AutoInstall {
         if(dynamicMode||full)Encore.CheckZip(zip);else Package.CheckArchive(zip);
         Store(home,new[]{full?Router.Consent:dynamicMode?DynamicConsent:Consent,zip});
     }
-    public static int Run(string home,List<Game> games,List<string> warnings){
+    public static int Run(string home,List<Game> games,List<string> warnings,InstallWatch.SetupBatch batch=null){
         if(games.Any(g=>g.BrowseOnly))games=games.Where(g=>!g.BrowseOnly).ToList();
         var preference=Load(home);
         if(preference.Invalid){warnings.Add("Auto setup paused. Review the saved preference in Settings.");return 0;}
         string zip=preference.Zip;
-        if(preference.External)return Router.Run(home,null,games,warnings);
+        if(preference.External)return Router.Run(home,null,games,warnings,false,batch);
         if(!Hardware.Current.Legacy&&!preference.Full)return 0;
         if(zip==null){Neural.Run(home,games,warnings);return 0;}
         if(preference.Full){
-            int changed=Router.Run(home,zip,games,warnings);
+            int changed=Router.Run(home,zip,games,warnings,false,batch);
             Neural.Run(home,games,warnings);
             return changed;
         }

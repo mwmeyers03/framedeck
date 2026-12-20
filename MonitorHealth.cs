@@ -9,7 +9,7 @@ using System.Windows.Forms;
 
 [assembly:System.Reflection.AssemblyTitle("FrameDeck")]
 [assembly:System.Reflection.AssemblyProduct("FrameDeck")]
-[assembly:System.Reflection.AssemblyFileVersion("1.0.58.0")]
+[assembly:System.Reflection.AssemblyFileVersion("2.0.145.0")]
 
 sealed class MonitorHealth {
     internal DateTime Last;
@@ -56,7 +56,9 @@ sealed class MonitorHealth {
         if(worker.Join(timeout))return code;
         Console.WriteLine("status=timeout");return 4;
     }
-    internal static int Check(){
+    internal static int Check(){return Check(false);}
+    internal static int Check(bool details){
+        if(details)Hardware.Detect();
         string home=RuntimeSet.Home;
         var watch=InstallWatch.Load(home);
         if(watch==null||!AutoInstall.Full(home)){Console.WriteLine("status=disabled");return 2;}
@@ -70,6 +72,7 @@ sealed class MonitorHealth {
         var games=Catalog.Scan(common,watch.Drives.ToList(),new List<string>(),warnings,false);
         games.AddRange(notices);
         if(watch.Other)OtherStores.Merge(common,games,entries.Where(x=>x.Launcher!=null));
+        if(details)ReportRows(games,home,watch,Console.Out);
         bool partial=warnings.Count!=0||!games.Any(g=>!g.Deferred&&g.Install!=null&&!g.Incomplete);
         Console.WriteLine("status="+(partial?"incomplete":"checked")+" drives="+watch.Drives.Length+
             " other_stores="+watch.Other+" entries="+games.Count+" deferred="+games.Count(g=>g.Deferred)+
@@ -79,6 +82,31 @@ sealed class MonitorHealth {
             " recomp="+games.Count(g=>g.Recomp||g.RecompListing)+" fatal_reports="+games.Count(g=>g.RecompCrash)+
             " warnings="+warnings.Count);
         return partial?1:0;
+    }
+    static string Line(string value){
+        return new string((value??"").Select(c=>Char.IsControl(c)||c=='|'?' ':c).ToArray());
+    }
+    internal static void ReportRows(IEnumerable<Game> games,string home,InstallWatch watch,TextWriter output){
+        var ls=File.Exists(Lossless.FileName)?Lossless.Survey(Lossless.FileName):null;
+        bool coverage=AdaptiveCoverage.Active(home,watch);
+        output.WriteLine("GPU="+Hardware.Current.Family+" AutoLSFG="+coverage+" AutoFG="+GameFrameSettings.Automatic(home));
+        int review=0,play=0,configured=0,other=0;
+        foreach(var g in games.Where(SetupResult.Include)){
+            // An unavailable entry still belongs in Health. Describe it
+            // from the inventory, without following a link or loading a DLL.
+            if(!g.Deferred&&!g.Incomplete&&!g.Ambiguous&&!g.Desktop&&g.Install!=null){
+                Deck.SnapshotMod(g);
+                g.AutoScaleScope=coverage&&AdaptiveCoverage.Scope(home,watch,g,ls);
+                g.ReadProfile(ls);
+            }
+            var row=SetupResult.Describe(g,Hardware.Current,null);
+            if(row.Group==SetupGroup.Configured){configured++;continue;}
+            if(row.Group==SetupGroup.Review)review++;
+            else if(row.Group==SetupGroup.Play)play++;
+            else other++;
+            output.WriteLine("{0} | {1} | {2} | {3}",Line(g.Name),row.Group,Line(row.Title),Line(row.Detail));
+        }
+        output.WriteLine("health_review="+review+" play_once="+play+" configured="+configured+" other="+other);
     }
 }
 
@@ -131,7 +159,7 @@ sealed class IdleRequest : IDisposable {
 enum UpdateState { Unknown, Window, Busy, Gameplay, Watcher, Candidate }
 
 partial class Deck {
-    internal const int BuildNumber=58;
+    internal const int BuildNumber=145;
     MonitorHealth health=new MonitorHealth();
     IdleRequest idleListener;
     WatchPulse pulse;
@@ -143,8 +171,10 @@ partial class Deck {
     // A candidate still needs the process checks below immediately before exit.
     UpdateState UpdateReadiness(){
         if(IsDisposed||Disposing)return UpdateState.Unknown;
-        if(Visible||!Enabled||finder!=null||OwnedForms.Length!=0||openMenu!=null&&openMenu.IsOpen)return UpdateState.Window;
-        if(busy||polling||readingProfiles||readingRecomp||checkingScale||checkingLaunch||auditToken!=null)return UpdateState.Busy;
+        if(Visible||!Enabled||finder!=null||OwnedForms.Length!=0||openMenu!=null&&openMenu.IsOpen||
+           tray.ContextMenuStrip!=null&&tray.ContextMenuStrip.Visible)return UpdateState.Window;
+        if(busy||polling||readingProfiles||readingRecomp||checkingScale||checkingLaunch||auditToken!=null||
+           readingApps||readingRenderers||fourOpening||fourChecking||fourPicking||streamChecking||shotPending)return UpdateState.Busy;
         if(WatchPlaying)return UpdateState.Gameplay;
         if(diskStopped||!inventoryLoaded||games.Count==0||steamWatch==null||watchReady==null||health.Failed||health.Deferred||
             health.Checks==0||health.Overdue(DateTime.UtcNow))return UpdateState.Watcher;

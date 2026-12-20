@@ -32,7 +32,10 @@ static class GameFrameSettings {
             (g.Launcher==null||g.Launcher.Store!="Xbox");
     }
     internal static bool RouteAvailable(Game g,Hardware gpu){
-        return Known(g)&&g.External==""&&(g.HasEncore?gpu.Legacy&&g.OnlyEncoreConfig:
+        return SupportsGamePath(g,gpu)&&g.External=="";
+    }
+    internal static bool SupportsGamePath(Game g,Hardware gpu){
+        return Known(g)&&(g.HasEncore?gpu.Legacy&&g.OnlyEncoreConfig:
             gpu.Native&&!g.OtherGenerator&&!g.UnresolvedLoader);
     }
     static bool Control(Game g){
@@ -105,6 +108,7 @@ static class GameFrameSettings {
         internal bool Undo,Request,Held;
         internal FgSetting State;
         internal string Binding,Text,File,ReaderIssue="";
+        internal string Fingerprint;
         // Retain names only. A second file can change eligibility even if
         // the selected switch and its displayed text have not changed.
         internal string[] Inputs=new string[0];
@@ -135,6 +139,8 @@ static class GameFrameSettings {
         return snapshot.Binding;
     }
     internal static string DescribeSwitch(Game g,GraphicsSwitch.MatchFile entry,Preference snapshot){
+        snapshot.Fingerprint=TrialOutput.Digest(entry.Path,entry.Key,entry.Text,entry.Section,entry.Declaration,
+            entry.Evidence,entry.Before,entry.On,entry.XmlEdit,String.Join("\n",snapshot.Inputs));
         snapshot.File=entry.Path;
         snapshot.ReaderIssue=entry.ReaderIssue;
         snapshot.Undo=GraphicsSwitch.CanRestore(entry,g.AppId);
@@ -166,6 +172,7 @@ static class GameFrameSettings {
             return "Waiting for the game's first graphics settings file.";
         }
         string input=Read(Bytes(ControlFile));
+        snapshot.Fingerprint=TrialOutput.Digest(ControlFile,input);
         var mode=ControlMode(input);
         int rate=BackupRate();
         snapshot.Undo=rate!=0&&mode=="1"&&Edit(input,rate,Read(Bytes(ControlFile+".FrameDeck-DLSS-"+rate+".bak")))!=input;
@@ -217,30 +224,46 @@ static class GameFrameSettings {
         bool retry;
         return Configure(g,autoHome,out retry);
     }
-    internal static string Configure(Game g,string autoHome,out bool retry){
+    internal static string Configure(Game g,string autoHome,out bool retry,Action verifyChoice=null){
+        WatchAction ignored;
+        return Configure(g,autoHome,out retry,out ignored,verifyChoice);
+    }
+    internal static string Configure(Game g,string autoHome,out bool retry,out WatchAction outcome,Action verifyChoice=null){
+        outcome=WatchAction.Checked;
         retry=false;
         try{
             if(!Known(g))return "";
+            outcome=WatchAction.Preserved;
             if(AutoInstall.GraphicsHeld(autoHome??RuntimeSet.Home,g))return "DLSS FG edits paused for this game. Use Allow edits in Game setup.";
             if(autoHome!=null&&!Automatic(autoHome))return "Automatic graphics preferences are off.";
             bool edited=false;
             if(!Control(g)){
                 var entry=GraphicsSwitch.Find(g);
-                if(!GraphicsSwitch.Pending(entry,g.AppId))return GraphicsSwitch.Status(entry,g.AppId);
-                if(!Change(g,entry,false,autoHome))return "Existing graphics preference preserved.";
+                if(!GraphicsSwitch.Pending(entry,g.AppId)){
+                    bool saved;
+                    string detail=GraphicsSwitch.Status(entry,g.AppId,out saved);
+                    if(saved)outcome=WatchAction.SavedFG;
+                    else if(entry.Path==null&&!entry.Conflict)outcome=WatchAction.FirstLaunch;
+                    else if(entry.Conflict||entry.ReaderIssue!=""||entry.Problem!=""||entry.Enabled)outcome=WatchAction.Checked;
+                    return detail;
+                }
+                if(!Change(g,entry,false,autoHome,false,null,verifyChoice))return "Existing graphics preference preserved.";
                 edited=true;
             }else if(Pending(g,autoHome??RuntimeSet.Home)){
                 var display=DisplayTarget.Primary(false);
                 if(!display.Known||display.Target<60||display.Target>600){
                     retry=true;return "Waiting for a supported display refresh rate.";
                 }
-                edited=Apply(g,display.Target,false,autoHome);
+                edited=Apply(g,display.Target,false,autoHome,verifyChoice);
                 if(!edited&&Pending(g,autoHome??RuntimeSet.Home)){
                     retry=true;return "The graphics setting was busy. Waiting for a fresh check.";
                 }
             }
             string binding;
             var status=ReadSetting(g,out binding);
+            outcome=g.FGState==FgSetting.Saved?(edited?WatchAction.SavedSwitch:WatchAction.SavedFG):
+                g.FGState==FgSetting.WaitingFile?WatchAction.FirstLaunch:
+                !edited&&g.FGState==FgSetting.Preserved?WatchAction.Preserved:WatchAction.Recheck;
             if(edited&&g.HasEncore&&!GenerationRequest.Record(g,binding,DateTime.UtcNow))
                 return status+" Could not save the time of this request. Session evidence will be shown separately.";
             return status;
@@ -332,7 +355,10 @@ static class GameFrameSettings {
             return "Graphics rollback needs review. "+ex.Message;
         }
     }
-    static void Check(Game g,bool restore,string autoHome){
+    internal static void CheckRepair(Game g,string home){
+        Check(g,false,home,true);
+    }
+    static void Check(Game g,bool restore,string autoHome,bool beforeDetach=false){
         g.Install.RequireCurrent(g);
         Lossless.CheckExe(g,g.Exe);
         if(restore)return;
@@ -350,16 +376,17 @@ static class GameFrameSettings {
         if(!native&&(!g.HasEncore||!Hardware.Current.Legacy||!g.VerifiedPlugins()||!g.OnlyEncoreConfig))
             throw new IOException("Verify the configured generator before editing graphics settings.");
         if(!native){Encore.Verify(g);if(RuntimeSet.Active(g))RuntimeSet.CheckRestore(g);}
-        Lossless.CheckConflict(g);
+        if(!beforeDetach)Lossless.CheckConflict(g);
         Lossless.CheckExe(g,g.Exe);
     }
     static void RequirePlan(GraphicsSwitch.MatchFile expected,GraphicsSwitch.MatchFile actual){
         if(expected==null&&actual==null)return;
         RequireSame(expected,actual);
     }
-    static bool Change(Game g,GraphicsSwitch.MatchFile entry,bool restore,string autoHome,bool fallback=false,GraphicsSwitch.MatchFile plan=null){
+    static bool Change(Game g,GraphicsSwitch.MatchFile entry,bool restore,string autoHome,bool fallback=false,GraphicsSwitch.MatchFile plan=null,Action verifyChoice=null){
         return GraphicsSwitch.Write(entry,g.AppId,restore,delegate{
             Check(g,restore,autoHome);
+            if(verifyChoice!=null)verifyChoice();
             var current=GraphicsSwitch.Find(g);
             RequireSame(entry,current);
             if(fallback)RequirePlan(plan,GraphicsSwitch.RequireDeclaredOff(g,current));
@@ -373,10 +400,11 @@ static class GameFrameSettings {
             !entry.Enabled&&current.ReaderIssue!="")
             throw new IOException("The active graphics settings or game defaults changed.");
     }
-    internal static bool Apply(Game g,int target,bool restore=false,string autoHome=null){
+    internal static bool Apply(Game g,int target,bool restore=false,string autoHome=null,Action verifyChoice=null){
         if(!Control(g)||!File.Exists(ControlFile))return false;
         Action check=delegate{
             Check(g,restore,autoHome);
+            if(verifyChoice!=null)verifyChoice();
             if(!restore&&BackupRate()!=0)throw new IOException("Existing preference preserved.");
         };
         check();

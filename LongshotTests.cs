@@ -3,11 +3,126 @@ using System.IO;
 
 static class LongshotTests {
     static void Check(bool ok,string msg){if(!ok)throw new Exception("Longshot: "+msg);}
+    static string Measurement(RendererFG.Status s,int pid,long birth,long now,bool requested4=false){
+        bool measured;
+        return Measurement(s,pid,birth,now,requested4,out measured);
+    }
+    static string Measurement(RendererFG.Status s,int pid,long birth,long now,bool requested4,out bool measured){
+        return RendererFG.Measurement(s,pid,birth,new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc).AddSeconds(now),false,requested4,out measured);
+    }
     static void Reject(string text){
         try{Longshot.Change(text);throw new Exception("Invalid Longshot graphics profile accepted");}
         catch(IOException){}
     }
+    static void VodkaCounters(){
+        var now=new DateTime(2026,12,19,12,0,0,DateTimeKind.Utc);
+        long birth=now.AddMinutes(-1).ToFileTimeUtc();
+        long beat=(long)(now-new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc)).TotalSeconds;
+        string path=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            @"AmericasLauncher\sources\vodka\target\release\vodka.exe");
+        var s=new RendererFG.Status{pid=70,processBirth=birth,heartbeat=beat,requestRevision=3,appliedRevision=3,
+            mode="fixed",followGame=false,multiplier=2,appliedMultiplier=2,actualFramesPresented=2,safeMaximumMultiplier=4,
+            appliedFrameGenerationOn=true,activeFrameGeneration="dlss",fpsSampleAgeMs=120,fpsOutputSource=4,
+            realFpsMilli=60000,dlssFpsMilli=120000};
+        string session=null;
+        Func<string> read=()=>RendererFG.VodkaReport(s,path,70,birth,now,true,out session);
+        string first=read();
+        Check(first.Contains("120.0 FPS")&&first.Contains("VODKA is set")&&!first.Contains("Longshot")&&!first.Contains("\n")&&
+            session=="vodka-70-"+birth,"VODKA fixed override and session identity");
+        foreach(var exe in new[]{path+".bak","vodka.exe",null})
+            Check(!RendererFG.VodkaReport(s,exe,70,birth,now,true,out session).Contains("120")&&session==null,"wrong executable");
+        s.pid=71;Check(!read().Contains("120")&&session==null,"renderer mismatch");s.pid=70;
+        s.processBirth=birth+1;Check(!read().Contains("120")&&session==null,"PID reuse");s.processBirth=birth;
+        foreach(long invalid in new[]{beat+1,beat-9,0,long.MaxValue}){
+            s.heartbeat=invalid;Check(!read().Contains("120")&&session==null,"expired or future status");
+        }
+        s.heartbeat=beat;s.appliedRevision=null;
+        Check(read().Contains("pending")&&session==null,"unapplied revision");
+        s.appliedRevision=3;s.actualFramesPresented=4;
+        Check(read().Contains("disagree")&&session==null,"disagreeing presented and applied counts");
+        s.actualFramesPresented=2;s.fpsOutputSource=0;
+        Check(read().Contains("unverified")&&session==null,"no matching source");
+        s.fpsOutputSource=4;s.fpsSampleAgeMs=null;
+        Check(read().Contains("unverified")&&session==null,"missing sample age");
+        s.fpsSampleAgeMs=100;s.dlssFpsMilli=240000;
+        Check(read().Contains("unverified")&&session==null,"counter impossible at 2x");
+        s.multiplier=4;s.actualFramesPresented=s.appliedMultiplier=4;
+        Check(read().Contains("240.0 FPS output from 60.0 base")&&session!=null,"measured 4x");
+        s.appliedFrameGenerationOn=false;Check(read().Contains("FG off")&&session==null,"new off replaces prior success");
+        Console.WriteLine("PASS VODKA renderer birth and path, stale counters, revision, fixed override, 2x and 4x measured output");
+    }
     internal static void Run(){
+        VodkaCounters();
+        var desktop=Hardware.Classify("NVIDIA GeForce RTX 3080");
+        Check(Longshot.PlaySupported("4.2.0",true,true,desktop)&&
+            !Longshot.PlaySupported("4.2.0",false,true,desktop)&&!Longshot.PlaySupported("4.2.0",true,false,desktop)&&
+            !Longshot.PlaySupported("4.2.0",true,true,Hardware.Classify("NVIDIA GeForce RTX 3070"))&&
+            !Longshot.PlaySupported("4.2.1",true,true,desktop)&&Longshot.PlaySupported("4.1.0",true,false,desktop),
+            "only offer managed 4.2 with the required GPU and layer");
+        Check(Longshot.VersionFor("version=v4.1.0",false)=="4.1.0"&&
+            Longshot.VersionFor("version=v4.2.0\r\n",true)=="4.2.0"&&
+            Longshot.RendererHash("4.2.0")!=Longshot.RendererHash("4.1.0"),"renderer pins per release");
+        foreach(var version in new[]{"v4.2.0","v4.2.1","v4.2.0-dev","v4.1.0\nversion=v4.2.0"}){
+            try{Longshot.VersionFor("version="+version,false);throw new Exception("unknown build allowed edits");}catch(IOException){}
+            if(version!="v4.2.0")try{Longshot.VersionFor("version="+version,true);throw new Exception("unreviewed launch");}catch(IOException){}
+        }
+        string status=Path.Combine(Path.GetTempPath(),"FrameDeck-Longshot-"+Guid.NewGuid().ToString("N")+".json");
+        RendererFG.Status override2;
+        try{
+            Check(!Longshot.TrialPresent(status,status),"missing trial");
+            File.WriteAllText(status,@"{""pid"":66,""processBirth"":11,""heartbeat"":48,""appliedFrameGenerationOn"":true,
+                ""activeFrameGeneration"":""dlss"",""mode"":""fixed"",""followGame"":false,""multiplier"":2,""actualFramesPresented"":2,
+                ""appliedMultiplier"":2,""safeMaximumMultiplier"":6,""requestRevision"":1,""appliedRevision"":1,
+                ""fpsOutputSource"":4,""fpsSampleAgeMs"":300,""realFpsMilli"":61000,""dlssFpsMilli"":122000}");
+            override2=RendererFG.ReadStatus(status);
+            var original=File.ReadAllText(status);
+            try{
+                RendererFG.ReadStatus(status,()=>File.WriteAllText(status,original.Replace("61000","61001")));
+                throw new Exception("changed status accepted");
+            }catch(IOException){}
+            string moved=status+".previous";
+            try{
+                RendererFG.ReadStatus(status,()=>{File.Move(status,moved);File.Copy(moved,status);});
+                throw new Exception("replaced status accepted");
+            }catch(IOException){Check(File.Exists(moved)&&File.Exists(status),"replacement fixture completed");}
+            finally{if(File.Exists(moved))File.Delete(moved);}
+            Check(RendererFG.ReadStatus(status).realFpsMilli==61001,"next stable reading recovers");
+            Console.WriteLine("PASS launcher status rejects same-length mutation and identical replacement, then recovers");
+            Check(Longshot.TrialPresent(status,status)&&!Longshot.TrialPresent(status,status+".missing")&&
+                !Longshot.TrialPresent(status+".missing",status),"both trial files required");
+        }finally{File.Delete(status);}
+        Func<string> measured=()=>Measurement(override2,66,11,50,true);
+        var live=new PlaySession{Key=PlayShelf.LongshotKey};
+        Action update=delegate{
+            bool valid;
+            var line=Measurement(override2,66,11,50,true,out valid);
+            live.Sampled=DateTime.UtcNow;
+            live.ApplyCounter(line,valid);
+        };
+        update();
+        Check(live.CounterNotice.Contains("Follow game")&&live.Headline.Contains("122.0 FPS"),"actionable 2x counter");
+        Check(measured().Contains("Follow game")&&measured().Contains("122.0 FPS")&&
+            !Measurement(override2,66,11,50).Contains("Follow game"),"fixed mod override only with 4x game request");
+        override2.actualFramesPresented=3;
+        update();
+        Check(!measured().Contains("Follow game")&&!measured().Contains("122.0 FPS")&&live.Headline==null&&
+            live.ReadingNote.Contains("disagree"),"conflicting presentation count");
+        override2.actualFramesPresented=2;override2.appliedRevision=null;
+        update();
+        Check(live.Headline==null&&live.ReadingNote.Contains("pending")&&live.Sampled==default(DateTime)&&
+            live.CounterNotice==null,"pending message clears earlier sample and warning");
+        Check(measured().Contains("pending"),"missing applied revision");
+        override2.appliedRevision=1;override2.followGame=true;override2.requestRevision=2;
+        Check(measured().Contains("pending")&&!measured().Contains("122"),"do not report stale output while a switch is pending");
+        override2.appliedRevision=2;override2.appliedMultiplier=4;override2.actualFramesPresented=4;
+        override2.realFpsMilli=59893;override2.dlssFpsMilli=239572;
+        update();
+        Check(live.Headline.Contains("239.6 FPS")&&live.ReadingNote==null&&live.CounterNotice==null,"recovered counter");
+        live.ApplyCounter("",false);
+        Check(live.Headline==null&&live.Sampled==default(DateTime)&&live.ReadingNote.Contains("Waiting"),"missing counter");
+        Console.WriteLine("PASS Longshot separates pending and conflicting readings from measured 2x and 4x counters");
+        Check(measured().Contains("239.6 FPS")&&!measured().Contains("Follow game"),"follow game uses live presentations");
+        Console.WriteLine("PASS Longshot 4.2 managed launch gate, pinned renderer, explicit 2x override and pending vs applied changes");
         const string menu="Switch Home Menu",lichii=@"C:\Games\Lichii.exe";
         Check(LaunchPadApps.Allowed(menu,lichii,"-f -qlaunch")&&LaunchPadApps.Arguments(menu)=="-f -qlaunch"&&
             LaunchPadApps.Arguments("Lichii")==""&&!LaunchPadApps.Allowed("Lichii",lichii,"-f -qlaunch")&&
@@ -27,15 +142,15 @@ static class LongshotTests {
         Check(Longshot.Evidence(log+"\nStreamline DLSS Frame Generation: off (the Insert menu is open)").Contains("paused"),"menu");
         Check(Longshot.Evidence(log+"\nDLSS Frame Gen (NGX): the feature was not made").Contains("NGX failed"),"provider failure");
         var sample=new RendererFG.Status{pid=18,processBirth=123,heartbeat=300,appliedFrameGenerationOn=true,activeFrameGeneration="dlss",actualFramesPresented=2,appliedMultiplier=2,safeMaximumMultiplier=2,ampereOutputReuseLatches=1,realFpsMilli=59984,dlssFpsMilli=119967,fpsOutputSource=4,fpsSampleAgeMs=96};
-        string output=Longshot.Measurement(sample,18,123,321);
+        string output=Measurement(sample,18,123,305);
         Check(output.Contains("120.0 FPS")&&output.Contains("Limited to 2")&&!output.Contains("240"),"4x requested but 2x applied");
-        Check(Longshot.Measurement(sample,18,122,321)==""&&Longshot.Measurement(sample,18,123,355)==""&&Longshot.Measurement(sample,17,123,321)=="","reject stale and unrelated samples");
+        Check(Measurement(sample,18,122,305)==""&&Measurement(sample,18,123,355)==""&&Measurement(sample,17,123,305)=="","reject stale and unrelated samples");
         sample.fpsSampleAgeMs=4294967295L;
-        Check(Longshot.Measurement(sample,18,123,321).Contains("unverified"),"expired FPS");
+        Check(Measurement(sample,18,123,305).Contains("unverified"),"expired FPS");
         sample.fpsSampleAgeMs=50;sample.appliedMultiplier=sample.actualFramesPresented=sample.safeMaximumMultiplier=4;sample.dlssFpsMilli=239960;
-        Check(Longshot.Measurement(sample,18,123,321).Contains("240.0 FPS"),"4x applied");
+        Check(Measurement(sample,18,123,305).Contains("240.0 FPS"),"4x applied");
         sample.appliedFrameGenerationOn=false;
-        Check(Longshot.Measurement(sample,18,123,321)=="","inactive");
+        Check(Measurement(sample,18,123,305)=="","inactive");
         Check(Longshot.Evidence("NGX extensions loaded").StartsWith("No DLSS-G"),"runtime alone is insufficient");
         Check(Longshot.Evidence("600 of the last 600 game presents with DLSS-G on").Contains("600 of 600"),"present evidence");
         Check(Longshot.Evidence("700 of the last 600 game presents with DLSS-G on").StartsWith("No valid"),"reject broken counter");

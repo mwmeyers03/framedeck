@@ -247,8 +247,17 @@ partial class Deck {
         else if(!g.Deferred&&benchmark.Enabled&&Package.Managed(g))RunBenchmark(null,null);
         else AnalyzeFrames(g);
     }
-    void AnalyzeFrames(Game g){
+    void AnalyzeFrames(Game g,bool resume=false){
         if(g!=null&&Selected!=g||busy||checkingLaunch||diskStopped)return;
-        using(var dialog=new FrameReport(g,delegate{if(!IsDisposed&&!Disposing)HaltMonitoring();}))dialog.ShowDialog(this);
+        LoadShelf();
+        if(diskStopped)return;
+        using(var dialog=new FrameReport(g,delegate{if(!IsDisposed&&!Disposing)HaltMonitoring();},
+            resume?captures:null,shelf.Remember,!resume&&captures!=null)){
+            dialog.ShowDialog(this);
+            if(IsDisposed||Disposing||diskStopped||!shelf.Remember||dialog.Kept==null)return;
+            captures=dialog.Kept;
+        }
+        if(!busy&&!checkingLaunch)OpenResults(null);
+        else Notify("CSV set kept in memory. Open Play → Sessions to review it.");
     }
 }

@@ -247,6 +247,11 @@ static partial class GraphicsSwitch {
         return Missing(g,files,entry);
     }
     internal static string Status(MatchFile entry,string id,bool? canUndo=null){
+        bool ignored;
+        return Status(entry,id,out ignored,canUndo);
+    }
+    internal static string Status(MatchFile entry,string id,out bool saved,bool? canUndo=null){
+        saved=false;
         string source=entry.ReaderIssue!=""?entry.Path:entry.ProblemFile??entry.Path;
         string prefix=source==null?"":Path.GetFileName(source)+" · ";
         if(entry.ReaderIssue!="")return prefix+(entry.Enabled?"Override saved, activation unverified. ":"")+entry.ReaderIssue;
@@ -261,6 +266,7 @@ static partial class GraphicsSwitch {
         if(entry.Key!=null&&entry.Problem==""&&!entry.Enabled&&!Pending(entry,id))
             return prefix+"DLSS FG preference changed since setup. Automatic edits paused for this file.";
         if(entry.Insert)return prefix+"Can add "+entry.Key+" using "+entry.Evidence+".";
+        saved=entry.Path!=null&&entry.Enabled&&!entry.Conflict&&entry.Problem=="";
         if(entry.Problem==""&&entry.Enabled&&entry.Key==StreamlineKey)return prefix+"DLSS FG requested via Streamline. Activation needs gameplay evidence.";
         return prefix+(entry.Problem!=""?entry.Problem:"Saved DLSS FG "+(entry.Enabled?"on":"off")+" · "+entry.Key);
     }

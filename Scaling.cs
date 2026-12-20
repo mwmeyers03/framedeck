@@ -121,7 +121,7 @@ partial class Lossless {
             return s.Block("Another generator or mod is present. Keep only one frame generator enabled.");
         var own=Own(g);
         if(StaleShared(g))return s.Block("The shared profile points to an EXE missing from this scan. Review Shared games before replacing that filter in Lossless Scaling.");
-        if(own==null&&profiles.Elements("Profile").Skip(1).Any(p=>Value(p,"Title")==Title(g)))
+        if(own==null&&ForGame(g).Any(p=>Value(p,"Title")==Title(g)))
             return s.Block("The saved profile points outside this installation. Review its path in Lossless Scaling.");
         if(own==null)return s.Block("This profile is managed in Lossless Scaling. FrameDeck will leave it alone.");
         s.Shared=Shared(own);
@@ -211,7 +211,7 @@ sealed class ScalingStatus {
         if(issue!="")return new ScalingStatus(running?"Lossless Scaling is open   ·   Auto start paused":"Automatic start paused",
             issue+(running?" Existing Auto Scale rules can still run.":""),true);
         if(running)return new ScalingStatus("Lossless Scaling is open",
-            "Use borderless or windowed mode. Check the overlay during play for generated frames.");
+            "Check the FPS overlay in borderless or windowed play. If it disappears after a restart and LS still says Unscale for this game, unscale once and refocus the game for 10 seconds.");
         if(session!=null){
             if(session.Running)return new ScalingStatus("Closed for this session","Open Lossless Scaling directly to use it again before restarting the game.");
             if(session.Failed)return new ScalingStatus("Steam launch unconfirmed","Check that Steam is signed in and Lossless Scaling is installed.",true);
@@ -230,10 +230,19 @@ partial class Deck {
     // Never run Auto setup or a full library scan in response to an XML edit.
     DateTime profileWrite,nextProfileCheck;
     bool readingProfiles;
+    // XML alone does not determine a link's status. A manual check, an
+    // automatic audit and a post-play read can each change the game setting.
+    long preferenceRevision;
+    void PreferenceUpdated(Game game){
+        if(game.Scaling==null&&game.External=="")return;
+        preferenceRevision++;
+        profileWrite=nextProfileCheck=DateTime.MinValue;
+    }
     void RefreshScaling(){
         if(ScalingApp.Pending||readingProfiles||checkingScale||polling||busy||!Enabled||finder!=null||games.Count==0||DateTime.UtcNow<nextProfileCheck)return;
         nextProfileCheck=DateTime.UtcNow.AddSeconds(6);
         DateTime stamp=File.GetLastWriteTimeUtc(Lossless.FileName);
+        long revision=preferenceRevision;
         if(profileWrite==stamp||stamp>DateTime.UtcNow.AddSeconds(-2)&&stamp<=DateTime.UtcNow)return;
         var inventory=games;
         var current=inventory.Where(g=>!g.Deferred&&(g.Install!=null||g.QueuedForScaling!=null)).ToArray();
@@ -243,7 +252,7 @@ partial class Deck {
         readingProfiles=true;
         var worker=new BackgroundWorker();
         worker.DoWork+=delegate{
-            var ls=File.Exists(Lossless.FileName)?new Lossless(Lossless.FileName):null;
+            var ls=File.Exists(Lossless.FileName)?Lossless.Survey(Lossless.FileName):null;
             for(int i=0;i<current.Length;i++){
                 var g=current[i];
                 labels[i]=ls==null?"":ls.ProfileLabel(g);
@@ -258,7 +267,7 @@ partial class Deck {
                 nextProfileCheck=DateTime.UtcNow.AddSeconds(30);
                 Notify("Cannot refresh Lossless Scaling profiles. "+e.Error.Message);return;
             }
-            if(busy||!Enabled||games!=inventory||!original.SequenceEqual(current.Select(g=>g.Scaling)))return;
+            if(busy||!Enabled||games!=inventory||revision!=preferenceRevision||!original.SequenceEqual(current.Select(g=>g.Scaling)))return;
             profileWrite=stamp;
             bool changed=false;
             for(int i=0;i<current.Length;i++){

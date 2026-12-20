@@ -192,6 +192,16 @@ partial class Deck {
         if(scene.Batches<5)return "Too few samples to rate";
         return scene.HitRate.ToString("F0")+"% of samples reached "+scene.Target+" FPS";
     }
+    // Keep labels and commands available for keyboard and UI Automation.
+    // Build the decorative controls only when WPF measures a result.
+    sealed class FinderContent : Decorator {
+        readonly string label;
+        internal FinderContent(string text){label=text;}
+        protected override Size MeasureOverride(Size constraint){
+            if(Child==null)Child=FinderRow(label);
+            return base.MeasureOverride(constraint);
+        }
+    }
     static DockPanel FinderRow(string text){
         var parts=text.Split(new[]{"   ·   "},2,StringSplitOptions.None);
         string title=parts[0];

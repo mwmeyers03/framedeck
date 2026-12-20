@@ -17,7 +17,7 @@ sealed class TrialOutput {
         using(var hash=SHA256.Create())return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(data.ToString()))).Replace("-","");
     }
     internal static bool Supported(int hz){return hz>=60&&hz<=360&&Lossless.Nominal(hz)==hz;}
-    static string Key(Hardware gpu,DisplayTarget d){
+    internal static string Key(Hardware gpu,DisplayTarget d){
         if(!gpu.Legacy||gpu.DriverKey==null||d==null||!d.Known||d.Hz>600||String.IsNullOrWhiteSpace(d.Monitor)||
             !String.Equals(d.Adapter.Trim(),gpu.Name,StringComparison.OrdinalIgnoreCase))return null;
         return Digest(gpu.DriverKey,d.Device.ToUpperInvariant(),d.Monitor.ToUpperInvariant(),
@@ -63,6 +63,12 @@ partial class Game {
         if(s==null||s.process==null)return 0;
         lock(displayLock){
             return !mixedOutput&&sessionOutput!=null&&sessionOutput.Run==s.process.id+"|"+s.process.startedAt?sessionOutput.Hz:0;
+        }
+    }
+    internal bool MixedDisplay(Live s){
+        if(s==null||s.process==null)return false;
+        lock(displayLock){
+            return mixedOutput&&sessionOutput!=null&&sessionOutput.Run==s.process.id+"|"+s.process.startedAt;
         }
     }
     internal int ReportTarget(Live s,bool running){
