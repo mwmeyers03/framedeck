@@ -15,11 +15,65 @@ static class LauncherIndexTests {
             "\"LaunchExecutable\":\"Bin/Test.exe\",\"InstallLocation\":\""+root.Replace('\\','/')+
             "\",\"bIsIncompleteInstall\":"+(pending?"true":"false")+"}";
     }
+    static void Batch(string home){
+        var items=Enumerable.Range(0,18).Select(i=>{
+            var root=Path.Combine(home,"Batch",i.ToString());
+            Directory.CreateDirectory(root);
+            return OtherStores.Map(new LauncherEntry{Store="Epic",Id="sample"+i,Name="Sample "+i,Root=root});
+        }).ToList();
+        var baseGame=new Game{Name="Already here",AppId=items[1].Id,Root=items[1].Root};
+        var games=new System.Collections.Generic.List<Game>{baseGame};
+        var run=new ScanRun();
+        run.Stage("Checking other launchers");
+        var seen=new System.Collections.Generic.HashSet<string>();
+        var input=items.Concat(new[]{items[5],items[0]}).ToList();
+        OtherStores.MergeBatch(null,games,input,null,run,g=>{
+            lock(seen)Check(seen.Add(g.AppId),"duplicate work or identity");
+            if(g.AppId==items[0].Id)System.Threading.Thread.Sleep(15);
+            if(g.AppId==items[4].Id)g.Incomplete=true;
+        });
+        Check(games[0]==baseGame&&seen.Count==items.Count-1&&!seen.Contains(baseGame.AppId)&&
+            games.Skip(1).Select(g=>g.AppId).SequenceEqual(items.Where(x=>x.Id!=baseGame.AppId).Select(x=>x.Id)),
+            "launcher merge preserves input order, existing records and duplicate suppression");
+        var progress=run.Read();
+        Check(progress.Total==input.Count&&progress.Done==input.Count,"launcher progress includes skipped rows");
+        run.Finish(null,new System.Collections.Generic.List<string>(),1,1);
+        games.Add(new Game{Name="Cached sample",Deferred=true});
+        games.Add(new Game{Name=home,Incomplete=true});
+        run.DescribePartial(games);
+        Check(run.Details.Contains("Launcher folders")&&run.Details.Contains("Launcher profiles")&&
+            run.Details.Contains("Sample 4")&&run.Details.Contains("Cached sample")&&!run.Details.Contains(home),
+            "launcher worker breakdown and partial scan titles without paths");
+        run.PlayCallback(1,System.Diagnostics.Stopwatch.GetTimestamp());
+        var detail=run.Details;
+        run.PlayCallback(1,System.Diagnostics.Stopwatch.GetTimestamp());
+        Check(run.Details==detail&&detail.Contains("App entry to Play UI callback")&&detail.Contains("Display time"),
+            "single labeled callback boundary");
+        var retry=new System.Collections.Generic.List<Game>{baseGame};
+        bool failed=false;
+        try{
+            OtherStores.MergeBatch(null,retry,input,null,null,g=>{
+                if(g.AppId==items[6].Id)throw new IOException("simulated media fault",unchecked((int)0x8007045D));
+            });
+        }catch(IOException ex){failed=Game.DiskFault(ex);}
+        Check(failed&&retry.Count==1&&retry[0]==baseGame,"a failed folder cannot publish a partial batch");
+        var hold=new Game{Name="Keep",Root=items[2].Root,Incomplete=true};
+        var kept=new System.Collections.Generic.List<Game>{hold};
+        OtherStores.MergeBatch(null,kept,items,null,null,g=>Check(g.Root!=hold.Root,"do not inspect a held overlap"));
+        Check(kept[0]==hold&&kept.Count==items.Count,"held overlap survives launcher merge");
+        var removed=items[8];
+        Directory.Delete(removed.Root);
+        var missing=new System.Collections.Generic.List<Game>();
+        OtherStores.MergeBatch(null,missing,new System.Collections.Generic.List<SteamInstall>{removed},null,null,g=>g.Inspect(true));
+        Check(missing.Single().Incomplete&&!missing.Single().ExternalTarget,"vanished store root is not a verified launch");
+        Console.WriteLine("PASS launcher batch order, progress, partial titles, overlap, vanished root and media faults");
+    }
     internal static void Run(){
         string temp=Path.GetFullPath(Path.GetTempPath());
         string home=Path.Combine(temp,"FrameDeck-launcher-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(home);
         try{
+            Batch(home);
             string scope=Path.Combine(home,"Allowed");
             var index=new LauncherIndex.Index(new[]{scope});
             string gog=Path.Combine(scope,"GOG Games","RPG");

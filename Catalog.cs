@@ -215,9 +215,10 @@ static class Catalog {
         string prefix=Path.GetFullPath(root).TrimEnd('\\')+"\\";
         return Path.GetFullPath(dir).StartsWith(prefix,StringComparison.OrdinalIgnoreCase);
     }
-    static void Discover(string root,HashSet<string> active,List<string> warnings){
+    static void Discover(string root,HashSet<string> active,List<string> warnings,ScanRun progress){
         try{
-            if(!Directory.Exists(root)){warnings.Add(root+" unavailable");return;}
+            bool accessible=Directory.Exists(root);if(progress!=null)progress.ObservedRoot(accessible);
+            if(!accessible){warnings.Add(root+" unavailable");return;}
             Game.CheckPath(root);
             foreach(var tail in new[]{@"Steam\steamapps\common",@"SteamLibrary\steamapps\common",@"Program Files (x86)\Steam\steamapps\common",@"Program Files\Steam\steamapps\common",@"Games\Steam\steamapps\common",@"Games\SteamLibrary\steamapps\common",@"Program Files\Epic Games","Epic Games","GOG Games",@"Program Files (x86)\GOG Galaxy\Games","Games","XboxGames","Ubisoft Game Launcher\\games"}){
                 string folder=Path.Combine(root,tail);if(Directory.Exists(folder))active.Add(folder);
@@ -334,7 +335,7 @@ static class Catalog {
                 }
             }catch(Exception ex){if(Game.DiskFault(ex))throw;warnings.Add("Steam index incomplete");}
         }
-        if(discover)foreach(string drive in drives)Discover(drive,active,warnings);
+        if(discover)foreach(string drive in drives)Discover(drive,active,warnings,progress);
         foreach(string selected in extra){
             try{
                 string chosen=Path.GetFullPath(selected);

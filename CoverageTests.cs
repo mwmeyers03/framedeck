@@ -191,12 +191,13 @@ partial class Deck {
             case 1: return a&&b&&d&&e?(c?"COUNTER_POSITIVE":"COUNTER_ZERO"):"UNKNOWN";
             case 2: return a&&b&&d&&e?(c?"PAIRED":"UNPAIRED"):"UNKNOWN";
             case 3: return e?"MANUAL":!a||!b?"UNKNOWN":c&&d?"CONFLICT":c?"ABOVE":d?"CAPPED":"UNKNOWN";
+            case 5: return d?"OFFLINE":c?"PARTIAL":b?"REFRESHING":e?"CURRENT":"UNKNOWN";
             default: return a?"HELD":b?"BUSY":d?"CONFLICT":c&&e?"PREVIEW":"UNKNOWN";
         }
     }
     static void TestMeasurementEvidence(string folder){
         var tables=new[]{DiagnosticRules.FramePair,DiagnosticRules.Generation,DiagnosticRules.Latency,
-            DiagnosticRules.Refresh,DiagnosticRules.Repair};
+            DiagnosticRules.Refresh,DiagnosticRules.Repair,DiagnosticRules.Inventory};
         for(int n=0;n<243;n++){
             var facts=new bool?[5];
             int mask=0,bits=0,value=n;
@@ -239,7 +240,7 @@ partial class Deck {
         using(var preview=new ReportPreview(fresh)){
             RenderCheck(preview.Root,folder,"Paired-window",610,570,1);
         }
-        Console.WriteLine("PASS  Five evidence tables, 1215 complete and partial inputs, report freshness and edit priority");
+        Console.WriteLine("PASS  Six evidence tables, 1458 complete and partial inputs, report freshness and edit priority");
     }
     static void TestDiagnosticRules(string folder){
         TestMeasurementEvidence(folder);
@@ -517,6 +518,20 @@ partial class Deck {
         game.Deferred=false;
         var scan=new ScanRun();scan.Finish(null,new List<string>(),1,3);
         ExpectCoverage(scan.Partial&&scan.Details.Contains("1 incomplete")&&scan.Details.Contains("3 cached"),"partial status");
+        ExpectCoverage(!scan.Details.Contains("No scan warnings")&&scan.Details.Contains("F5"),"partial scan provides a single next step");
+        var offline=new ScanRun();offline.ObservedRoot(false);offline.ObservedRoot(true);
+        offline.Finish(null,new List<string>(),0,1);
+        ExpectCoverage(offline.Partial&&offline.Summary.StartsWith("Drive unavailable")&&offline.Details.Contains("1 cached entry")&&
+            !offline.Details.Contains("No scan warnings"),"missing drive survives successful second root");
+        var cachedOnly=new ScanRun();cachedOnly.Finish(null,new List<string>(),0,1);
+        ExpectCoverage(cachedOnly.Partial&&cachedOnly.Summary.StartsWith("Cached entries")&&!cachedOnly.Details.Contains("Drive unavailable"),
+            "unknown drive status with cached records");
+        var stopped=new ScanRun();stopped.ObservedRoot(false);stopped.Finish(new IOException("test stop"),new List<string>(),1,2);
+        ExpectCoverage(stopped.Failed&&stopped.Summary.StartsWith("Scan stopped")&&stopped.Details.Contains("test stop")&&
+            !stopped.Details.Contains("2 cached"),"failed scan does not claim counts from a previous scan");
+        var clean=new ScanRun();clean.ObservedRoot(true);clean.Finish(null,new List<string>());
+        ExpectCoverage(!clean.Partial&&clean.Details.Contains("No scan warnings"),"clean scan report");
+        Console.WriteLine("PASS Inventory reports missing drives, cached gaps and stopped scans without contradictory advice");
         homeSearch.Text="Aurora";
         var host=Controls.OfType<System.Windows.Forms.Integration.ElementHost>().Single();
         var handle=host.Handle;

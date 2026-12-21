@@ -2517,6 +2517,8 @@ partial class Deck {
         InvokeControl(staleClear);
         ExpectPlay(HomeControl("Clear sample")==null&&measuredFour.Recap!=null&&!HasNote(globalBody,measuredFour.Recap),"detached clear ignored and sample excluded from title history");
         InvokeControl(HomeControl("Next"));ExpectPlay(resultOffset==6,"session paging");
+        InvokeControl(titleButton);
+        ExpectPlay(resultGame==PlayShelf.Key(g)&&resultOffset==6,"retired session title cannot replace a paged selection");
         InvokeControl(HomeControl("All games"));ExpectPlay(resultGame==null,"all session records");
         var portableClear=HomeControl("Clear sample");
         launchCheck=new LaunchCheck(page,null);InvokeControl(portableClear);launchCheck=null;
@@ -2533,6 +2535,8 @@ partial class Deck {
             kept!=null&&HomeControl("Sessions for Example 2")==kept&&HomeControl("Open set")!=null,"clear only the portable sample");
         Console.WriteLine("PASS Sessions anonymous Lichii sample, empty journal, expiry, filter, detached actions and selective clear");
         InvokeControl(HomeControl("Play"));ExpectPlay(!resultsOpen&&HomeControl("Sessions")!=null,"sessions back to Play");
+        InvokeControl(kept);
+        ExpectPlay(!resultsOpen&&HomeControl("Sessions")!=null,"retired session title cannot reopen history");
         InvokeControl(HomeControl("Show Example 1"));
         InvokeControl(HomeControl("Compare sessions for Example 1"));
         ExpectPlay(resultsOpen&&resultGame==PlayShelf.Key(g),"featured game history link");
@@ -2619,11 +2623,27 @@ partial class Deck {
         ExpectPlay(!File.Exists(file),"opt-out never repopulates");
         g.Root=g.Install.Root=dir;g.Exe=Path.Combine(dir,"Preview.exe");
         File.WriteAllText(g.Exe,"first");
-        var proof=new DispatchProof(g,dir,ScalingStamp());
+        var proof=new DispatchProof(g,dir,ScalingStamp(),new StoreTicket(StoreAdapter.Steam,g));
         File.WriteAllText(g.Exe,"changed renderer");
         bool refused=false;
         try{proof.Verify(g,dir);}catch(IOException ex){refused=ex.Message.StartsWith("Game or scaling");}
         ExpectPlay(refused,"late renderer change rejected at handoff");
+        // Exercise both real boundaries without dispatching the returned command.
+        var steamRoot=Directory.CreateDirectory(Path.Combine(dir,@"steamapps\common\Future")).FullName;
+        var manifest=Path.Combine(dir,@"steamapps\appmanifest_987654321.acf");
+        DiscoveryTests.Manifest(manifest,"1");
+        var live=SteamInstall.Read(manifest);
+        var picked=new Game{Install=live,AppId=live.Id,Root=steamRoot,Blocked=true};
+        string route;
+        StoreTicket ticket;
+        var command=GamePlay.Prepare(picked,new[]{Path.GetPathRoot(dir)},out route,out ticket);
+        ExpectPlay(ticket!=null&&route=="steam://rungameid/987654321"&&command.FileName==route,"prepare a verified store request");
+        var dispatch=new DispatchProof(picked,dir,ScalingStamp(),ticket);
+        DiscoveryTests.Manifest(manifest,"2");
+        refused=false;
+        try{dispatch.Verify(picked,dir);}catch(IOException ex){refused=ex.Message.StartsWith("Steam install changed");}
+        ExpectPlay(refused,"replace manifest between worker check and dispatch");
+        Console.WriteLine("PASS Play rejects a Steam update after command preparation without dispatch");
         Console.WriteLine("PASS private name preview, invalidation, scope, opt-out, no routes and final renderer drift");
     }
     static void GuidanceTests(string home){

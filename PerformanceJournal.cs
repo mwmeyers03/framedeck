@@ -46,7 +46,30 @@ sealed class PerformancePoint {
     internal bool Valid(){
         return PerformanceRun.Id(Scope)&&Factor>=2&&Factor<=6&&Target>=30&&Target<=600&&
             Base>0&&Base<=2000&&Output>0&&Output<=2000&&
-            (Counter?Tail==0&&Hit==-1&&Pressure==TimingPressure.Unknown:Tail>0&&Tail<=2000&&Hit>=0&&Hit<=100);
+            SessionSource.For(Counter).AcceptsTail(Tail)&&!SessionSource.For(Counter).Conflict(Base,Output,Factor)&&
+            (Counter?Hit==-1&&Pressure==TimingPressure.Unknown:Hit>=0&&Hit<=100);
+    }
+}
+
+// The existing journal bit selects how to interpret an observation, never
+// whether a generator ran. Both sources report software-side rates only.
+enum SessionQuality { Invalid, Conflict, Changed, Collecting, Ready }
+
+sealed class SessionSource {
+    static readonly SessionSource Counters=new SessionSource(5,"renderer counters",
+        "Renderer counters may include menus. Display output and generated FPS are unknown.");
+    static readonly SessionSource Windows=new SessionSource(30,"frame timing windows",
+        "¹ Mean of presentation medians. Historical windows may differ. Display output and generated FPS are unknown.");
+    internal static SessionSource For(bool counter){return counter?Counters:Windows;}
+    internal readonly int Spacing;
+    internal readonly string Label,Limits;
+    SessionSource(int seconds,string label,string limits){Spacing=seconds;Label=label;Limits=limits;}
+
+    internal bool AcceptsTail(double ms){return this==Counters?ms==0:ms>0&&ms<=2000;}
+    internal bool Conflict(double game,double output,int factor){
+        // Window medians are not the renderer's paired counters. Applying a
+        // multiplier test to those different statistics would be misleading.
+        return this==Counters&&!RendererFG.Status.Plausible(game,output,factor);
     }
 }
 
@@ -78,7 +101,7 @@ sealed class PerformanceRun {
             if(Mixed)return false;
             Mixed=true;return true;
         }
-        if(Mixed||Count>=100000||Count>0&&p.At-Last<TimeSpan.FromSeconds(Counter?5:30))return false;
+        if(Mixed||Count>=100000||Count>0&&p.At-Last<TimeSpan.FromSeconds(Source.Spacing))return false;
         Last=p.At;Count++;
         switch(p.Pressure){
             case TimingPressure.Gpu:gpu++;break;
@@ -93,8 +116,22 @@ sealed class PerformanceRun {
         return true;
     }
     const int MinimumSamples=3,MinimumSpan=60;
-    internal bool CounterConflict {get{return Counter&&!RendererFG.Status.Plausible(Base,Output,Factor);}}
-    internal bool Eligible {get{return !Mixed&&!CounterConflict&&Count>=MinimumSamples&&(Last-First).TotalSeconds>=MinimumSpan;}}
+    internal SessionSource Source {get{return SessionSource.For(Counter);}}
+    internal bool ValidSummary(){
+        return Started.Year>=2000&&First>=Started&&Last>=First&&Last.Year<=9900&&Count>=1&&Count<=100000&&
+            (Last-First).TotalSeconds>=(Count-1)*Source.Spacing&&
+            Target>=30&&Target<=600&&Factor>=2&&Factor<=6&&
+            gpu>=0&&sim>=0&&both>=0&&(long)gpu+sim+both<=(Counter?0:Count)&&
+            Base>0&&Base<=2000&&Output>0&&Output<=2000&&Hit>=0&&Hit<=100&&Source.AcceptsTail(Tail);
+    }
+    internal SessionQuality Quality(DateTime now){
+        if(Last>now||!ValidSummary())return SessionQuality.Invalid;
+        if(Source.Conflict(Base,Output,Factor))return SessionQuality.Conflict;
+        if(Mixed)return SessionQuality.Changed;
+        if(Count<MinimumSamples||(Last-First).TotalSeconds<MinimumSpan)return SessionQuality.Collecting;
+        return SessionQuality.Ready;
+    }
+    internal bool Eligible {get{return Quality(DateTime.UtcNow)==SessionQuality.Ready;}}
     internal string Progress {
         get{
             int span=(int)Math.Min(MinimumSpan,Math.Max(0,(Last-First).TotalSeconds));
@@ -118,9 +155,16 @@ sealed class PerformanceRun {
         return prefix+"GPU and simulation both over budget. Compare one change at a time.";
     }
     internal string Hint(PerformanceRun previous){
-        if(CounterConflict)return "The saved counter rates disagree with the multiplier. Excluded from comparisons.";
-        if(Mixed)return "Profile or display changed. Only the initial samples are shown. Comparison paused.";
-        if(!Eligible)return Progress+". Comparisons need three readings spanning a minute.";
+        switch(Quality(DateTime.UtcNow)){
+            case SessionQuality.Invalid:
+                return "Invalid or future readings. Check the clock and collect new samples.";
+            case SessionQuality.Conflict:
+                return "Counter rates disagree with the multiplier. Excluded from comparisons. Record another run.";
+            case SessionQuality.Changed:
+                return "Profile or display changed. Repeat with one unchanged setup to measure this game.";
+            case SessionQuality.Collecting:
+                return Progress+". Session rates need three readings spanning at least one minute.";
+        }
         if(!Matches(previous))return "Baseline recorded. Play again with the same setup to compare.";
         double rate=100*(Output/previous.Output-1),real=100*(Base/previous.Base-1);
         string changes=rate.ToString("+0.0;-0.0;0.0")+"% output   ·   "+real.ToString("+0.0;-0.0;0.0")+"% base";
@@ -148,12 +192,7 @@ sealed class PerformanceRun {
             Counter=v[8]=="1",Mixed=v[9]=="1",Base=double.Parse(v[10],Invariant),Output=double.Parse(v[11],Invariant),
             Tail=double.Parse(v[12],Invariant),Hit=double.Parse(v[13],Invariant),First=new DateTime(long.Parse(v[14],Invariant),DateTimeKind.Utc),
             gpu=int.Parse(v[15],Invariant),sim=int.Parse(v[16],Invariant),both=int.Parse(v[17],Invariant)};
-        if(r.Started.Year<2000||r.First<r.Started||r.Last<r.First||r.Last.Year>9900||r.Count<1||r.Count>100000||
-            (r.Last-r.First).TotalSeconds<(r.Count-1)*(r.Counter?5:30)||r.Counter!=(r.GameKey==PlayShelf.LongshotKey)||
-            r.Target<30||r.Target>600||r.Factor<2||r.Factor>6||
-            r.gpu<0||r.sim<0||r.both<0||(long)r.gpu+r.sim+r.both>(r.Counter?0:r.Count)||
-            !(r.Base>0&&r.Base<=2000&&r.Output>0&&r.Output<=2000&&r.Hit>=0&&r.Hit<=100)||
-            !(r.Counter?r.Tail==0:r.Tail>0&&r.Tail<=2000)||text!=r.Row())throw new IOException("Invalid performance values.");
+        if(!r.ValidSummary()||r.Counter!=(r.GameKey==PlayShelf.LongshotKey)||text!=r.Row())throw new IOException("Invalid performance values.");
         return r;
     }
 }

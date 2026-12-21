@@ -12,7 +12,13 @@ A Windows game library, graphics compatibility and performance helper. Runs loca
 
 Keep **FrameDeck.exe** in one permanent folder and point shortcuts there. Exit FrameDeck from its tray menu before replacing that file. Windows may warn about an unsigned download. Verify the release hash before opening it. FrameDeck does not download or run updates in the background.
 
-## FrameDeck 2.5.0
+## FrameDeck 2.5.1
+
+### Check the right installation
+
+Play checks Steam, Epic Games and Ubisoft Connect records again before handing off a game. If a store update, moved installation or conflicting record interrupts a launch, finish the update in the launcher and rescan with **F5**. The scan report separates unavailable drives, incomplete entries and cached games outside the scan. Other launcher folders can be inspected in parallel when eligible.
+
+Covers stay attached to the installation that requested them. When a local source offers several matching images, FrameDeck prefers a clearer cover over a thumbnail. Sessions and local reports now apply the same checks to software timing and renderer samples. Changed settings, conflicting counters, future timestamps and short samples withhold rates and explain what to check next.
 
 ### Start with Play
 

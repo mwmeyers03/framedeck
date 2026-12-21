@@ -29,6 +29,10 @@ sealed partial class ScanRun {
     }
     internal readonly Work Manifests=new Work(),Metadata=new Work();
     internal readonly Work Folders=new Work(),Profiles=new Work(),Snapshots=new Work(),Handoff=new Work(),Readers=new Work(),AdapterWait=new Work();
+    internal readonly Work StoreFolders=new Work(),StoreProfiles=new Work();
+    internal void LauncherBatch(int count){
+        lock(gate){done=0;total=count;}
+    }
     static long Ms(long ticks){return ticks*1000/Stopwatch.Frequency;}
     string join="";
     internal void ParallelRead(long indexes,long afterCatalog){
@@ -37,7 +41,7 @@ sealed partial class ScanRun {
     string Breakdown(){
         var work=Manifests.Line("Manifest batches")+Metadata.Line("Steam metadata")+
             AdapterWait.Line("Adapter wait")+Folders.Line("Folders")+Readers.Line("Reader setup")+
-            Profiles.Line("Profiles")+Handoff.Line("Queue handoff")+Snapshots.Line("Setup snapshots");
+            Profiles.Line("Profiles")+Handoff.Line("Queue handoff")+StoreFolders.Line("Launcher folders")+StoreProfiles.Line("Launcher profiles")+Snapshots.Line("Setup snapshots");
         return join+(work==""?"":"\n\nWorker time overlaps. Do not add these times."+work);
     }
     long start;
@@ -47,6 +51,13 @@ sealed partial class ScanRun {
     bool previous;
     internal string Summary,Details;
     internal bool Failed,Partial;
+    // Only roots already checked by discovery contribute evidence. A tray
+    // scan can finish without checking every configured volume.
+    bool? unavailable;
+    internal void ObservedRoot(bool accessible){
+        if(!accessible)unavailable=true;
+        else if(!unavailable.HasValue)unavailable=false;
+    }
     internal sealed class Status {
         internal string Stage,Elapsed;
         internal int Done,Total;
@@ -80,13 +91,46 @@ sealed partial class ScanRun {
         }
     }
     internal void Advance(){lock(gate)done++;}
+    long finishedAt;
+    bool callbackRecorded;
+    internal void PlayCallback(long entered,long now){
+        if(Failed||callbackRecorded||finishedAt==0||now<finishedAt)return;
+        callbackRecorded=true;
+        Details+="\n\nScan end to Play UI callback    "+Ms(now-finishedAt)+" ms";
+        if(entered>0&&entered<=finishedAt)
+            Details+="\nApp entry to Play UI callback    "+Ms(now-entered)+" ms";
+        Details+="\nIncludes queued UI work. Display time and artwork loading are not measured.";
+    }
+    static string Examples(IEnumerable<Game> rows,string label){
+        var names=rows.Select(g=>g.Name).Where(n=>!String.IsNullOrWhiteSpace(n)&&
+            n.IndexOfAny(new[]{'\\','/'})<0&&!n.Any(Char.IsControl)).Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(4).ToArray();
+        if(names.Length==0)return "";
+        return label+String.Join(", ",names.Take(3).Select(n=>n.Length<=48?n:n.Substring(0,47)+"…"))+
+            (names.Length>3?" and more":"")+"\n";
+    }
+    internal void DescribePartial(List<Game> games){
+        if(games==null||Failed)return;
+        Details=Examples(games.Where(g=>g.Incomplete),"Incomplete · ")+
+            Examples(games.Where(g=>g.Deferred),"Outside this scan · ")+Details;
+    }
     internal void Finish(Exception error,List<string> notes,int incomplete=0,int deferred=0){
+        finishedAt=Stopwatch.GetTimestamp();
         clock.Stop();Stage("Finished");
         Failed=error!=null;
-        Partial=!Failed&&(incomplete>0||notes.Count>0);
-        Summary=(Failed?"Scan stopped":incomplete>0?"Partial scan":notes.Count>0?"Scan notes":"Scan report")+"  ·  "+Read().Elapsed;
-        Details=(incomplete>0?incomplete+" incomplete. Check folder access and reconnect missing drives before scanning again.\n":"")+
-            (deferred>0?deferred+" cached entries outside the scan. Check Manage libraries.\n":"")+String.Join("\n",splits)+Breakdown()+"\n\n"+(Failed?error.Message:notes.Count>0?String.Join("\n",notes):"No scan warnings.")+
+        bool gaps=incomplete>0||deferred>0;
+        string state=DiagnosticRules.Inventory.Resolve(deferred>0,false,gaps,unavailable,!Failed);
+        bool drive=state=="OFFLINE";
+        Partial=!Failed&&(gaps||notes.Count>0||drive);
+        string label=Failed?"Scan stopped":drive?"Drive unavailable":state=="PARTIAL"||incomplete>0?"Partial scan":
+            deferred>0?"Cached entries":notes.Count>0?"Scan notes":"Scan report";
+        Summary=label+"  ·  "+Read().Elapsed;
+        string advice=Failed?"Scan stopped. Verify the library before using earlier results.\n":
+            drive?"A selected drive could not be read. Check the connection and access, then rescan with F5.\n":"";
+        Details=advice+(!Failed&&incomplete>0?incomplete+" incomplete. Check folder access and rescan with F5.\n":"")+
+            (!Failed&&deferred>0?deferred+(deferred==1?" cached entry":" cached entries")+" outside this scan. Review Manage libraries.\n":"")+
+            String.Join("\n",splits)+Breakdown()+(Failed?"\n\n"+error.Message:notes.Count>0?"\n\n"+String.Join("\n",notes):
+            Partial?"":"\n\nNo scan warnings.")+
             "\n\nElapsed time covers the library scan, before rendering results. Counts during inspection include utility entries.";
     }
 }
@@ -113,6 +157,7 @@ partial class Deck {
         if(run!=activeScan)return;
         scanTick.Stop();scanTick=null;paintScan=null;
         run.Finish(error,notes,games.Count(g=>g.Incomplete),games.Count(g=>g.Deferred));lastScan=run;activeScan=null;
+        if(error==null)run.DescribePartial(games);
     }
     Button ScanReport(){
         var scan=lastScan;

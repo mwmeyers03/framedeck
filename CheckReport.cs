@@ -71,6 +71,7 @@ sealed class DiagnosticTable {
 }
 
 static class DiagnosticRules {
+    internal static readonly DiagnosticTable Inventory=new DiagnosticTable("Inventory","61A740A638FCFD0E3DF6EEFACDB7C55BBBC8CE105929D791B97834F493AED30E");
     internal static readonly DiagnosticTable Recovery=new DiagnosticTable("Recovery","3D756B282F1897005388BAAECA7DE46C9B27BBD5974F8F62ABC79554476AC5D3");
     internal static readonly DiagnosticTable Repair=new DiagnosticTable("Repair","AF222DE9735BB114C400B6133C7227061F37D397E69E1721625175B007F71484");
     internal static readonly DiagnosticTable Latency=new DiagnosticTable("Latency","D15A796235AEBC43C3E0B954FEFB47D91459F0808B5EAFBB4B60D851DFDE8446");
@@ -231,19 +232,16 @@ sealed class CheckReport {
     }
     internal CheckReport(PerformanceRun run,DateTime now){
         var ci=System.Globalization.CultureInfo.InvariantCulture;
-        bool valid=run!=null&&run.Count>=1&&run.Count<=100000&&run.Factor>=2&&run.Factor<=6&&
-            run.Target>=30&&run.Target<=600&&run.Started.Year>=2000&&run.First>=run.Started&&
-            run.Last<=now&&run.Last>=run.First&&(run.Last-run.First).TotalSeconds>=(run.Count-1)*(run.Counter?5:30)&&
-            run.Base>0&&run.Base<=2000&&run.Output>0&&run.Output<=2000&&
-            (run.Counter?run.Tail==0:run.Tail>0&&run.Tail<=2000);
-        bool usable=valid&&run.Eligible;
-        string stage=!valid?"invalid or future sample":run.CounterConflict?"conflicting counters":run.Mixed?"setup changed":
-            !usable?"short observation":"matched historical readings";
+        var quality=run==null?SessionQuality.Invalid:run.Quality(now);
+        bool valid=quality!=SessionQuality.Invalid;
+        bool usable=quality==SessionQuality.Ready;
+        string stage=!valid?"invalid or future sample":quality==SessionQuality.Conflict?"conflicting counters":
+            quality==SessionQuality.Changed?"setup changed":!usable?"short observation":"matched historical readings";
         var lines=new System.Collections.Generic.List<string>();
         lines.Add("FrameDeck session snapshot v1");
         lines.Add("Evidence    "+stage);
         if(valid){
-            lines.Add("Source    "+(run.Counter?"renderer counters":"frame timing windows"));
+            lines.Add("Source    "+run.Source.Label);
             lines.Add("Coverage    "+run.Count.ToString(ci)+" samples over "+Math.Floor((run.Last-run.First).TotalSeconds).ToString(ci)+" s");
         }
         if(usable){
@@ -255,7 +253,7 @@ sealed class CheckReport {
         lines.Add("Generation    "+MeasurementEvidence.MissingCounter());
         lines.Add("Latency    "+MeasurementEvidence.MissingLatency());
         lines.Add("Next    "+(!valid?"Check the clock and collect new samples.":
-            run.Mixed||run.CounterConflict?"Repeat with one unchanged setup.":
+            quality==SessionQuality.Changed||quality==SessionQuality.Conflict?"Repeat with one unchanged setup.":
             !usable?"Collect three readings spanning at least one minute.":"Compare the same scene on another run."));
         Text=Align(lines.ToArray());
     }

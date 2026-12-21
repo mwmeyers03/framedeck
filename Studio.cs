@@ -311,16 +311,16 @@ partial class Deck {
         var previous=Hardware.Current;
         var dispatcher=view.Dispatcher;
         System.Threading.ThreadPool.QueueUserWorkItem(delegate{
-            trace.Mark("Worker started");DispatchProof proof=null;string uri=null;System.Diagnostics.ProcessStartInfo command=null;Exception error=null;
+            trace.Mark("Worker started");DispatchProof proof=null;string uri=null;System.Diagnostics.ProcessStartInfo command=null;Exception error=null; StoreTicket ticket=null;
             try{
                 if(g.HasEncore||g.ListedManaged)Hardware.Detect();
                 var stamp=ScalingStamp();
                 trace.Mark("Preparing store route");
-                command=GamePlay.Prepare(g,scope,out uri);
-                proof=new DispatchProof(g,Home,stamp);trace.Mark("Worker finished");
+                command=GamePlay.Prepare(g,scope,out uri,out ticket);
+                proof=new DispatchProof(g,Home,stamp,ticket);trace.Mark("Worker finished");
             }catch(Exception ex){error=ex;}
-            if(dispatcher.HasShutdownStarted)return;
-            dispatcher.BeginInvoke(new Action(delegate{
+            if(dispatcher.HasShutdownStarted){if(ticket!=null)ticket.Dispose();return;}
+            var pendingDispatch=dispatcher.BeginInvoke(new Action(delegate{using(ticket){
                 trace.Mark("UI resumed");bool allowed=FinishLaunch(request);
                 if(IsDisposed||Disposing)return;
                 if(error!=null&&Game.DiskFault(error)){HaltMonitoring();return;}
@@ -346,7 +346,11 @@ partial class Deck {
                     else if(ex is System.IO.IOException)Notify(ex.Message);
                     else Notify("Couldn’t open "+g.Platform+". Check that the launcher is installed and signed in.");
                 }
-            }));
+            }}));
+            if(ticket!=null){
+                pendingDispatch.Aborted+=delegate{ticket.Dispose();};
+                if(pendingDispatch.Status==System.Windows.Threading.DispatcherOperationStatus.Aborted)ticket.Dispose();
+            }
         });
     }
     static void ShowPart(UIElement node,bool yes){node.Visibility=yes?Visibility.Visible:Visibility.Collapsed;}

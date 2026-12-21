@@ -146,15 +146,25 @@ internal static partial class LauncherIndex {
             stream.Dispose();return null;
         }
         readonly HashSet<string> incomplete=new HashSet<string>(Paths);
-        void Epic(string file){
+        bool Epic(string file,LauncherEntry expected=null){
             using(var f=Open(file)){
-                if(f==null)return;
+                if(f==null)return expected==null;
                 var item=(EpicItem)new DataContractJsonSerializer(typeof(EpicItem)).ReadObject(f);
-                if(item==null||!Plain(item.AppName)||Plain(item.MainGameAppName)&&!Paths.Equals(item.MainGameAppName,item.AppName))return;
+                if(item==null||!Plain(item.AppName))return expected==null;
+                if(Plain(item.MainGameAppName)&&!Paths.Equals(item.MainGameAppName,item.AppName))return true;
+                if(expected!=null){
+                    bool sameRoot=Paths.Equals(Absolute(item.InstallLocation),expected.Root);
+                    bool sameId=Paths.Equals(item.AppName,expected.Id);
+                    if(!sameRoot&&!sameId)return true;
+                    if(!sameRoot||!sameId||entries.ContainsKey(expected.Root))return false;
+                }
                 string root=Folder(item.InstallLocation);
-                if(root==null)return;
-                if(incomplete.Contains(root)||item.bIsIncompleteInstall||item.bIsApplication==false){incomplete.Add(root);return;}
-                Add("Epic",item.AppName,item.DisplayName,root,Target(root,item.LaunchExecutable),item.AppVersionString);
+                if(root==null)return expected==null;
+                if(incomplete.Contains(root)||item.bIsIncompleteInstall||item.bIsApplication==false){incomplete.Add(root);return expected==null;}
+                string exe=Target(root,item.LaunchExecutable);
+                if(expected!=null&&Plain(item.LaunchExecutable)&&exe==null)return false;
+                Add("Epic",item.AppName,item.DisplayName,root,exe,item.AppVersionString);
+                return true;
             }
         }
         internal void Manifests(string folder){

@@ -84,8 +84,10 @@ partial class Deck {
             if(!String.IsNullOrEmpty(session.ReadingNote))
                 return new CollectionStatus("Waiting for timings",session.ReadingNote);
             if(run!=null){
-                if(run.CounterConflict)return new CollectionStatus("Conflicting counters",run.Hint(null),false,true);
-                if(!run.Eligible)return new CollectionStatus("Collecting samples",run.Progress+
+                var quality=run.Quality(DateTime.UtcNow);
+                if(quality==SessionQuality.Conflict||quality==SessionQuality.Invalid)
+                    return new CollectionStatus(quality==SessionQuality.Conflict?"Conflicting counters":"Check sample time",run.Hint(null),false,true);
+                if(quality==SessionQuality.Collecting)return new CollectionStatus("Collecting samples",run.Progress+
                     (run.Counter?". Keep playing for fresh counter readings.":". Keep the game focused for separate 30-second windows."));
                 var previous=history.Previous(run);
                 return new CollectionStatus(previous==null?"Baseline ready":"Comparison ready",
@@ -253,9 +255,10 @@ partial class Deck {
         Put(help,Txt("How comparisons work",15,White,true));Gap(help,6);
         Put(help,Txt("Encore uses focused 30-second windows. Output is the mean of window medians, base is rendered FPS and P99 is the mean of the windows’ 99th-percentile frame times. Longshot uses separate MFG counter readings. The bars show average output relative to display refresh.",13,Muted));
         Gap(help,7);
-        Put(help,Txt("Comparisons require at least three separate samples spanning a minute in each launch. FrameDeck matches the game, reported build, adapter, driver, display, multiplier and observed profile. Different scenes can still change results. These software readings cannot confirm delivery at the panel.",13,Muted));
+        Put(help,Txt("Session rates and comparisons require at least three separate samples spanning a minute in each launch. FrameDeck matches the game, reported build, adapter, driver, display, multiplier and observed profile. Different scenes can still change results. These software readings cannot confirm delivery at the panel.",13,Muted));
         Put(globalBody,Box(help,16));
         int revision=-1;
+        DateTime checkedAt=DateTime.MinValue;
         var cards=new List<Action>();
         var visible=new List<PerformanceRun>();
         refreshHome=delegate{
@@ -271,7 +274,15 @@ partial class Deck {
                 counter.Text=portable?"Renderer sample only":"No samples";
             }
             hadPortable=portable;
-            if(revision==journal.Revision)return;
+            var now=DateTime.UtcNow;
+            if(revision==journal.Revision){
+                // Clock correction can hide or release a row without a file change.
+                bool changed=false;
+                foreach(var row in visible)if((row.Last>checkedAt)!=(row.Last>now)){changed=true;break;}
+                checkedAt=now;
+                if(!changed)return;
+            }
+            checkedAt=now;
             var launches=journal.Runs.Where(r=>resultGame==null||r.GameKey==resultGame).ToList();
             resultOffset=Math.Max(0,Math.Min(resultOffset,(launches.Count-1)/ResultPageSize*ResultPageSize));
             var shown=launches.Skip(resultOffset).Take(ResultPageSize).ToList();
@@ -312,7 +323,11 @@ partial class Deck {
     }
     Action ResultCard(Panel rows,PerformanceRun run,string title){
         var slot=Stack();Put(rows,Box(slot,16,Surface,13));
-        var titleButton=Btn("",null,()=>OpenResults(run.GameKey),false,true);
+        var titleButton=Btn("",null,delegate {
+            if(!resultsOpen||page!=PlayPage||busy||diskStopped||checkingLaunch||!globalBody.IsAncestorOf(slot)||
+                (resultGame!=null&&resultGame!=run.GameKey)||!journal.Runs.Contains(run))return;
+            OpenResults(run.GameKey);
+        },false,true);
         titleButton.HorizontalAlignment=HorizontalAlignment.Left;
         titleButton.Padding=new Thickness(0);titleButton.MinHeight=24;
         var label=OneLine(title,17,White,true);label.MaxWidth=300;titleButton.Content=label;
@@ -345,7 +360,11 @@ partial class Deck {
         };
     }
     void ResultNumbers(Panel slot,PerformanceRun run,PerformanceRun previous,string hint){
-        if(run.CounterConflict){Put(slot,Txt(run.Hint(null),14,Amber,true));return;}
+        var quality=run.Quality(DateTime.UtcNow);
+        if(quality!=SessionQuality.Ready){
+            Put(slot,Txt(run.Hint(null),14,quality==SessionQuality.Collecting?Muted:Amber,true));
+            return;
+        }
         var metrics=Put(slot,new System.Windows.Controls.Primitives.UniformGrid{Columns=5});
         AddResultMetric(metrics,run.Output.ToString("F1")+" FPS",run.Counter?"Renderer mean":"Presentation¹",Purple);
         AddResultMetric(metrics,run.Base.ToString("F1")+" FPS","Game mean",White);
@@ -358,8 +377,7 @@ partial class Deck {
         bars.Background=LineColor;
         Put(bars,new Border{Height=4,Background=run.Output>=run.Target?Green:Purple});
         Gap(slot,9);
-        Put(slot,Txt(run.Counter?"Renderer counters may include menus. Display output and generated FPS are unknown.":
-            "¹ Mean of presentation medians. Display output and generated FPS are unknown.",12,Muted));
+        Put(slot,Txt(run.Source.Limits,12,Muted));
         Gap(slot,6);
         string reference=previous==null?"":"Compared with "+previous.Started.ToLocalTime().ToString("g")+"    ·    ";
         Put(slot,Txt(reference+hint,13,run.Mixed?Amber:Muted));

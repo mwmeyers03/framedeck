@@ -112,9 +112,11 @@ partial class Deck {
     // validated snapshot to the selected executable and profile revision.
     sealed class DispatchProof {
         readonly string profile,path,file,build;
+        readonly StoreTicket store;
         readonly ScalingChoice choice;
         readonly System.Diagnostics.Stopwatch ready;
-        internal DispatchProof(Game game,string home,string original){
+        internal DispatchProof(Game game,string home,string original,StoreTicket ticket){
+            store=ticket;
             build=game.Install.Key;
             path=PlaySession.Renderer(game);
             if(!String.IsNullOrEmpty(path))file=SettingsSweep.Identity(path);
@@ -132,7 +134,8 @@ partial class Deck {
                 choice!=AutoInstall.Choice(home,game,game.Scaling==null?game.Exe:game.Scaling.File)||
                 profile!=ScalingStamp())
                 throw new IOException("Game or scaling settings changed. Refresh Play before launching.");
-            if(game.Launcher==null)game.Install.RequireCurrent(game);
+            if(store!=null)store.Recheck(game);
+            else if(StoreAdapter.For(game)!=null)throw new IOException("Missing store verification. Repeat Check & play.");
             if(game.ReviewLaunch||game.Ambiguous||game.Incomplete||game.Deferred||
                 game.HasEncore!=Encore.Managed(game)||!game.HasEncore&&(RuntimeSet.Active(game)||game.ListedManaged!=Package.Managed(game)))
                 throw new IOException("Game setup changed. Review the installation before launching.");
@@ -185,11 +188,11 @@ partial class Deck {
                 renderer=PlaySession.Renderer(game);
                 if(game.HasEncore||game.ListedManaged)Hardware.Detect();
                 trace.Mark("Preparing store route");
-                command=GamePlay.Prepare(game,scope,out route);
+                StoreTicket ticket;command=GamePlay.Prepare(game,scope,out route,out ticket);
                 if(ScalingStamp()!=stamp||InstallWatch.ActiveGame(new[]{game})||!InstallWatch.Allowed(home,game))
                     throw new IOException("Game or scaling setup changed. Check the refreshed library.");
                 game.Install.RequireCurrent(game);
-                proof=new DispatchProof(game,home,stamp);
+                proof=new DispatchProof(game,home,stamp,ticket);
             }catch(Exception ex){error=ex;}
             trace.Mark("Worker finished");
             if(dispatcher.HasShutdownStarted)return;

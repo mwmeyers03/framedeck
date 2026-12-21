@@ -8,6 +8,7 @@ Links point to the corresponding public releases. Older binaries retain their or
 
 | Product | Original build or milestone | Main change |
 |---|---|---|
+| 2.5.1 | [159](https://github.com/mwmeyers03/framedeck/releases/tag/v2.5.1) | Store verification at launch, clearer scan reports, sharper matching artwork and consistent session evidence |
 | 2.5.0 | [157](https://github.com/mwmeyers03/framedeck/releases/tag/v2.5.0) | Play and coverage workflows, launch evidence, local reports and conflict checks before undo |
 | 2.4.0 | 156 | Staged library refresh, artwork, guarded early launch and timing improvements |
 | 2.3.1 | 155 | Early search and launch checks with background helper refinements |

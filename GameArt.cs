@@ -23,6 +23,28 @@ static partial class GameArt {
         internal ImageSource Image;
         internal DateTime RetryAfter;
         internal bool Cancelled;
+        // A refresh may reuse a Game instance for a different installation or image.
+        readonly string app,root,library,renderer,store,entry,portrait,banner;
+        readonly bool deferred,incomplete,blocked;
+        internal Job(Game game,bool hero,bool small){
+            Game=game;Hero=hero;Small=small;
+            app=game.AppId;root=game.Root;library=game.SteamBase;renderer=game.Exe;
+            deferred=game.Deferred;incomplete=game.Incomplete;blocked=game.Blocked;
+            var launcher=game.Launcher;
+            if(launcher!=null){
+                store=launcher.Store;entry=launcher.Id;portrait=launcher.EpicCover;banner=launcher.EpicImage;
+            }
+        }
+        internal bool Current(){
+            var launcher=Game.Launcher;
+            return app==Game.AppId&&root==Game.Root&&library==Game.SteamBase&&renderer==Game.Exe&&
+                deferred==Game.Deferred&&incomplete==Game.Incomplete&&blocked==Game.Blocked&&
+                (launcher==null?store==null&&entry==null:
+                    store==launcher.Store&&entry==launcher.Id&&portrait==launcher.EpicCover&&banner==launcher.EpicImage);
+        }
+        internal bool Matches(Game game,bool hero,bool small){
+            return !Cancelled&&Game==game&&Hero==hero&&Small==small&&Current();
+        }
     }
     sealed class Batch {
         internal readonly Dispatcher UI=Dispatcher.CurrentDispatcher;
@@ -65,15 +87,15 @@ static partial class GameArt {
     internal static ImageSource Read(Game g,bool hero,Action<ImageSource> ready=null,bool retained=false,bool small=false){
         var b=batch;
         if(b==null||b.Files.Stopped||!b.UI.CheckAccess()||!b.Files.Allowed(g))return null;
-        var match=b.Cache.FirstOrDefault(x=>x.Game==g&&x.Hero==hero&&x.Small==small);
+        var match=b.Cache.FirstOrDefault(x=>x.Matches(g,hero,small));
         if(match!=null){
             b.Cache.Remove(match);
             if(match.Image!=null||match.RetryAfter>DateTime.UtcNow){b.Cache.Add(match);return match.Image;}
         }
         var job=b.Active;
-        if(job==null||job.Cancelled||job.Game!=g||job.Hero!=hero||job.Small!=small)job=b.Waiting.FirstOrDefault(x=>x.Game==g&&x.Hero==hero&&x.Small==small);
+        if(job==null||!job.Matches(g,hero,small))job=b.Waiting.FirstOrDefault(x=>x.Matches(g,hero,small));
         if(job==null){
-            job=new Job{Game=g,Hero=hero,Small=small};
+            job=new Job(g,hero,small);
             if(b.Waiting.Count>=256)b.Waiting.RemoveLast();
             if(hero&&!small)b.Waiting.AddFirst(job);else b.Waiting.AddLast(job);
         }else if(hero&&!small&&job!=b.Active){
@@ -91,14 +113,14 @@ static partial class GameArt {
         if(b!=batch||b.Active!=null||b.Waiting.Count==0||b.Files.Stopped)return;
         var job=b.Active=b.Waiting.First.Value;b.Waiting.RemoveFirst();
         ThreadPool.QueueUserWorkItem(delegate{
-            try{job.Image=b.Files.Load(job.Game,job.Hero,job.Small);}
+            try{if(job.Current())job.Image=b.Files.Load(job.Game,job.Hero,job.Small);}
             catch(Exception ex){if(Game.DiskFault(ex))b.Files.Stopped=true;}
             if(b.UI.HasShutdownStarted)return;
             b.UI.BeginInvoke(DispatcherPriority.Background,new Action(delegate{
                 if(b!=batch)return;
                 if(b.Files.Stopped){Stop();if(b.Halt!=null)b.Halt();return;}
                 b.Active=null;
-                if(job.Cancelled){Next(b);return;}
+                if(job.Cancelled||!job.Current()||!b.Files.Allowed(job.Game)){Next(b);return;}
                 // A newly installed game can precede Steam's artwork download.
                 // Retry misses on a later binding without rescanning the library.
                 if(job.Image==null)job.RetryAfter=DateTime.UtcNow.AddSeconds(20);
@@ -169,6 +191,10 @@ static partial class GameArt {
             // numeric ID and the independently scoped Steam cache are usable.
             if(g.Deferred)return g.Root==null&&g.Install==null&&g.QueuedForScaling==null&&
                 Regex.IsMatch(g.AppId??"",@"^[1-9][0-9]{0,9}\z")&&Scoped(g.SteamBase);
+            // A scoped numeric cache path cannot resolve conflicting installation records.
+            if(g.Launcher==null&&g.SteamBase!=null&&(
+                (g.Install!=null&&(g.Install.Id!=g.AppId||!String.Equals(g.Install.Root,g.Root,StringComparison.OrdinalIgnoreCase)))||
+                (g.Info!=null&&!String.IsNullOrEmpty(g.Info.Id)&&g.Info.Id!=g.AppId)))return false;
             return Scoped(g.Root)&&(g.Launcher==null||String.Equals(g.Root,g.Launcher.Root,StringComparison.OrdinalIgnoreCase));
         }
         bool Check(string path,bool directory){
@@ -429,6 +455,7 @@ static partial class GameArt {
             var sources=game.Deferred?new[]{Steam(game,hero)}:
                 new[]{Steam(game,hero),Epic(game,hero,EpicRoot),Recomp(game,hero),Xbox(game,hero),Nearby(game,hero)};
             foreach(var candidates in sources){
+                BitmapSource thumbnail=null;
                 try{
                     foreach(string file in candidates){
                         if(Stopped)return null;
@@ -440,11 +467,20 @@ static partial class GameArt {
                             if(image==null)continue;
                             if(hero&&(image.PixelWidth<112||image.PixelHeight<96||
                                 String.Equals(Path.GetExtension(file),".ico",StringComparison.OrdinalIgnoreCase)))continue;
-                            if(hero?image.PixelWidth>=image.PixelHeight*1.25:image.PixelWidth<=image.PixelHeight*1.25)return image;
+                            if(hero?image.PixelWidth>=image.PixelHeight*1.25:image.PixelWidth<=image.PixelHeight*1.25){
+                                // Stay within the same source and decode budget. Keep a small
+                                // match if there is no sharper alternative for this shape.
+                                if(hero?image.PixelWidth>=300&&image.PixelHeight>=128:
+                                    image.PixelWidth>=80&&image.PixelHeight>=80)return image;
+                                if(thumbnail==null||image.PixelWidth*image.PixelHeight>thumbnail.PixelWidth*thumbnail.PixelHeight)
+                                    thumbnail=image;
+                                continue;
+                            }
                             if(spare==null||(hero?image.PixelWidth>spare.PixelWidth:image.PixelHeight>spare.PixelHeight))spare=image;
                         }catch(Exception ex){if(Game.DiskFault(ex))throw;}
                     }
                 }catch(Exception ex){if(Game.DiskFault(ex)){Stopped=true;throw;}}
+                if(thumbnail!=null)return thumbnail;
                 if(attempts>=8)break;
             }
             if(Stopped)return null;

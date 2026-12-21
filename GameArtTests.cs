@@ -41,6 +41,25 @@ static class GameArtTests {
         Check(retained==1,"a retained Play cover receives one callback across retries");
         Dispatcher.CurrentDispatcher.Invoke(DispatcherPriority.ContextIdle,new Action(delegate{}));
         Check(visible.Source!=null&&visible.Source.IsFrozen,"library row receives asynchronous artwork");
+        var cache=Path.Combine(game.SteamBase,@"appcache\librarycache");
+        Picture(Path.Combine(cache,"727","library_capsule.png"),109,150);
+        Picture(Path.Combine(cache,"728","library_capsule.png"),119,160);
+        string original=game.AppId;
+        try{
+            var changed=new DispatcherFrame();
+            bool stale=false;
+            BitmapSource received=null;
+            game.AppId="727";
+            Check(GameArt.Read(game,false,image=>stale=true)==null,"changed ID misses the old cover");
+            game.AppId="728";
+            Check(GameArt.Read(game,false,image=>{received=(BitmapSource)image;changed.Continue=false;})==null,
+                "in-flight cover cannot coalesce across identities");
+            deadline.Tick+=delegate{changed.Continue=false;};
+            try{deadline.Start();Dispatcher.PushFrame(changed);}
+            finally{deadline.Stop();}
+            Check(!stale&&received!=null&&received.PixelWidth==119&&GameArt.Read(game,false)==received,
+                "only the current identity receives a cached result");
+        }finally{game.AppId=original;}
         GameArt.Stop();
         Check(GameArt.Read(game,false)==null,"stopped queue cannot reuse an earlier scan");
     }
@@ -125,6 +144,24 @@ static class GameArtTests {
         var cover=art.Load(game,false);
         Check(cover.PixelWidth==144&&cover.PixelHeight==216,"modern Steam capsule beats cropped header");
         Check(art.Load(game,true).PixelWidth==460,"Steam header beats portrait");
+        steam.Install.Id="724";
+        Check(art.Load(steam,false)==null,"local cache cannot override conflicting Steam ID");
+        steam.Install.Id=steam.AppId;
+        steam.Info.Id="724";
+        Check(art.Load(steam,true)==null,"Steam metadata mismatch with cached banner");
+        steam.Info.Id=steam.AppId;
+        Check(art.Load(steam,true).PixelWidth==460,"restored Steam identity enables cached banner");
+        string smallDir=Path.Combine(temp,@"appcache\librarycache\726");
+        var smallGame=new Game{Root=root,SteamBase=temp,AppId="726"};
+        Picture(Path.Combine(smallDir,"library_capsule.png"),40,60);
+        Picture(Path.Combine(smallDir,"library_hero.jpg"),178,100);
+        Check(art.Load(smallGame,false).PixelWidth==40&&art.Load(smallGame,true).PixelWidth==178,
+            "single small cover and banner remain available");
+        Picture(Path.Combine(smallDir,"library_600x900.jpg"),600,900);
+        Picture(Path.Combine(smallDir,"library_header.png"),480,240);
+        Check(art.Load(smallGame,false).PixelWidth==144&&art.Load(smallGame,true).PixelWidth==480&&
+            art.Load(smallGame,true,true).PixelWidth==480,"sharp same-ID alternatives beat thumbnails on cards and banners");
+        Console.WriteLine("PASS Local artwork rejects conflicting Steam records and prefers sharper same-source alternatives");
         var listing=new Game{AppId=game.AppId,Deferred=true,SteamBase=temp,Library=@"Z:\Games\steamapps\common"};
         Check(art.Load(listing,false).PixelHeight==216&&art.Load(listing,true).PixelWidth==460,"cache-only listing with no install root");
         Check(new GameArt.Sources(new string[0],cache).Load(listing,true)==null,"excluded cache stays out of scope");

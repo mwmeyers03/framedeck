@@ -116,12 +116,22 @@ static class OtherStores {
         if(fresh==null||fresh.Key!=g.Install.Key||!Eq(fresh.Root,g.Root))throw new IOException("The launcher record changed. Waiting for a stable installation.");
     }
     internal static Game Inspect(string common,SteamInstall item,Lossless ls,bool browse=false){
+        var g=Create(common,item,browse);
+        InspectFolder(g);
+        MatchProfile(g,ls);
+        return g;
+    }
+    static Game Create(string common,SteamInstall item,bool browse){
         var g=new Game{Install=item,Name=item.Name,Root=item.Root,Library=item.Library,AppId=item.Id,Inferred=true,
             BrowseOnly=browse,SteamBase=common==null?null:Path.GetFullPath(Path.Combine(common,@"..\..")),Info=new SteamInfo{Id=item.Id,Name=item.Name,Type="Game"}};
+        return g;
+    }
+    static void InspectFolder(Game g){
         g.Inspect(true);
         if(g.Recomp)try{g.LastRun=RecompSession.Read(g,null);}catch(Exception ex){if(Game.DiskFault(ex))throw;}
+    }
+    static void MatchProfile(Game g,Lossless ls){
         if(ls!=null)g.Name=ls.LauncherName(g);g.ReadProfile(ls);
-        return g;
     }
     // A plain folder scan often precedes a richer store record. Never drop
     // a Steam manifest, a desktop profile or a managed installation.
@@ -164,16 +174,57 @@ static class OtherStores {
         return Browse(common,drives,current,items,notices,ls);
     }
     internal static void Merge(string common,List<Game> games,IEnumerable<SteamInstall> items){
+        MergeWithProgress(common,games,items,null);
+    }
+    internal static void MergeWithProgress(string common,List<Game> games,IEnumerable<SteamInstall> items,ScanRun progress){
+        var entries=items.ToList();
+        if(entries.Count==0)return;
         var ls=File.Exists(Lossless.FileName)?Lossless.Survey(Lossless.FileName):null;
+        MergeBatch(common,games,entries,ls,progress,InspectFolder);
+    }
+    // Only independent, unpublished game objects go to the folder workers.
+    // Keep the profile reader single-threaded, and preserve discovery order.
+    internal static void MergeBatch(string common,List<Game> games,List<SteamInstall> items,
+        Lossless ls,ScanRun progress,Action<Game> inspect){
+        var result=new List<Game>(games);
+        var pending=new List<Game>();
+        if(progress!=null)progress.LauncherBatch(items.Count);
+        Action<Game> read=g=>{
+            long at=System.Diagnostics.Stopwatch.GetTimestamp();
+            try{inspect(g);}
+            finally{if(progress!=null)progress.StoreFolders.Record(at);}
+            if(progress!=null)progress.Advance();
+        };
+        Action<Game> match=g=>{
+            long at=System.Diagnostics.Stopwatch.GetTimestamp();
+            try{MatchProfile(g,ls);}
+            finally{if(progress!=null)progress.StoreProfiles.Record(at);}
+        };
+        Action flush=delegate{
+            if(pending.Count==0)return;
+            Catalog.InspectGames(pending,read);
+            foreach(var g in pending){match(g);result.Add(g);}
+            pending.Clear();
+        };
         foreach(var item in items){
-            if(games.Any(g=>g.AppId==item.Id||g.AppId!=null&&g.Root!=null&&(Eq(g.Root,item.Root)||Catalog.Under(item.Root,g.Root))))continue;
-            var overlap=games.Where(g=>g.AppId==null&&g.Root!=null&&(Eq(g.Root,item.Root)||g.Deferred&&Catalog.Under(g.Root,item.Root))).ToArray();
-            if(overlap.Any(g=>!Placeholder(g,item)))continue;
-            var changed=Inspect(common,item,ls);
+            // Resolve duplicates and nested roots against the actual winning entry.
+            if(pending.Any(g=>g.AppId==item.Id||Eq(g.Root,item.Root)||
+                Catalog.Under(item.Root,g.Root)||Catalog.Under(g.Root,item.Root)))flush();
+            if(result.Any(g=>g.AppId==item.Id||g.AppId!=null&&g.Root!=null&&(Eq(g.Root,item.Root)||Catalog.Under(item.Root,g.Root)))){if(progress!=null)progress.Advance();continue;}
+            var overlap=result.Where(g=>g.AppId==null&&g.Root!=null&&(Eq(g.Root,item.Root)||g.Deferred&&Catalog.Under(g.Root,item.Root))).ToArray();
+            if(overlap.Any(g=>!Placeholder(g,item))){if(progress!=null)progress.Advance();continue;}
+            var changed=Create(common,item,false);
+            if(!overlap.Any()){pending.Add(changed);continue;}
+            flush();
+            read(changed);
+            match(changed);
             if(overlap.Any(g=>!CanReplacePlaceholder(g,changed)))continue;
-            foreach(var old in overlap)games.Remove(old);
-            games.Add(changed);
+            foreach(var old in overlap)result.Remove(old);
+            result.Add(changed);
         }
+        flush();
+        games.Clear();
+        games.AddRange(result);
     }
 }
 

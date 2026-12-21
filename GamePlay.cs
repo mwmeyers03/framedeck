@@ -38,7 +38,7 @@ sealed class LaunchCheck {
 
 // The store owns the launch. Never run a renderer, saved command line or arbitrary shortcut.
 static class GamePlay {
-    static bool Number(string value){
+    internal static bool Number(string value){
         uint id;
         return value!=null&&Regex.IsMatch(value,@"\A[1-9][0-9]{0,9}\z")&&UInt32.TryParse(value,out id);
     }
@@ -49,17 +49,9 @@ static class GamePlay {
            !String.Equals(g.Root,g.Install.Root,StringComparison.OrdinalIgnoreCase))return null;
         if(g.ReviewLaunch)return null;
         var entry=g.Launcher;
-        if(entry==null){
-            if(!Number(g.AppId)||g.AppId=="228980"||String.IsNullOrEmpty(g.Install.FileName)||
-               !String.IsNullOrEmpty(g.Info.Id)&&g.Info.Id!=g.AppId||
-               !String.IsNullOrEmpty(g.Info.Type)&&!Regex.IsMatch(g.Info.Type,@"\A(game|demo)\z",RegexOptions.IgnoreCase))return null;
-            return "steam://rungameid/"+g.AppId;
-        }
-        // Non-Steam AppId is a synthetic key for local history, never a store ID.
-        if(!String.Equals(g.Root,entry.Root,StringComparison.OrdinalIgnoreCase))return null;
-        if(entry.Store=="Ubisoft"&&Number(entry.Id))return "uplay://launch/"+entry.Id+"/0";
-        if(entry.Store=="Epic"&&Regex.IsMatch(entry.Id??"",@"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\z"))
-            return "com.epicgames.launcher://apps/"+entry.Id+"?action=launch&silent=true";
+        if(entry!=null&&!String.Equals(g.Root,entry.Root,StringComparison.OrdinalIgnoreCase))return null;
+        var adapter=StoreAdapter.For(g);
+        if(adapter!=null)return adapter.Route(g);
         // Local launch tokens are for matching the selection after the worker
         // finishes. They are never passed to the shell or parsed as commands.
         if(!Client(g)||g.Blocked||g.Info.Protected||g.RecompCrash||g.Learned||
@@ -75,8 +67,8 @@ static class GamePlay {
         return entry.Store+"|"+entry.Id+"|"+g.Install.Build+"|"+g.Exe;
     }
     static bool Client(Game g){return g.Recomp||g.Platform=="GOG";}
-    internal static ProcessStartInfo Prepare(Game g,string[] drives,out string route){
-        route=Verify(g,drives);
+    internal static ProcessStartInfo Prepare(Game g,string[] drives,out string route,out StoreTicket ticket){
+        route=Verify(g,drives,out ticket);
         if(route.StartsWith("steam://",StringComparison.Ordinal)||route.StartsWith("uplay://",StringComparison.Ordinal)||
            route.StartsWith("com.epicgames.launcher://",StringComparison.Ordinal))
             return new ProcessStartInfo(route){UseShellExecute=true};
@@ -103,9 +95,15 @@ static class GamePlay {
         }finally{foreach(var process in processes)process.Dispose();}
     }
     internal static string Verify(Game g,string[] drives=null){
+        StoreTicket ticket=null;
+        try{return Verify(g,drives,out ticket);}finally{if(ticket!=null)ticket.Dispose();}
+    }
+    static string Verify(Game g,string[] drives,out StoreTicket ticket){
         string url=Route(g);
         if(url==null)throw new IOException("No verified game launch record. Rescan the library with F5.");
-        if(g.Launcher==null)g.Install.RequireCurrent(g);
+        var source=StoreAdapter.For(g);
+        ticket=source==null?null:new StoreTicket(source,g);
+        if(ticket!=null)ticket.Recheck(g);
         else if(Client(g)){
             if(!LauncherIndex.Index.ClientCurrent(g,drives))
                 throw new IOException("Game installation changed or incomplete. Refresh games in Launchers before playing.");
@@ -113,8 +111,7 @@ static class GamePlay {
                 var report=RecompSession.Read(g,g.LastRun);
                 if(report!=null&&report.Fatal)throw new IOException("RecompLauncher reported a fatal error. Review the game before playing.");
             }
-        }else if(!LauncherIndex.Index.CurrentForPlay(g.Launcher))
-            throw new IOException("The launcher installation changed. Rescan the library with F5.");
+        }else throw new IOException("No verified store adapter. Rescan with F5.");
         if(!g.HasEncore&&RuntimeSet.Active(g))
             throw new IOException("Unfinished graphics update. Choose Restore originals before playing.");
         if(g.HasEncore!=Encore.Managed(g)||!g.HasEncore&&g.ListedManaged!=Package.Managed(g))
@@ -214,34 +211,6 @@ internal static partial class LauncherIndex {
                    !NvidiaFile.Trusted(sr))return false;
             }
             return true;
-        }
-        internal static bool EpicCurrent(LauncherEntry a,string folder){
-            string root=Absolute(a.Root);
-            if(root==null||a.Store!="Epic")return false;
-            var index=new Index(new[]{Path.GetDirectoryName(folder),Path.GetDirectoryName(root)});
-            index.Manifests(folder);
-            LauncherEntry current;
-            return !index.incomplete.Contains(root)&&index.entries.TryGetValue(root,out current)&&current.Id==a.Id&&current.Build==a.Build;
-        }
-        // Recheck just this store, without scanning other libraries or launching the executable.
-        internal static bool CurrentForPlay(LauncherEntry a){
-            string root=Absolute(a.Root);
-            if(root==null||!Check(root,true))return false;
-            if(a.Store=="Epic"){
-                if(a.EpicInstall!=null)return CurrentEpicLibrary(a,EpicHome);
-                string data=Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData,Environment.SpecialFolderOption.DoNotVerify);
-                if(String.IsNullOrEmpty(data))return false;
-                return EpicCurrent(a,Path.Combine(data,@"Epic\EpicGamesLauncher\Data\Manifests"));
-            }
-            if(a.Store!="Ubisoft")return false;
-            foreach(var hive in new[]{RegistryHive.LocalMachine,RegistryHive.CurrentUser})
-            foreach(var view in new[]{RegistryView.Registry32,RegistryView.Registry64}){
-                using(var machine=RegistryKey.OpenBaseKey(hive,view))
-                using(var game=machine.OpenSubKey(@"SOFTWARE\Ubisoft\Launcher\Installs\"+a.Id,false)){
-                    if(game!=null&&Paths.Equals(Absolute(Value(game,"path","InstallDir","InstallLocation")),root))return true;
-                }
-            }
-            return false;
         }
     }
 }

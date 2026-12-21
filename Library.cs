@@ -533,6 +533,7 @@ partial class Deck : Form {
             preferredSetup=section==SetupTab;
         }
         var run=pending==null?new ScanRun():pending.Progress;
+        long opening=System.Threading.Interlocked.Exchange(ref enteredMain,0);
         if(trayStartup&&view!=null&&!stopped&&steamWatch!=null&&previous.Count==0)run.AllowStart();
         if(!stopped&&previous.Count!=0)run.Preview(previous.Where(g=>
             !g.Deferred&&g.Root!=null&&roots.Any(root=>Catalog.Under(g.Root,root))),true);
@@ -567,7 +568,7 @@ partial class Deck : Form {
             Action catalogRead=()=>found=pending!=null?pending.Complete(steam,roots):
                 Catalog.Scan(steam,roots,trayStartup?new List<string>():folders,warnings,!trayStartup,run);
             Action indexRead=()=>stores=OtherStores.Read(steam,scoped,notices);
-            if(trayStartup&&scoped!=null&&Environment.ProcessorCount>=4){
+            if(scoped!=null&&Environment.ProcessorCount>=4){
                 long catalogDone=0,indexStart=0,indexDone=0;
                 try{
                     System.Threading.Tasks.Parallel.Invoke(
@@ -581,10 +582,13 @@ partial class Deck : Form {
                 }
             }else catalogRead();
             if(steamWatch!=null&&steamWatch.Other){
+                if(stores==null){
+                    run.Stage("Reading launcher indexes",found,false);
+                    indexRead();
+                }
                 run.Stage("Checking other launchers",found,false);
-                if(stores==null)indexRead();
                 found.AddRange(notices);
-                OtherStores.Merge(steam,found,stores);
+                OtherStores.MergeWithProgress(steam,found,stores,run);
             }
             if(!trayStartup){
                 run.Stage("Applying your setup preferences",found,false);
@@ -662,6 +666,14 @@ partial class Deck : Form {
             // First Play already has its own verified rows. Build the hidden
             // Library list and read its selected profile only on first use.
             if(view!=null&&Visible&&(!trayStartup||page==0))Filter();
+            if(e.Error==null&&Visible&&view!=null&&page==PlayPage&&!checkingLaunch){
+                var surface=view;
+                surface.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background,new Action(delegate{
+                    if(!IsDisposed&&Visible&&view==surface&&lastScan==run&&activeScan==null&&!busy&&
+                        page==PlayPage&&firstPlay==null&&inventoryLoaded&&homeSearch!=null&&homeSearch.IsVisible)
+                        run.PlayCallback(opening,System.Diagnostics.Stopwatch.GetTimestamp());
+                }));
+            }
         };
         worker.RunWorkerAsync();
     }
@@ -919,7 +931,9 @@ partial class Deck : Form {
         if(busy||!Package.Managed(g)||!Confirm(g,"Remove the mod? Its files, configuration and logs will move to a dated backup beside the game."))return;
         Execute(g,delegate{AutoInstall.Hold(Home,g,true);return "Automatic installation paused for this title. Backup saved in\n"+Package.Remove(g);});
     }
+    static long enteredMain;
     [STAThread] public static void Main(){
+        enteredMain=System.Diagnostics.Stopwatch.GetTimestamp();
         var args=Environment.GetCommandLineArgs().Skip(1).ToArray();
         if(args.Any(a=>a.StartsWith(RendererFG.FourLaunch,StringComparison.Ordinal))){
             Environment.ExitCode=RendererFG.FourCommand(args,message=>MessageBox.Show(message,"FrameDeck · Lichii 4×"));return;

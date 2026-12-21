@@ -75,7 +75,12 @@ internal static partial class LauncherIndex {
             }
             Products catalog=null;
             if(onlyRoot==null||readArt)Attempt(delegate{catalog=RecompJson<Products>(Path.Combine(home,@"cache\prod\catalog-cache.json"),8388608);});
-            foreach(var group in latest.Values.Where(r=>!r.deleted&&Plain(r.launchExecutable)&&Paths.Equals(r.platform,"Windows"))
+            var active=latest.Values.Where(r=>!r.deleted&&Plain(r.launchExecutable)&&Paths.Equals(r.platform,"Windows")).ToArray();
+            if(onlyRoot!=null){
+                var picked=active.FirstOrDefault(r=>Paths.Equals(Absolute(r.dir),onlyRoot));
+                if(picked==null||active.Count(r=>Paths.Equals(r.artifactId,picked.artifactId))!=1)return;
+            }
+            foreach(var group in active
                 .GroupBy(r=>Absolute(r.dir),Paths)){
                 if(group.Key==null||onlyRoot!=null&&!Paths.Equals(group.Key,onlyRoot))continue;
                 string root=Folder(group.Key);

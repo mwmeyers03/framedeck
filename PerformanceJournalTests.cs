@@ -230,6 +230,35 @@ static class PerformanceJournalTests {
         Check(book.Runs.Count()==64&&book.Runs.Last().Started==Start.AddHours(6),"bounded archive");
         Console.WriteLine("PASS Sessions cross-launch baseline, timing regressions, build change, retention, opt-out, archive limits and competing edits");
     }
+    static void EvidenceContract(){
+        var now=DateTime.UtcNow;
+        foreach(bool counter in new[]{false,true}){
+            var run=new PerformanceRun{Started=now.AddMinutes(-3),First=now.AddMinutes(-2),Last=now.AddMinutes(-1),
+                Counter=counter,Tail=counter?0:18,Factor=4,Count=3,Target=240,Hit=85,Base=59.7,Output=238.8};
+            Action<SessionQuality,string> verify=(expected,label)=>{
+                var report=new CheckReport(run,now).Text;
+                bool ready=expected==SessionQuality.Ready;
+                Check(run.Quality(now)==expected&&run.Eligible==ready,label+" eligibility");
+                Check(report.Contains("Mean game rate")==ready&&report.Contains("Generated FPS, display output and latency"),
+                    label+" redaction and uncertainty");
+                Check(run.Hint(null).Contains("Baseline recorded")==ready,label+" card guidance");
+            };
+            Check(run.Source.Spacing==(counter?5:30)&&new CheckReport(run,now).Text.Contains(run.Source.Label),"source identity");
+            verify(SessionQuality.Ready,"exact observation boundary");
+            run.Mixed=true; verify(SessionQuality.Changed,"changed profile"); run.Mixed=false;
+            run.Last=now.AddHours(1); verify(SessionQuality.Invalid,"clock rollback");
+            run.Last=now.AddMinutes(-1);
+            run.Count=2; verify(SessionQuality.Collecting,"insufficient readings");
+            run.Count=3;
+            run.First=run.Last.AddSeconds(-2*run.Source.Spacing).AddTicks(1);
+            verify(SessionQuality.Invalid,"overlapping observations");
+            run.First=now.AddMinutes(-2);
+            run.Tail=counter?18:0; verify(SessionQuality.Invalid,"wrong tail provenance"); run.Tail=counter?0:18;
+            run.Hit=double.NaN; verify(SessionQuality.Invalid,"invalid hit rate"); run.Hit=85;
+            run.Output=255; verify(counter?SessionQuality.Conflict:SessionQuality.Ready,"counter-only consistency");
+        }
+        Console.WriteLine("PASS Sessions and export share renderer and window evidence checks for clock, setup changes, sample span and rates");
+    }
     static void TestSessionReport(){
         var now=DateTime.UtcNow;
         var r=new PerformanceRun{Started=now.AddMinutes(-3),First=now.AddMinutes(-2),Last=now.AddSeconds(-10),
@@ -260,7 +289,7 @@ static class PerformanceJournalTests {
         var original=CultureInfo.CurrentCulture;
         try{
             System.Threading.Thread.CurrentThread.CurrentCulture=CultureInfo.GetCultureInfo("fr-FR");
-            CounterTest();WindowTest(home);History(home);TestSessionReport();
+            CounterTest();WindowTest(home);History(home);TestSessionReport();EvidenceContract();
         }finally{System.Threading.Thread.CurrentThread.CurrentCulture=original;Directory.Delete(home,true);}
     }
 }
