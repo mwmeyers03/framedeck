@@ -79,11 +79,75 @@ static class SharedScalingTests {
         }
         Console.WriteLine("PASS fallback dry run, disabled and moved rules, schema, competing files and renderer changes");
     }
+    static void ReviewEdits(string home,Game first,Game second,string original,string[] paths){
+        string folder=Directory.CreateDirectory(Path.Combine(home,"review")).FullName;
+        string path=Path.Combine(folder,"settings.xml"),marker=Path.Combine(folder,"skip-"+first.AppId+".txt");
+        File.Copy(original,path);
+        var baseline=File.ReadAllBytes(path);
+        var ls=new Lossless(path);
+        string exe=paths[0];
+        AutoInstall.SaveManual(folder,first,ls,exe,false,delegate{});
+        var prior=File.ReadAllBytes(marker);
+        var edit=new ScalingReview(folder,first,ls,exe,144,true,0);
+        Check(edit.TargetOnly&&edit.Description.Contains("Shared (2 paths)")&&edit.Description.Contains("Individual")&&
+            baseline.SequenceEqual(File.ReadAllBytes(path)),"exact split preview");
+        File.WriteAllText(marker,"external choice");
+        Rejected(edit.BeforeChange,"preference replaced during dialog");
+        File.WriteAllBytes(marker,prior);
+        edit.BeforeChange();ls.EditSelected(first,exe,144);
+        File.WriteAllText(marker,"new hold");
+        Rejected(edit.Commit,"hold changed before commit");
+        Check(File.ReadAllText(marker)=="new hold"&&baseline.SequenceEqual(File.ReadAllBytes(path)),"preserve newer hold");
+        File.WriteAllBytes(marker,prior);
+        ls.Interleave=(name,revert)=>File.WriteAllText(marker,"mid-write hold");
+        Rejected(edit.Commit,"preference changed inside commit");
+        Check(File.ReadAllText(marker)=="mid-write hold"&&baseline.SequenceEqual(File.ReadAllBytes(path)),"newer preference wins under lock");
+        ls.Interleave=null;
+        File.WriteAllBytes(marker,prior);edit.Commit();
+        var saved=File.ReadAllBytes(path);
+        for(int bits=0;bits<32;bits++){
+            bool receipt=(bits&16)!=0,matches=(bits&8)!=0,external=(bits&4)!=0,busy=(bits&2)!=0,proof=(bits&1)!=0;
+            string expected=busy?"BUSY":!receipt?"UNKNOWN":external||!matches?"CONFLICT":proof?"REVIEW":"UNKNOWN";
+            Check(DiagnosticRules.Recovery.Resolve(receipt,matches,external,busy,proof)==expected,"undo evidence "+bits);
+        }
+        Check(DiagnosticRules.Recovery.Resolve(true,true,null,false,true)=="UNKNOWN"&&
+            DiagnosticRules.Recovery.Resolve(true,true,false,null,true)=="UNKNOWN"&&
+            ls.ReviewRecovery(true)=="BUSY"&&edit.UndoIssue()==null,"review only with complete undo evidence");
+        var altered=(byte[])saved.Clone();altered[altered.Length-1]^=1;
+        DateTime stamp=File.GetLastWriteTimeUtc(path);
+        File.WriteAllBytes(path,altered);File.SetLastWriteTimeUtc(path,stamp);
+        Check(ls.ReviewRecovery(false)=="CONFLICT"&&edit.UndoIssue()!=null&&
+            altered.SequenceEqual(File.ReadAllBytes(path)),"read-only undo preview catches same-size same-time drift");
+        File.WriteAllBytes(path,saved);
+        using(var locked=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.None))
+            Check(edit.UndoIssue()!=null,"inaccessible profile holds confirmation");
+        var split=new Lossless(path);
+        Check(split.OwnedTarget(first)==144&&split.OwnedTarget(second)==240&&split.IsShared(second),"exact shared scope");
+        File.AppendAllText(path," ");
+        Check(edit.UndoIssue()!=null,"changed profile holds undo before confirmation");
+        Rejected(edit.Undo,"undo over external XML");
+        Check(File.ReadAllBytes(path).Length==saved.Length+1,"external edit retained");
+        File.WriteAllBytes(path,saved);File.WriteAllText(marker,"newer");
+        Check(edit.UndoIssue()!=null,"changed choice holds undo before confirmation");
+        Rejected(edit.Undo,"undo over external preference");
+        File.WriteAllBytes(marker,prior);
+        var conflict=Path.Combine(first.Root,"optiscaler.ini");
+        File.WriteAllText(conflict,"late");
+        try{Rejected(edit.Undo,"undo with competing generator");}finally{File.Delete(conflict);}
+        Check(saved.SequenceEqual(File.ReadAllBytes(path)),"failed undo preserves saved profile");
+        edit.Undo();
+        Check(baseline.SequenceEqual(File.ReadAllBytes(path))&&prior.SequenceEqual(File.ReadAllBytes(marker)),"restore exact profile");
+        Rejected(edit.Undo,"undo twice");
+        Check(edit.UndoIssue()!=null,"spent receipt is not previewed");
+        Console.WriteLine("PASS  Undo preview verifies profile bytes, choice, availability and recovery evidence");
+        Console.WriteLine("PASS shared preview, preference races, target undo, competing generator and external edits");
+    }
     internal static void Run(string home,Game first,Game second,string original){
         string file=Path.Combine(home,"shared-custom.xml");
         var xml=XDocument.Load(original);
         var group=Group(xml);
         var paths=group.Element("Path").Value.Split(';');
+        ReviewEdits(home,first,second,original,paths);
         var v4=new XDocument(xml);
         foreach(var p in v4.Descendants("Profile"))p.SetElementValue("FrameGeneration","LSFG4");
         Group(v4).SetElementValue("LSFGSize","BALANCED");

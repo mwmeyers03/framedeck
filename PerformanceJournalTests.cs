@@ -230,12 +230,37 @@ static class PerformanceJournalTests {
         Check(book.Runs.Count()==64&&book.Runs.Last().Started==Start.AddHours(6),"bounded archive");
         Console.WriteLine("PASS Sessions cross-launch baseline, timing regressions, build change, retention, opt-out, archive limits and competing edits");
     }
+    static void TestSessionReport(){
+        var now=DateTime.UtcNow;
+        var r=new PerformanceRun{Started=now.AddMinutes(-3),First=now.AddMinutes(-2),Last=now.AddSeconds(-10),
+            Count=3,Base=59.75,Output=118.25,Factor=2,Target=120,Tail=21.25,
+            GameKey="secret-id",Scope="secret-scope",Launch="secret-launch"};
+        var report=new CheckReport(r,now);
+        Check(report.Text.Contains("Mean of presentation medians")&&report.Text.Contains("3 samples over 110 s")&&
+            report.Text.Contains("Mean window P99")&&report.Text.Contains("59.")&&!report.Text.Contains("secret")&&
+            report.Text.Contains("latency    unknown"),"session report excludes identifiers and uses invariant numbers");
+        r.Mixed=true;
+        Check(!new CheckReport(r,now).Text.Contains("59.")&&report.Text.Contains("59."),"mixed report refused and preview immutable");
+        r.Mixed=false;r.Count=2;
+        Check(!new CheckReport(r,now).Text.Contains("59."),"short sessions cannot imply output");
+        r.Count=3;r.Counter=true;r.Tail=0;r.Output=119.5;
+        var pair=new CheckReport(r,now);
+        Check(pair.Text.Contains("Mean renderer rate")&&!pair.Text.Contains("P99")&&!pair.Text.Contains("secret"),
+            "renderer counter labels and redaction");
+        r.Output=15;
+        Check(!new CheckReport(r,now).Text.Contains("Mean renderer"),"conflicting counter withheld");
+        r.Output=119.5;
+        Check(!new CheckReport(r,now.AddHours(-1)).Text.Contains("Mean renderer"),"clock skew");
+        r.Base=Double.NaN;
+        Check(!new CheckReport(r,now).Text.Contains("Mean renderer"),"non-finite session evidence");
+        Console.WriteLine("PASS redacted history, mixed profiles, insufficient samples, counter conflict, clock skew and stable preview");
+    }
     internal static void Run(){
         string home=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"FrameDeck-Journal-"+Guid.NewGuid().ToString("N"))).FullName;
         var original=CultureInfo.CurrentCulture;
         try{
             System.Threading.Thread.CurrentThread.CurrentCulture=CultureInfo.GetCultureInfo("fr-FR");
-            CounterTest();WindowTest(home);History(home);
+            CounterTest();WindowTest(home);History(home);TestSessionReport();
         }finally{System.Threading.Thread.CurrentThread.CurrentCulture=original;Directory.Delete(home,true);}
     }
 }

@@ -13,8 +13,8 @@ using Ui=System.Windows.Controls;
 // Keep every layer opaque and dark when WinForms or WPF recreates a surface.
 // The outer form alone does not control the background of the child HWND.
 static class StudioSurface {
-    internal static readonly System.Drawing.Color Back=System.Drawing.Color.FromArgb(12,14,20);
-    internal static readonly Color Clear=Color.FromRgb(12,14,20);
+    internal static readonly System.Drawing.Color Back=System.Drawing.Color.FromArgb(16,17,28);
+    internal static readonly Color Clear=Color.FromRgb(16,17,28);
     internal static Forms.Integration.ElementHost Create(Grid content){
         PresentationSource.AddSourceChangedHandler(content,delegate(object sender,SourceChangedEventArgs e){
             var source=e.NewSource as System.Windows.Interop.HwndSource;

@@ -5,49 +5,49 @@ using System.Linq;
 using System.Xml.Linq;
 
 partial class Lossless {
-    // The single expanded shared group contains only exact, distinct paths.
-    // Keep *all* other rules, including overlaps and custom window filters,
-    // in their original order. No filesystem lookups are made by the index.
-    sealed class SharedIndex {
-        sealed class Member {
+    // Only index exact absolute filters. Every free-form filter still
+    // participates, as does a matching title even at an obsolete path.
+    // Merge by XML order so nested roots and competing rules retain priority.
+    sealed class RuleIndex {
+        sealed class Row {
             internal string Path;
             internal int Order;
-            internal XElement Row;
+            internal XElement Profile;
         }
-        readonly XElement[] before,after;
-        readonly Member[] sorted;
         static readonly StringComparer Paths=StringComparer.OrdinalIgnoreCase;
-        internal SharedIndex(XElement[] rows,int first,int count){
-            before=rows.Take(first).ToArray();
-            after=rows.Skip(first+count).ToArray();
-            sorted=rows.Skip(first).Take(count).Select((row,i)=>new Member{
-                Row=row,Order=i,Path=Value(row,"Path")
-            }).OrderBy(m=>m.Path,Paths).ToArray();
+        readonly Row[] exact;
+        readonly List<Row> other=new List<Row>();
+        readonly ILookup<string,Row> titles;
+        internal RuleIndex(XElement[] profiles){
+            var paths=new List<Row>();
+            for(int i=0;i<profiles.Length;i++){
+                var row=new Row{Profile=profiles[i],Path=Value(profiles[i],"Path"),Order=i};
+                if(ExactFile(row.Path))paths.Add(row);else other.Add(row);
+            }
+            exact=paths.OrderBy(r=>r.Path,Paths).ToArray();
+            titles=exact.ToLookup(r=>Value(r.Profile,"Title"),Paths);
         }
-        internal IEnumerable<XElement> Select(string root){
-            foreach(var row in before)yield return row;
+        internal IEnumerable<XElement> Select(string root,string title){
             var prefix=root.TrimEnd('\\')+"\\";
-            int lo=0,hi=sorted.Length;
+            int lo=0,hi=exact.Length;
             while(lo<hi){
                 int mid=(lo+hi)/2;
-                if(Paths.Compare(sorted[mid].Path,prefix)<0)lo=mid+1;
+                if(Paths.Compare(exact[mid].Path,prefix)<0)lo=mid+1;
                 else hi=mid;
             }
-            int end=lo;
-            while(end<sorted.Length&&sorted[end].Path.StartsWith(prefix,StringComparison.OrdinalIgnoreCase))end++;
-            if(end==lo+1)yield return sorted[lo].Row;
-            else if(end>lo){
-                // Nested games and several renderers under one root must not
-                // change which filter wins when sorted for lookup.
-                var matches=new Member[end-lo];
-                Array.Copy(sorted,lo,matches,0,matches.Length);
-                foreach(var m in matches.OrderBy(x=>x.Order))yield return m.Row;
-            }
-            foreach(var row in after)yield return row;
+            var matches=new List<Row>(other);
+            for(int i=lo;i<exact.Length&&InRoot(exact[i].Path,root);i++)matches.Add(exact[i]);
+            foreach(var row in titles[title])if(!InRoot(row.Path,root))matches.Add(row);
+            matches.Sort((a,b)=>a.Order.CompareTo(b.Order));
+            foreach(var row in matches)yield return row.Profile;
         }
     }
-    SharedIndex index;
+    RuleIndex index;
     bool survey;
+    internal bool WouldGroup(IEnumerable<Game> games,int target){
+        if(!survey)throw new InvalidOperationException("Grouping preview requires a read-only survey.");
+        return new Lossless(path,initial).GroupIdentical(games,target)>0;
+    }
     internal static Lossless Survey(string file){return Survey(file,ReadSettings(file));}
     static Lossless Survey(string file,byte[] bytes){
         var view=new Lossless(file,bytes);
@@ -55,11 +55,7 @@ partial class Lossless {
         view.doc.Changing+=delegate{throw new InvalidOperationException("An inspection snapshot cannot be edited.");};
         if(!view.sharedBlocked){
             var rows=view.profiles.Elements("Profile").Skip(1).ToArray();
-            int first=Array.FindIndex(rows,Shared);
-            if(first>=0){
-                int count=rows.Skip(first).TakeWhile(Shared).Count();
-                if(count>=8)view.index=new SharedIndex(rows,first,count);
-            }
+            if(rows.Length>=8)view.index=new RuleIndex(rows);
         }
         return view;
     }
@@ -70,15 +66,22 @@ partial class Lossless {
             game.Name!=null&&game.Name.Contains("\\")||
             game.Exe!=null&&!InRoot(game.Exe,game.Root)||extra!=null&&!InRoot(extra,game.Root))
             return profiles.Elements("Profile").Skip(1);
-        return index.Select(game.Root);
+        return index.Select(game.Root,Title(game));
     }
 
+    internal bool SmallSurvey {get{return survey&&initial.Length<=262144&&!sharedBlocked&&SurveyCache.SmallTree(doc);}}
+    // Capture once, then give each inventory reader its own XML and index.
+    // No second disk read, mutable survey or saved permission crosses threads.
+    internal Func<Lossless> SurveyFactory(){
+        if(!SmallSurvey)throw new InvalidOperationException("Expected a small inventory survey.");
+        return ()=>Survey(path,initial);
+    }
     // Private to one inventory worker. Re-read the actual bytes under the
     // normal path, size and sharing checks on every pass. Cache no games,
     // renderer evidence, choices, launch permission or repair decisions.
     internal sealed class SurveyCache {
         Lossless last;
-        static bool SmallTree(XDocument document){
+        internal static bool SmallTree(XDocument document){
             int remaining=32768;
             foreach(var node in document.DescendantNodes()){
                 if(--remaining<0)return false;
@@ -94,7 +97,7 @@ partial class Lossless {
             var bytes=ReadSettings(file);
             if(previous!=null&&previous.path==file&&previous.initial.SequenceEqual(bytes))return last=previous;
             var value=Survey(file,bytes);
-            if(bytes.Length<=262144&&!value.sharedBlocked&&SmallTree(value.doc))
+            if(value.SmallSurvey)
                 last=value;
             return value;
         }

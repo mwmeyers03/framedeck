@@ -5,8 +5,8 @@ using System.Linq;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
-using System.Security.Cryptography;
 using System.Text;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -39,6 +39,7 @@ partial class Game {
         return OtherGenerator&&Dir!=null&&SamePath(singleGenerator,At("rtx-encore.jsonc"));
     }}
     public void ReadProfile(Lossless ls){
+        RuleChanged=false;
         External=ls==null?"":ls.ProfileLabel(this);
         Scaling=External==""||Deferred?null:ls.InspectLink(this);
     }
@@ -71,6 +72,62 @@ partial class Game {
     internal static bool ProtectionPath(string relative){
         return relative.ToLowerInvariant().Split('\\','/').Any(ProtectionMarker);
     }
+    // A scan needs a name and attributes, not a FileSystemInfo object and
+    // normalized absolute path for every texture, sound and workshop file.
+    // Keep the managed path for extended paths and unusual providers.
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+    static extern IntPtr FindFirstFileEx(string path,int level,IntPtr data,int search,IntPtr filter,int flags);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+    static extern bool FindNextFile(IntPtr handle,IntPtr data);
+    [DllImport("kernel32.dll")]
+    static extern bool FindClose(IntPtr handle);
+    static void FolderError(int error){
+        throw new IOException("Game folder enumeration failed.",unchecked((int)0x80070000)|error);
+    }
+    void Visit(string path,string name,FileAttributes flags,Queue<string> todo){
+        string n=name.ToLowerInvariant();
+        if(ProtectionMarker(n))Blocked=true;
+        if(n.EndsWith(".dll",StringComparison.Ordinal)||n.EndsWith(".exe",StringComparison.Ordinal)||
+            n=="framedeck-encore.txt"||n=="optiscaler.ini"||n=="dlssg_sm86.ini"||n=="rtx-encore.jsonc"||n=="dlssg_to_fsr3.ini"){
+            string file=Path.Combine(path,name);
+            Collect(n,file);
+            if(n=="lsfg.dll"||n=="dlssg_to_fsr3.dll"||n=="optiscaler.dll"||n=="optiscaler.ini"||n=="dlssg_sm86.ini"||n=="rtx-encore.jsonc"||n=="dlssg_to_fsr3.ini"){
+                singleGenerator=OtherGenerator?null:file;
+                OtherGenerator=true;
+            }
+            if(n.EndsWith("-win64-shipping.exe")&&!n.Contains("server")&&(flags&(FileAttributes.Directory|FileAttributes.ReparsePoint))==0)Shipping.Add(file);
+            if(n=="nvngx_dlssg.dll")FoundFG=true;
+            if(n=="nvngx_dlss.dll")FoundSR=true;
+        }
+        if((flags&FileAttributes.Directory)==0||n.StartsWith("framedeck-off-")||n.StartsWith(".framedeck-")||n=="dlssg_sm86")return;
+        if((flags&(FileAttributes.ReparsePoint|FileAttributes.Offline))!=0){Incomplete=true;return;}
+        todo.Enqueue(Path.Combine(path,name));
+    }
+    void ReadFolder(string path,IntPtr data,Queue<string> todo){
+        if(path.Length<245&&path.Length>2&&path[1]==':'&&path[2]=='\\'){
+            var handle=FindFirstFileEx(Path.Combine(path,"*"),1,data,0,IntPtr.Zero,0);
+            if(handle!=new IntPtr(-1)){
+                try{
+                    do{
+                        // WIN32_FIND_DATAW starts with dwFileAttributes. The
+                        // fixed-size cFileName array begins after 44 bytes.
+                        var name=Marshal.PtrToStringUni(IntPtr.Add(data,44));
+                        if(name=="."||name=="..")continue;
+                        if(name.Length==0||name.EndsWith(".",StringComparison.Ordinal)||name.EndsWith(" ",StringComparison.Ordinal)){
+                            Incomplete=true;continue;
+                        }
+                        Visit(path,name,(FileAttributes)Marshal.ReadInt32(data),todo);
+                    }while(FindNextFile(handle,data));
+                    int end=Marshal.GetLastWin32Error();
+                    if(end!=18)FolderError(end);
+                }finally{FindClose(handle);}
+                return;
+            }
+            int error=Marshal.GetLastWin32Error();
+            if(error!=2&&error!=87&&error!=50)FolderError(error);
+        }
+        foreach(var item in new DirectoryInfo(path).EnumerateFileSystemInfos())Visit(path,item.Name,item.Attributes,todo);
+    }
     void Probe(){
         StartProbe();Shipping.Clear();OtherGenerator=false;singleGenerator=null;
         FoundFG=FoundSR=Incomplete=Blocked=false;
@@ -78,30 +135,15 @@ partial class Game {
         CheckPath(Root);
         if(Recomp){ProbeRecomp();return;}
         var todo=new Queue<string>();todo.Enqueue(Root);int visited=0;
-        while(todo.Count!=0){
-            if(++visited>8000){Incomplete=true;break;}
-            string path=todo.Dequeue();
-            try{
-                foreach(var item in new DirectoryInfo(path).EnumerateFileSystemInfos()){
-                    string file=item.FullName;
-                    string n=Path.GetFileName(file).ToLowerInvariant();
-                    if(ProtectionMarker(n))Blocked=true;
-                    Collect(n,file);
-                    if(n=="lsfg.dll"||n=="dlssg_to_fsr3.dll"||n=="optiscaler.dll"||n=="optiscaler.ini"||n=="dlssg_sm86.ini"||n=="rtx-encore.jsonc"||n=="dlssg_to_fsr3.ini"){
-                        singleGenerator=OtherGenerator?null:file;
-                        OtherGenerator=true;
-                    }
-                    if(n.EndsWith("-win64-shipping.exe")&&!n.Contains("server")&&(item.Attributes&(FileAttributes.Directory|FileAttributes.ReparsePoint))==0)Shipping.Add(file);
-                    if(n=="nvngx_dlssg.dll")FoundFG=true;
-                    if(n=="nvngx_dlss.dll")FoundSR=true;
-                    if(n.StartsWith("framedeck-off-")||n.StartsWith(".framedeck-")||n=="dlssg_sm86")continue;
-                    var flags=item.Attributes;
-                    if((flags&FileAttributes.Directory)==0)continue;
-                    if((flags&(FileAttributes.ReparsePoint|FileAttributes.Offline))!=0){Incomplete=true;continue;}
-                    todo.Enqueue(file);
-                }
-            }catch(Exception ex){if(DiskFault(ex))throw;Incomplete=true;}
-        }
+        IntPtr data=Marshal.AllocHGlobal(592); // sizeof(WIN32_FIND_DATAW)
+        try{
+            while(todo.Count!=0){
+                if(++visited>8000){Incomplete=true;break;}
+                string path=todo.Dequeue();
+                try{ReadFolder(path,data,todo);}
+                catch(Exception ex){if(DiskFault(ex))throw;Incomplete=true;}
+            }
+        }finally{Marshal.FreeHGlobal(data);}
         if(Launcher!=null)ResolveLauncher();
         try{DiscoverEncore();}finally{RecoverMarker();}
         BindRenderer();
@@ -160,6 +202,7 @@ partial class Game {
             Validate(false);Ready=true;
             Reason=AppId=="3768760"?"Offline campaign only after initial online setup. Avoid online features. Start with 2x.":"Single-player with offline metadata and native FG files. Check the Dynamic compatibility result below.";
         }catch(Exception ex){
+            if(ex is UnauthorizedAccessException||ex is System.Security.SecurityException)Incomplete=true;
             if(DiskFault(ex)){if(stopOnDiskFault)throw;Incomplete=true;Ready=CanChange=false;}
             // Retain the marker for recovery, but never treat it alone as
             // a verified installation or offer trials against this payload.
@@ -253,7 +296,7 @@ static class Package {
     const string LoaderHash="8363E97250F1F4345CBF3E75344A5508262C9BBAFEA5AD7A7F0E2ED97742369A";
     const string Data="dlssg_sm86",Ini="dlssg_sm86.ini",Loader="version.dll",Stamp=@"dlssg_sm86\framedeck.txt";
     static readonly string[] payload={"backend/sm86_backend.dll","kernels/fg_kernels.dll","runtime/nvngx_dlssg.dll","xefg/xefg_kernels.dll","sr/nvngx_dlss.dll","sr/sr_kernels.dll"};
-    static string Hash(Stream s){using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(s)).Replace("-","");}
+    static string Hash(Stream s){return RuntimeSet.Sum(s);}
     static string Hash(string p){using(var s=File.OpenRead(p))return Hash(s);}
     public static bool Managed(Game g){return g!=null&&g.Dir!=null&&!g.Deferred&&File.Exists(g.At(Stamp))&&File.Exists(g.At(Loader));}
     static void Save(string p,string content){using(var f=new FileStream(p,FileMode.CreateNew))using(var w=new StreamWriter(f,Encoding.ASCII))w.Write(content);}

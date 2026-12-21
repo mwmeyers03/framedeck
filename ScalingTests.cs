@@ -153,6 +153,82 @@ static class ScalingTests {
         Console.WriteLine("PASS external Auto Scale for protected games, consent, overlap, held and native FG exclusions");
         Console.WriteLine("PASS explicit external-only 240 FPS profile, loader preservation and no automatic protected launch");
     }
+    static void QuietLaunch(string parent){
+        Check(QuietWindow.IsMain("Lossless Scaling","HwndWrapper[LosslessScaling.exe;;sample]")&&
+            QuietWindow.IsMain("Lossless Scaling","HwndWrapper[LosslessScaling;;sample]")&&
+            !QuietWindow.IsMain("Error","HwndWrapper[LosslessScaling.exe;;sample]")&&
+            !QuietWindow.IsMain("Lossless Scaling","#32770")&&
+            !QuietWindow.IsMain("Lossless Scaling","HwndWrapper[LosslessScalingHelper.exe;;sample]")&&
+            QuietWindow.CatchUp(22)&&!QuietWindow.CatchUp(100)&&!QuietWindow.CatchUp(-1)&&
+            QuietWindow.Timely(1450,2)&&!QuietWindow.Timely(4000,0)&&!QuietWindow.Timely(1500,500),
+            "startup-only main window, late events and dialogs excluded");
+        string home=Directory.CreateDirectory(Path.Combine(parent,"quiet")).FullName;
+        string exe=Path.Combine(home,@"Lossless Scaling\LosslessScaling.exe");
+        string entry="\""+exe+"\" -StartMinimized";
+        var preference=Path.Combine(home,"lsfg-background-only-v1.txt");
+        Check(ScalingApp.QuietOnly(home)&&!File.Exists(preference),"silent by default without saving anything");
+        Check(ScalingApp.Plan(exe,entry,ScalingApp.QuietOnly(home)),"automatic FG stays enabled with a verified command");
+        Check(ScalingApp.StartupRequest(home,false,false)==ScalingApp.Launch.None&&
+            ScalingApp.StartupRequest(home,false,true)==ScalingApp.Launch.Manual&&
+            ScalingApp.StartupRequest(home,true,true)==ScalingApp.Launch.None,"only an explicit click bypasses quiet startup");
+        Directory.CreateDirectory(Path.GetDirectoryName(exe));
+        File.WriteAllText(exe,"fixture only");
+        var identity=SettingsSweep.Identity(exe);
+        var restart=Router.Session.RestartPlan(exe,identity,true,entry,ScalingApp.QuietOnly(home));
+        Check(restart.Arguments=="-StartMinimized"&&!restart.UseShellExecute&&
+            restart.WindowStyle==System.Diagnostics.ProcessWindowStyle.Minimized,"quiet maintenance restart");
+        try{Router.Session.RestartPlan(exe,identity,false,null,true);throw new Exception("unverified automatic restart");}catch(IOException){}
+        File.AppendAllText(exe," changed");
+        try{Router.Session.RestartPlan(exe,identity,true,entry,true);throw new Exception("changed helper");}catch(IOException){}
+        AdaptiveCoverage.Set(home,true);
+        Check(!ScalingApp.AtStartup(home,false),"profile consent never requests startup");
+        ScalingApp.Set(home,true);
+        Check(ScalingApp.AtStartup(home,false)&&!ScalingApp.AtStartup(home,true),"explicit consent and disk stop");
+        Check(ScalingApp.StartupRequest(home,false,false)==ScalingApp.Launch.Background,"old startup opt-in never grants visible launch");
+        File.WriteAllText(preference,"Only launch a matched helper minimized v1");
+        Check(ScalingApp.QuietOnly(home),"build 149 quiet hold");
+        File.WriteAllText(preference,"old unknown preference");
+        try{ScalingApp.SetQuietOnly(home,false);throw new Exception("overrode unknown hold");}catch(IOException){}
+        Check(File.ReadAllText(preference)=="old unknown preference"&&ScalingApp.QuietOnly(home),"unknown preference retained");
+        File.Delete(preference);
+        ScalingApp.Set(home,false);
+        Check(AdaptiveCoverage.Enabled(home)&&!ScalingApp.AtStartup(home,false),"independent profile consent retained");
+        Check(!ScalingApp.Plan(exe,null,false)&&ScalingApp.Plan(exe,entry,false),"Steam compatibility and minimized preference");
+        var start=ScalingApp.Minimized(exe);
+        Check(!start.UseShellExecute&&start.FileName==exe&&start.WorkingDirectory==Path.GetDirectoryName(exe)&&
+            start.Arguments=="-StartMinimized"&&start.WindowStyle==System.Diagnostics.ProcessWindowStyle.Minimized,"literal quiet launch");
+        Check(QuietWindow.Command(start)==entry,"native first-show command");
+        start.Arguments+=" --extra";
+        try{QuietWindow.Command(start);throw new Exception("accepted extra flags");}catch(IOException){}
+        start=ScalingApp.Minimized(exe);start.WorkingDirectory=parent;
+        try{QuietWindow.Command(start);throw new Exception("accepted working directory drift");}catch(IOException){}
+        Console.WriteLine("PASS direct minimized command rejects flag and working-directory drift");
+        ScalingApp.SetQuietOnly(home,true);
+        Check(ScalingApp.QuietOnly(home)&&ScalingApp.Plan(exe,entry,true)&&!ScalingApp.Enabled(home),"quiet-only independent");
+        foreach(string stale in new[]{null,"",entry+" -extra",entry.Replace("LosslessScaling.exe","Other.exe"),entry.Replace("-StartMinimized","")}){
+            try{ScalingApp.Plan(exe,stale,true);throw new Exception("visible fallback during hold");}catch(IOException){}
+        }
+        try{ScalingApp.Plan(exe,entry+" -extra",false);throw new Exception("changed registration");}catch(IOException){}
+        Check(!ScalingApp.Registered(null,entry)&&!ScalingApp.Registered(exe+"x",entry),"missing or untrusted helper");
+        ScalingApp.SetQuietOnly(home,false);
+        Check(!ScalingApp.QuietOnly(home)&&AdaptiveCoverage.Enabled(home),"restore without altering coverage");
+        using(File.Open(preference,FileMode.Open,FileAccess.ReadWrite,FileShare.None)){
+            Check(ScalingApp.QuietOnly(home),"locked fallback permission fails closed");
+        }
+        ScalingApp.Set(home,true);
+        Check(ScalingApp.StartupRequest(home,false,false)==ScalingApp.Launch.Steam,"explicit visible exception");
+        ScalingApp.SetQuietOnly(home,true);
+        Check(ScalingApp.QuietOnly(home)&&!File.Exists(preference)&&ScalingApp.StartupRequest(home,false,false)==ScalingApp.Launch.Background,
+            "restoring default removes only the visible exception");
+        ScalingApp.Set(home,false);
+        Console.WriteLine("PASS background only by default, automatic FG, manual clicks, startup migration, locked consent and restart drift");
+        var s=new ScalingSession();var now=DateTime.UtcNow;
+        s.Sent(now,true);
+        Check(s.Message.Contains("minimized")&&!s.Due(now.AddSeconds(46)),"no delayed retry");
+        s.Observe(now,true);s.Observe(now.AddSeconds(1),false);
+        Check(!s.Due(now.AddDays(1))&&s.Message.Contains("stay closed"),"manual close respected");
+        Console.WriteLine("PASS minimized helper command, independent startup, stale paths, strict fallback hold and manual close");
+    }
     internal static void Run(){
         var now=DateTime.UtcNow;
         var session=new ScalingSession();
@@ -171,6 +247,7 @@ static class ScalingTests {
         string previous=RuntimeSet.Home,home=Path.Combine(Path.GetTempPath(),"fds-"+Guid.NewGuid().ToString("N").Substring(0,14));
         try{
             RuntimeSet.Home=home;
+            QuietLaunch(home);
             Check(!ScalingApp.Enabled(home)&&ScalingApp.Uri=="steam://rungameid/993090","independent startup defaults off");
             ScalingApp.Set(home,true);
             Check(ScalingApp.Enabled(home),"standalone startup with no watch or game");
@@ -204,6 +281,20 @@ static class ScalingTests {
             var doc=new XDocument(new XElement("Settings",list));
             Func<bool> ready=delegate{doc.Save(file);g.ReadProfile(new Lossless(file));return g.Scaling!=null&&g.Scaling.Ready;};
             Check(ready()&&g.Exe==null&&g.Scaling.File==exe&&g.Scaling.Target==240,"Steam manifest without learned EXE");
+            var rule=new RuleAudit(g);
+            Action audit=()=>RuleAudit.Read(file,new[]{rule},System.Threading.CancellationToken.None);
+            var original=File.ReadAllBytes(file);
+            audit();
+            Check(rule.Match&&original.SequenceEqual(File.ReadAllBytes(file)),"read-only rule audit");
+            var modified=File.GetLastWriteTimeUtc(file);
+            profile.Element("LSFG3Target").Value="144";doc.Save(file);File.SetLastWriteTimeUtc(file,modified);audit();
+            Check(!rule.Match,"same timestamp changed target");
+            profile.Element("LSFG3Target").Value="240";doc.Save(file);
+            using(File.Open(file,FileMode.Open,FileAccess.ReadWrite,FileShare.None)){
+                try{audit();throw new Exception("locked XML should refuse");}catch(IOException){}
+            }
+            audit();Check(rule.Match,"rule recheck recovery");
+            Console.WriteLine("PASS read-only LSFG audit, preserved XML, same-time target drift, exclusive writer and recovery");
             ScalingChoiceTests.Run(home,g,file,exe);
             var first=g.Scaling;
             DiscoveryTests.Manifest(manifest,"16","6");

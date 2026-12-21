@@ -17,6 +17,11 @@ sealed partial class InstallWatch {
     internal HashSet<string> Done=new HashSet<string>();
     internal string Status="Waiting for new Steam games.";
     readonly HashSet<string> prior=new HashSet<string>();
+    internal bool AwaitingConfirmation {get;private set;}
+    internal DateTime ConfirmationDue(DateTime now,DateTime scheduled,bool occupied){
+        var sooner=now.AddSeconds(4);
+        return AwaitingConfirmation&&!occupied&&scheduled>sooner?sooner:scheduled;
+    }
     readonly Dictionary<string,int> attempts=new Dictionary<string,int>();
     readonly Dictionary<string,DateTime> backoff=new Dictionary<string,DateTime>();
     internal bool HasDeferred {get{return backoff.Count!=0;}}
@@ -181,6 +186,7 @@ sealed partial class InstallWatch {
             else surveyCache.Clear();
         }catch(Exception ex){surveyCache.Clear();if(Game.DiskFault(ex))throw;}
         var next=new Dictionary<string,HealthRepair>();
+        var pendingProof=new Dictionary<string,HealthRepair>();
         repairs.Clear();
         bool revisit=consent!=null&&consent.Full&&(!consent.External||sweep.Automatic);
         if(inventory!=null)foreach(var g in inventory){
@@ -196,13 +202,13 @@ sealed partial class InstallWatch {
             if(!Done.Contains(key)||backoff.ContainsKey(key))continue;
             if(profiles!=null){
                 try{
-                    var plan=HealthRepair.Plan(home,this,g,Hardware.Current,profiles,sweep.Automatic,choice=>{
+                    var plan=HealthRepair.Candidate(home,this,g,Hardware.Current,profiles,sweep.Automatic,choice=>{
                         // A shared rule can outlive a preference change. Refresh
                         // Health even when a conflict prevents any repair.
                         if(PreferenceAudit.Eligible(g)&&!choice.Same(g.Preference))
                             findings[key]=WatchNotice.SettingsChanged;
                     });
-                    if(ConfirmRepair(key,plan,next)&&prior.Contains(key)){
+                    if(ConfirmRepair(key,plan,next,pendingProof)&&prior.Contains(key)){
                         missed.Add(key);
                         continue;
                     }
@@ -216,10 +222,17 @@ sealed partial class InstallWatch {
             if(revisit&&prior.Contains(key)&&Revisit(home,g,findings,sweep))
                 missed.Add(key);
         }
+        ObserveOne(pendingProof,next,inventory,findings);
         observations=next;
         var due=valid.Where(x=>prior.Contains(x.Key)&&!backoff.ContainsKey(x.Key)&&(!Done.Contains(x.Key)||missed.Contains(x.Key)||
             inventory!=null&&x.Launcher!=null&&x.Launcher.Store=="RecompLauncher"&&
             !inventory.Any(g=>g.Recomp&&g.Install.Key==x.Key))).ToList();
+        // Only expedite a fresh, unambiguous build's second observation.
+        // Keep retry deadlines, completed installs and unstable duplicates out.
+        AwaitingConfirmation=keys.Any(k=>!prior.Contains(k)&&!Done.Contains(k)&&!backoff.ContainsKey(k))||
+            revisit&&sweep.Automatic&&inventory!=null&&inventory.Any(g=>g.Install!=null&&g.FGState==FgSetting.Ready&&
+                keys.Contains(g.Install.Key)&&!prior.Contains(g.Install.Key)&&!backoff.ContainsKey(g.Install.Key)&&
+                !g.FGEditsPaused&&!g.TuningPaused&&Includes(g)&&!AutoInstall.Held(home,g));
         prior.Clear();prior.UnionWith(keys);
         LastSweep=sweep;
         Publish(due,findings);
@@ -371,6 +384,11 @@ sealed partial class InstallWatch {
             }
         }catch(Exception ex){
             if(Game.DiskFault(ex))throw;
+            // A failed commit needs a fresh observation, including after a
+            // content mismatch that kept the same file ID and timestamps.
+            HealthRepair failed;
+            if(repairs.TryGetValue(key,out failed)&&failed.Action!=HealthRepair.Kind.MissingRule)
+                observations.Remove(key);
             retry=true;message=ex.Message;update=null;
         }
         if(update!=null)update.Watched=false;

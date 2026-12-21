@@ -14,6 +14,12 @@ static class MonitorHealthTests {
     static void Check(bool result,string label){if(!result)throw new Exception("Game watch: "+label);}
     internal static void Run(){
         Check(System.Diagnostics.FileVersionInfo.GetVersionInfo(typeof(Deck).Assembly.Location).FileBuildPart==Deck.BuildNumber,"release version metadata matches monitor");
+        var metadata=FileVersionInfo.GetVersionInfo(typeof(Deck).Assembly.Location);
+        Check(metadata.ProductVersion==Deck.ProductRelease&&typeof(Deck).Assembly.GetName().Version.ToString(3)==Deck.ProductRelease&&
+            metadata.FileVersion==new Version(Deck.ProductRelease).ToString(2)+"."+Deck.BuildNumber+".0"&&
+            Deck.ReleaseLabel=="FrameDeck "+Deck.ProductRelease&&Deck.FileIdentity==Deck.ReleaseLabel+" · build "+Deck.BuildNumber&&
+            metadata.Comments==Deck.FileIdentity,"Explorer, assembly, displayed version and upgrade counter agree");
+        Console.WriteLine("PASS product, assembly, file version and installer build identity");
         var linked=new Game{Scaling=new ScalingLink{File="game.exe"}};
         Check(Deck.HealthMatch(linked,15)&&!Deck.HealthMatch(linked,14),"matched filter");
         linked.Scaling.NeedsProof=true;

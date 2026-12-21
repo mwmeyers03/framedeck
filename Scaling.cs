@@ -12,6 +12,7 @@ static class ScalingApp {
     const string Consent="open-lossless-at-start-v1.txt";
     const string Choice="Steam 993090 on FrameDeck startup v1";
     internal static bool Enabled(string folder){return Enabled(folder,Consent,Choice);}
+    internal static bool AtStartup(string home,bool stopped){return !stopped&&Enabled(home);}
     internal static bool Enabled(string folder,string name,string value){
         string path=Path.Combine(folder,name);
         return LauncherIndex.Check(path,false)&&SteamInstall.Regular(path)&&new FileInfo(path).Length<=128&&File.ReadAllText(path)==value;
@@ -35,11 +36,83 @@ static class ScalingApp {
             else File.Move(temp,path);
         }finally{if(File.Exists(temp))File.Delete(temp);}
     }
+    const string Quiet="lsfg-background-only-v1.txt";
+    const string QuietChoice="Only launch a matched helper minimized v1";
+    // Build 149 wrote a hold for On and no file for Off. Neither grants
+    // visible startup. Only explicit consent in the current format does.
+    const string AllowWindow="Allow automatic Steam window fallback v2";
+    internal static bool QuietOnly(string home){
+        try{return !Enabled(home,Quiet,AllowWindow);}
+        catch(IOException ex){if(Game.DiskFault(ex))throw;return true;}
+        catch(UnauthorizedAccessException){return true;}
+    }
+    internal static void SetQuietOnly(string home,bool enable){
+        if(enable==QuietOnly(home))return;
+        if(!enable){
+            try{
+                File.GetAttributes(Path.Combine(home,Quiet));
+                if(!Enabled(home,Quiet,QuietChoice))throw new IOException("Unknown Lossless Scaling preference. Background only stays on.");
+            }catch(FileNotFoundException){}catch(DirectoryNotFoundException){}
+        }
+        Set(home,!enable,Quiet,AllowWindow);
+    }
+    internal enum Launch { None, Manual, Background, Steam }
+    internal static Launch StartupRequest(string home,bool stopped,bool queuedClick){
+        if(stopped)return Launch.None;
+        if(queuedClick)return Launch.Manual;
+        if(!AtStartup(home,false))return Launch.None;
+        return QuietOnly(home)?Launch.Background:Launch.Steam;
+    }
+    internal static string Registration(){
+#if FRAMEDECK_TEST
+        return null;
+#else
+        using(var key=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run",false)){
+            var value=key==null?null:key.GetValue("LosslessScaling",null,Microsoft.Win32.RegistryValueOptions.DoNotExpandEnvironmentNames);
+            return value==null?null:value as string??"";
+        }
+#endif
+    }
+    // The Run value is only corroboration. Never execute or parse its command.
+    // Use the revalidated Steam installation and a fixed, argument-free path.
+    internal static bool Registered(string file,string value){
+        return !String.IsNullOrEmpty(file)&&file.Length>3&&file[1]==':'&&file[2]=='\\'&&
+            file.EndsWith(@"\Lossless Scaling\LosslessScaling.exe",StringComparison.OrdinalIgnoreCase)&&
+            file.IndexOfAny(new[]{'"','\r','\n','%'})<0&&Path.GetFullPath(file)==file&&
+            String.Equals(value,"\""+file+"\" -StartMinimized",StringComparison.OrdinalIgnoreCase);
+    }
+    internal static ProcessStartInfo Minimized(string file){
+        return new ProcessStartInfo(file,"-StartMinimized"){UseShellExecute=false,
+            WorkingDirectory=Path.GetDirectoryName(file),WindowStyle=ProcessWindowStyle.Minimized};
+    }
+    internal static bool Plan(string file,string registration,bool quietOnly){
+        if(Registered(file,registration))return true;
+        if(quietOnly||registration!=null)throw new IOException("Minimized startup unavailable. Open LSFG manually or check the helper’s Windows startup entry.");
+        return false;
+    }
+    internal static void StartMatched(string home,Game helper,string file,string identity,bool startup=false,Action<int> exited=null){
+        if(Pending||Lossless.Running("LosslessScaling"))return;
+        if(startup&&!AtStartup(home,false))return;
+        bool quiet=Plan(file,Registration(),startup||QuietOnly(home));
+        if(quiet!=(identity!=null))throw new IOException("Startup preference changed. Waiting to recheck.");
+        if(!quiet){Open();return;}
+        if(helper==null||helper.Install==null||helper.Install.Id!="993090"||!InstallWatch.Allowed(home,helper)||
+            !String.Equals(Path.Combine(helper.Install.Root,"LosslessScaling.exe"),file,StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Check the helper installation and watched drive.");
+        helper.Install.RequireCurrent(helper);
+        using(var guard=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.Read)){
+            if(!SteamInstall.Regular(file)||identity!=SettingsSweep.Identity(file)||!Registered(file,Registration()))
+                throw new IOException("Lossless Scaling changed. Rescan before starting.");
+            if(Pending||Lossless.Running("LosslessScaling")||startup&&!AtStartup(home,false))return;
+            QuietWindow.Start(Minimized(file),exited);
+            last=Stopwatch.StartNew();
+        }
+    }
     static volatile Stopwatch last;
     internal static bool Pending {get{return last!=null&&last.Elapsed<TimeSpan.FromSeconds(15);}}
     internal static string Open(){
         if(Lossless.Running("LosslessScaling"))return "Lossless Scaling is running. Use its tray icon to open settings.";
-        if(Pending)return "Steam already received a request. Give Lossless Scaling a moment to open.";
+        if(Pending)return "Startup already requested. Give Lossless Scaling a moment to open.";
         using(Process.Start(new ProcessStartInfo(Uri){UseShellExecute=true})){}
         last=Stopwatch.StartNew();
         return "Asked Steam to open Lossless Scaling. Existing Auto Scale rules can activate when you focus a game.";
@@ -82,12 +155,14 @@ partial class Game {
 }
 
 partial class Lossless {
-    internal static bool NewConflict(Game g,string path,bool checkProtection=true){
+    internal static bool NewConflict(Game g,string path,bool checkProtection=true,bool verifiedOff=false){
         foreach(var dir in new[]{g.Root,Path.GetDirectoryName(path)}.Distinct(StringComparer.OrdinalIgnoreCase)){
             Game.CheckPath(dir);
             foreach(string entry in Directory.EnumerateFileSystemEntries(dir)){
                 var name=Path.GetFileName(entry).ToLowerInvariant();
                 if(checkProtection&&Game.ProtectionMarker(name))return true;
+                // Only the exact managed INI just verified Off may coexist.
+                if(verifiedOff&&name=="dlssg_sm86.ini"&&Equal(entry,g.At("dlssg_sm86.ini")))continue;
                 switch(name){
                     case "rtx-encore.jsonc":case "dlssg_sm86.ini":case "dlssg_to_fsr3.dll":case "dlssg_to_fsr3.ini":
                     case "optiscaler.ini":case "optiscaler.dll":case "lsfg.dll":case "framedeck-encore.txt":return true;
@@ -184,21 +259,52 @@ partial class Lossless {
 // even when the game loses focus, is rescanned or its PID is reused later.
 sealed class ScalingSession {
     internal string Key,Message;
+    internal RefreshGate.Sample Above;
+    DateTime aboveAt;
+    System.Diagnostics.Stopwatch aboveAge;
+    internal bool AboveCurrent(DateTime now){
+        var sample=Above;
+        if(sample==null||sample.Display==null||aboveAge==null)return false;
+        bool fresh=now>=aboveAt&&now<Next&&now-aboveAt<TimeSpan.FromSeconds(4)&&
+            aboveAge.Elapsed<TimeSpan.FromSeconds(4);
+        return DiagnosticRules.Refresh.Resolve(fresh,sample.Display.Known,
+            sample.Rate>sample.Display.Hz,false,false)=="ABOVE";
+    }
+    internal void DeferStart(DateTime now,RefreshGate.Sample sample){
+        aboveAt=now;aboveAge=System.Diagnostics.Stopwatch.StartNew();
+        Above=sample;Message=sample.Detail;Next=now.AddSeconds(4);
+    }
     internal DateTime Next,Requested,Seen;
+    ScalingLink lastRule;
+    internal void BindRule(ScalingLink current){
+        if(lastRule!=null&&lastRule!=current&&!Consumed){
+            Above=null;Next=DateTime.MinValue;transientFailures=0;Message=null;
+        }
+        lastRule=current;
+    }
+    int transientFailures;
+    // Retry only a read blocked by a sharing/lock violation. Never retry
+    // a start, a negative policy decision or a manual close on this path.
+    internal void ReadFailure(DateTime now,Exception error){
+        Wait(now,"Waiting to recheck. "+error.Message);
+        var code=error.HResult&65535;
+        if(!Consumed&&error is IOException&&(code==32||code==33)&&transientFailures<3)
+            Next=now.AddSeconds(1<<transientFailures++);
+    }
     internal bool Running,Failed;
     internal bool Consumed {get{return Running||Requested!=default(DateTime);}}
     internal bool Due(DateTime now){return !Consumed&&now>=Next;}
     internal void Wait(DateTime now,string message){
-        Message=message;Next=now.AddSeconds(20);
+        Above=null;Message=message;Next=now.AddSeconds(20);
     }
-    internal void Sent(DateTime now){
-        Requested=now;Message="Asked Steam to start Lossless Scaling…";
+    internal void Sent(DateTime now,bool quiet=false){
+        Above=null;Requested=now;Message=quiet?"Requested minimized Lossless Scaling startup…":"Asked Steam to start Lossless Scaling…";
     }
     internal void Observe(DateTime now,bool present){
         if(present){Running=true;Message="Game matched   ·   Lossless Scaling is running";Failed=false;}
         else if(Running)Message="Lossless Scaling closed. It will stay closed for this game session.";
         else if(Consumed&&(now-Requested).TotalSeconds>=30){
-            Failed=true;Message="Steam launch unconfirmed. Open Lossless Scaling from LSFG settings.";
+            Failed=true;Message="Helper launch unconfirmed. Open Lossless Scaling from LSFG settings.";
         }
     }
 }
@@ -211,17 +317,20 @@ sealed class ScalingStatus {
         if(issue!="")return new ScalingStatus(running?"Lossless Scaling is open   ·   Auto start paused":"Automatic start paused",
             issue+(running?" Existing Auto Scale rules can still run.":""),true);
         if(running)return new ScalingStatus("Lossless Scaling is open",
-            "Check the FPS overlay in borderless or windowed play. If it disappears after a restart and LS still says Unscale for this game, unscale once and refocus the game for 10 seconds.");
+            "Optical-flow fallback. Capture and generated FPS are unknown. Check both counters in the FPS overlay during borderless play. If capture stalls and LS still shows Unscale, unscale once and refocus the game. Keep other generators off.");
         if(session!=null){
             if(session.Running)return new ScalingStatus("Closed for this session","Open Lossless Scaling directly to use it again before restarting the game.");
-            if(session.Failed)return new ScalingStatus("Steam launch unconfirmed","Check that Steam is signed in and Lossless Scaling is installed.",true);
-            if(session.Consumed)return new ScalingStatus("Start requested from Steam","Waiting for Lossless Scaling to open.");
+            if(session.Failed)return new ScalingStatus("Helper launch unconfirmed",session.Message??"Check Lossless Scaling.",true);
+            if(session.Consumed)return new ScalingStatus("Start requested",session.Message);
+            if(session.Above!=null&&!session.AboveCurrent(now))
+                return new ScalingStatus("Refresh check expired","Return to the game for a fresh display check.");
+            if(session.Above!=null)return new ScalingStatus("Native  ·  Above display refresh",session.Above.Detail);
             if(session.Next>now)return new ScalingStatus("Waiting to retry",session.Message,true);
         }
         if(link.NeedsProof)return new ScalingStatus("Waiting for gameplay","Keep the game in focus so FrameDeck can verify 3D activity from the saved executable.");
         return new ScalingStatus("Ready to start with the game",link.ExternalOnly?
-            "FrameDeck can ask Steam to open Lossless Scaling. The app checks the game window against its saved path.":
-            "FrameDeck can ask Steam to open Lossless Scaling once when the game gets focus.");
+            "Lossless Scaling checks the game window against its saved path. Minimized startup is preferred.":
+            "FrameDeck prefers minimized startup once when the game gets focus.");
     }
 }
 
@@ -284,18 +393,42 @@ partial class Deck {
         worker.RunWorkerAsync();
     }
     bool scalingStartup,scalingQueued;
-    DateTime scalingRetry=DateTime.MaxValue;
     void StartScalingIfDue(){
-        if(scalingStartup||scalingQueued){
-            if(scalingStartup&&steamWatch!=null&&AdaptiveCoverage.Enabled(Home))scalingRetry=DateTime.UtcNow.AddSeconds(45);
-            OpenScalingApp();
+        if(!scalingStartup&&!scalingQueued)return;
+        bool requested=scalingQueued;
+        scalingStartup=scalingQueued=false;
+        // A queued click is independent of both startup and profile coverage.
+        var request=ScalingApp.StartupRequest(Home,diskStopped,requested);
+        if(request==ScalingApp.Launch.None)return;
+        if(request==ScalingApp.Launch.Manual){OpenScalingApp();return;}
+        if(ScalingApp.Pending||Lossless.Running("LosslessScaling"))return;
+        if(request==ScalingApp.Launch.Steam){
+            if(ScalingApp.StartupRequest(Home,diskStopped,false)==ScalingApp.Launch.Steam)OpenScalingApp();
+            return;
         }
-        if(scalingRetry==DateTime.MaxValue)return;
-        if(Lossless.Running("LosslessScaling"))scalingRetry=DateTime.MaxValue;
-        else if(DateTime.UtcNow>=scalingRetry){
-            scalingRetry=DateTime.MaxValue;
-            if(AdaptiveCoverage.Active(Home,steamWatch))OpenScalingApp();
+        Game helper;
+        var file=HelperFile(games,out helper);
+        if(!ScalingApp.Registered(file,ScalingApp.Registration())||!InstallWatch.Allowed(Home,helper)){
+            Notify("Background start unavailable. Check the Lossless Scaling installation or use LSFG to open it manually.");
+            return;
         }
+        ScalingApp.StartMatched(Home,helper,file,SettingsSweep.Identity(file),true,code=>HelperStopped(null,code));
+    }
+    void HelperStopped(ScalingSession session,int code){
+        if(IsDisposed||Disposing||!IsHandleCreated)return;
+        BeginInvoke(new Action(delegate{
+            if(IsDisposed||Disposing||Lossless.Running("LosslessScaling"))return;
+            string detail=code==0?"Lossless Scaling closed during startup. It will stay closed.":
+                "Lossless Scaling exited during startup (code "+code+"). Open LSFG manually to check the error.";
+            if(session!=null){session.Failed=true;session.Message=detail;}
+            Notify(detail);
+        }));
+    }
+    void ToggleQuietOnly(){
+        bool next=!ScalingApp.QuietOnly(Home);
+        if(!next&&!Ask("Allow automatic startup to open a Lossless Scaling window through Steam? This can happen at startup or when a matching game gets focus.","Allow visible startup"))return;
+        ScalingApp.SetQuietOnly(Home,next);
+        if(ScalingApp.QuietOnly(Home)!=next)Notify("Check the background startup preference. It could not be changed.");
     }
     void OpenScalingApp(){
         if(busy){
@@ -314,16 +447,14 @@ partial class Deck {
     void ToggleCoverage(){
         bool enable=!AdaptiveCoverage.Enabled(Home);
         if(enable&&(!AutoInstall.Full(Home)||steamWatch==null)){Notify("Enable Auto setup and Watch Steam installs first.");return;}
-        if(enable&&!Ask("Combine identical FrameDeck rules into one games profile, include new games and online titles, and open Lossless Scaling with FrameDeck? Custom rules stay separate. Lossless Scaling may restart while games are closed. Check publisher rules and leave other frame generation off.","Enable Auto Scale"))return;
+        if(enable&&!Ask("Combine identical FrameDeck rules into one games profile and include new games and online titles? Startup settings stay separate. Custom rules stay separate. Lossless Scaling may restart while games are closed. Check publisher rules and leave other frame generation off.","Enable Auto Scale"))return;
         AdaptiveCoverage.Set(Home,enable);
-        scalingRetry=DateTime.MaxValue;
-        scalingStartup=enable;
         if(steamWatch!=null)LoadLibrary(true);
         if(!enable)Notify("Automatic profile setup stopped. Saved rules remain in Lossless Scaling.");
     }
     void ToggleScalingStartup(){
         bool enable=!ScalingApp.Enabled(Home);
-        if(enable&&!Ask("Ask Steam to open Lossless Scaling once when FrameDeck starts, including at sign-in? This is independent of game detection. Existing Auto Scale rules can activate, including in online games. Check publisher rules and keep other frame generators off.","Open with FrameDeck"))return;
+        if(enable&&!Ask("Start Lossless Scaling once with FrameDeck, including at sign-in? Background only applies even without a game. Existing Auto Scale rules can activate, including in online games. Check publisher rules and keep other frame generators off.","Open with FrameDeck"))return;
         ScalingApp.Set(Home,enable);
         if(!enable)scalingStartup=false;
     }
@@ -385,45 +516,76 @@ partial class Deck {
             AdaptiveCoverage.Active(home,watch)&&!g.TuningPaused&&AutoInstall.AllowsFocus(home,g,link)&&
             (g.QueuedForScaling!=null?watch.Includes(g,true):InstallWatch.Allowed(home,g));
     }
-    void EnsureLossless(){
+    void EnsureLossless(Game expected=null){
         if(checkingScale||readingProfiles||diskStopped||busy||finder!=null||!Enabled||steamWatch==null)return;
         CheckRequests();
         string key;Game hint;
         var g=Compare.ExternalFocus(games,out key,out hint);
         if(hint!=null)g=hint;
-        if(g==null||g.RecompCrash||Hardware.Current.AvoidExternal(g))return;
+        if(g==null||expected!=null&&expected!=g||g.RecompCrash||Hardware.Current.AvoidExternal(g))return;
+        var trace=TraceFor(g);
+        if(trace!=null&&trace.SessionKey!=null&&trace.SessionKey!=key)trace=null;
+        if(trace!=null)trace.Mark("Matched focused scaling rule");
         var link=g.Scaling;
         var session=Latest(g);
         var now=DateTime.UtcNow;
         if(session==null||session.Key!=key){
             session=new ScalingSession{Key=key};scalingSessions[link.File]=session;
         }
-        session.Seen=now;
+        session.BindRule(link);session.Seen=now;
         Game helper;
         string exe=HelperFile(games,out helper);
         bool wasFailed=session.Failed;
         session.Observe(now,HelperRunning(exe));
         if(!wasFailed&&session.Failed)Notify(g.Name+"   ·   "+session.Message);
-        if(!session.Due(now)||!ScalingEnabled)return;
+        if(!session.Due(now))return;
+        if(!ScalingEnabled){if(trace!=null)trace.Mark("Automatic scaling off");return;}
+        if(profileWrite!=File.GetLastWriteTimeUtc(Lossless.FileName)){
+            if(trace!=null)trace.Mark("Settings changed");
+            RefreshScaling();return;
+        }
         if(hint!=null&&(ScalingApp.Pending||Lossless.Running("LosslessScaling")||!CanHint(Home,steamWatch,hint,link)||
             profileWrite!=File.GetLastWriteTimeUtc(Lossless.FileName)))return;
         var inventory=games;var watch=steamWatch;
         string home=Home;
+        string launchIdentity=null,verifiedProfile=null;
+        RefreshGate.Sample above=null;
         session.Message="Checking the focused game and its profile…";
+        if(trace!=null)trace.Mark("Profile check queued");
         checkingScale=true;
         var check=new BackgroundWorker();
         check.DoWork+=delegate(object sender,DoWorkEventArgs e){
+            if(trace!=null)trace.Mark("Profile worker running");
+            // Repeat only the lightweight process counter while staying native.
+            // Run full profile and installation validation before a launch.
+            if(hint==null&&!ScalingApp.Pending&&!Lossless.Running("LosslessScaling")&&
+                RefreshGate.Eligible(g,link,AutoInstall.Choice(home,g,link.File))&&
+                RefreshGate.Enabled(home)&&AutoInstall.Full(home)&&InstallWatch.Allowed(home,g)){
+                if(trace!=null)trace.Mark("Refresh sample started");
+                above=RefreshGate.Read(key,link.File,trace);
+                if(trace!=null)trace.Mark(above==null?"No sustained above-refresh sample":"Above refresh");
+                if(above!=null)return;
+            }
+            if(trace!=null)trace.Mark("Verifying current game and profile");
+            verifiedProfile=ScalingStamp();
             if(hint==null)e.Result=VerifyStart(g,helper,exe,home,link);
             else if(!new Lossless(Lossless.FileName).MatchesHint(g,link))
                 e.Result="Profile or graphics settings changed. Check Game setup before starting LSFG.";
+            if(e.Result==null&&ScalingApp.Plan(exe,ScalingApp.Registration(),ScalingApp.QuietOnly(home))){
+                if(helper==null||!InstallWatch.Allowed(home,helper)||!SteamInstall.Regular(exe))
+                    throw new IOException("Review the Lossless Scaling installation.");
+                helper.Install.RequireCurrent(helper);
+                launchIdentity=SettingsSweep.Identity(exe);
+            }
         };
         check.RunWorkerCompleted+=delegate(object sender,RunWorkerCompletedEventArgs e){
             check.Dispose();checkingScale=false;
+            if(trace!=null)trace.Mark(e.Error!=null||e.Result!=null?"Verification held":"Profile check returned");
             if(IsDisposed)return;
             if(e.Error!=null&&Game.DiskFault(e.Error)){HaltMonitoring();return;}
             if(diskStopped||busy||g.RecompCrash||inventory!=games||watch!=steamWatch||g.Scaling!=link||!Enabled||finder!=null)return;
             try{
-                if(e.Error!=null){session.Wait(DateTime.UtcNow,"Waiting to recheck. "+e.Error.Message);return;}
+                if(e.Error!=null){session.ReadFailure(DateTime.UtcNow,e.Error);Notify(g.Name+"   ·   "+session.Message);return;}
                 if(e.Result!=null){session.Wait(DateTime.UtcNow,(string)e.Result);return;}
                 string confirm;
                 if(profileWrite!=File.GetLastWriteTimeUtc(Lossless.FileName)||!ScalingEnabled||Hardware.Current.AvoidExternal(g))return;
@@ -440,13 +602,31 @@ partial class Deck {
                     return;
                 }
                 if(ScalingApp.Pending){session.Wait(DateTime.UtcNow,"Waiting for Lossless Scaling to open.");return;}
-                session.Sent(DateTime.UtcNow);
-                ScalingApp.Open();
+                if(above!=null){
+                    if(RefreshGate.Enabled(home)&&RefreshGate.Eligible(g,link,AutoInstall.Choice(home,g,link.File))){
+                        session.DeferStart(DateTime.UtcNow,above);
+                    }
+                    return;
+                }
+                if(verifiedProfile==null||verifiedProfile!=ScalingStamp()){
+                    if(trace!=null)trace.Mark("Settings changed");
+                    profileWrite=nextProfileCheck=DateTime.MinValue;
+                    Notify("Scaling settings changed. Rechecking before automatic startup.");return;
+                }
+                if(trace!=null)trace.Mark("Helper requested");
+                session.Sent(DateTime.UtcNow,launchIdentity!=null);
+                ScalingApp.StartMatched(home,helper,exe,launchIdentity,false,code=>{
+                    if(trace!=null)trace.Mark("Helper exited during startup");
+                    HelperStopped(session,code);
+                });
+                if(trace!=null)trace.Mark("Helper start returned");
                 Notify(g.Name+"   ·   "+session.Message);
             }catch(Exception ex){
                 if(Game.DiskFault(ex)){HaltMonitoring();return;}
+                if(trace!=null)trace.Mark("Helper start failed");
                 if(session.Consumed)session.Failed=true;
                 session.Wait(DateTime.UtcNow,"Could not start Lossless Scaling. "+ex.Message);
+                Notify(g.Name+"   ·   "+session.Message);
             }
         };
         check.RunWorkerAsync();

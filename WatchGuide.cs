@@ -43,7 +43,7 @@ sealed class WatchGuide {
                 return new WatchGuide("Review LSFG","Check the profile warning below before switching generators.");
             if(Monitor)return new WatchGuide("Monitoring only","Automatic tests and setup are paused for this game. Other safety pauses stay in place when you leave monitor mode.");
             if(Paused)return new WatchGuide("Automatic tests paused","A saved tuning pause blocks setup. Review the previous test before making changes.");
-            if(Choice==ScalingChoice.PreferGame)return new WatchGuide("In-game controls selected","Automatic setup is paused for this title. Resume auto lets FrameDeck choose again.");
+            if(Choice==ScalingChoice.PreferGame)return new WatchGuide("Native  ·  In-game controls","FrameDeck leaves rendering to the game. Use Resume auto to let FrameDeck choose again.");
             if(Choice==ScalingChoice.PreferExternal)return new WatchGuide("Keeping LSFG","This game keeps its saved LSFG preference. Resume auto lets FrameDeck choose again.");
             if(Choice!=ScalingChoice.Auto)return new WatchGuide("Paused for this game",Choice==ScalingChoice.PathChanged?
                 "The saved LSFG preference no longer matches the game path.":"A saved choice prevents automatic changes. Review this game’s options below.");
@@ -70,6 +70,7 @@ sealed class WatchGuide {
             bool restricted=g.Blocked||g.Info.Protected||g.Info.Multiplayer||g.Info.NeedsNetwork;
             if(!restricted&&GameFrameSettings.RouteAvailable(g,gpu)){
                 if(unavailable)return new WatchGuide("Waiting for settings","The most recent check couldn’t confirm the saved preference.");
+                if(GraphicsSwitch.CheckInGame(g))return new WatchGuide("Check FG in game",GraphicsSwitch.RebirthGuide);
                 if(g.Preference!=null&&g.Preference.State==g.FGState&&g.Preference.ReaderIssue!="")
                     return new WatchGuide(g.Preference.Undo?"Override needs review":"Override unavailable",
                         g.Preference.ReaderIssue+(g.Preference.Undo?" Undo DLSS FG is still available.":""));

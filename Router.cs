@@ -70,6 +70,15 @@ static class Router {
     // Close only the user's existing LS instance, politely, when we actually need to edit XML.
     internal sealed class Session:IDisposable {
         string restart=null;
+        string restartIdentity=null;
+        bool minimized=false;
+        internal static ProcessStartInfo RestartPlan(string path,string identity,bool expectedMinimized,string registration,bool quietOnly){
+            if(!SteamInstall.Regular(path)||SettingsSweep.Identity(path)!=identity||
+                ScalingApp.Plan(path,registration,quietOnly)!=expectedMinimized)
+                throw new IOException("Lossless Scaling changed. Check the helper before reopening.");
+            return expectedMinimized?ScalingApp.Minimized(path):new ProcessStartInfo(path){
+                UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(path),WindowStyle=ProcessWindowStyle.Hidden};
+        }
         public void Pause(){
 #if !FRAMEDECK_TEST
             if(ScalingApp.Pending)throw new IOException("Lossless Scaling is starting. Wait a moment before changing profiles.");
@@ -80,6 +89,9 @@ static class Router {
                 if(Lossless.ActiveProfileRunning())
                     throw new IOException("An Auto Scale filter may be active. Exit Lossless Scaling from the tray when finished, then try again.");
                 var ls=apps[0];string path=ls.MainModule.FileName;
+                // Do not close an existing helper if it cannot be reopened quietly.
+                minimized=ScalingApp.Plan(path,ScalingApp.Registration(),ScalingApp.QuietOnly(RuntimeSet.Home));
+                restartIdentity=SettingsSweep.Identity(path);
                 if(!path.EndsWith(@"\Lossless Scaling\LosslessScaling.exe",StringComparison.OrdinalIgnoreCase)||
                     ls.SessionId!=Process.GetCurrentProcess().SessionId||!ls.CloseMainWindow()||!ls.WaitForExit(7000))
                     throw new IOException("Lossless Scaling is busy. Exit it from the tray, then rescan.");
@@ -88,8 +100,14 @@ static class Router {
 #endif
         }
         public void Dispose(){
-            if(restart!=null&&!Lossless.Running("LosslessScaling"))
-                Process.Start(new ProcessStartInfo(restart){UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(restart),WindowStyle=ProcessWindowStyle.Hidden});
+            if(restart==null||Lossless.Running("LosslessScaling"))return;
+            using(var guard=new FileStream(restart,FileMode.Open,FileAccess.Read,FileShare.Read)){
+                var info=RestartPlan(restart,restartIdentity,minimized,ScalingApp.Registration(),ScalingApp.QuietOnly(RuntimeSet.Home));
+                if(!Lossless.Running("LosslessScaling")){
+                    if(minimized)QuietWindow.Start(info);
+                    else using(Process.Start(info)){}
+                }
+            }
         }
     }
     static Lossless Read(){return File.Exists(Lossless.FileName)?new Lossless(Lossless.FileName):null;}

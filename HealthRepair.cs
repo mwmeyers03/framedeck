@@ -10,21 +10,28 @@ sealed class HealthRepair {
     internal readonly Kind Action;
     internal readonly string Renderer;
     readonly string gpu;
-    readonly string fingerprint;
+    readonly string fingerprint,rendererIdentity,rendererDigest;
     readonly int? target;
     HealthRepair(Kind action,string file,Hardware hardware,int? fps,string setting=null){
-        fingerprint=setting;
+        fingerprint=setting;rendererIdentity=SettingsSweep.Identity(file);
         Action=action;Renderer=file;gpu=hardware.Family.ToString();target=fps;
     }
+    HealthRepair(HealthRepair candidate,string digest){
+        Action=candidate.Action;Renderer=candidate.Renderer;gpu=candidate.gpu;target=candidate.target;
+        fingerprint=candidate.fingerprint;rendererIdentity=candidate.rendererIdentity;rendererDigest=digest;
+    }
     internal bool Matches(HealthRepair other){
+        return SameCandidate(other)&&rendererDigest==other.rendererDigest;
+    }
+    internal bool SameCandidate(HealthRepair other){
         return other!=null&&Action==other.Action&&gpu==other.gpu&&target==other.target&&fingerprint==other.fingerprint&&
-            String.Equals(Renderer,other.Renderer,StringComparison.OrdinalIgnoreCase);
+            rendererIdentity==other.rendererIdentity&&String.Equals(Renderer,other.Renderer,StringComparison.OrdinalIgnoreCase);
     }
     internal static Lossless Profiles(string home,InstallWatch watch){
         return home!=null&&AdaptiveCoverage.Active(home,watch)&&File.Exists(Lossless.FileName)?
             new Lossless(Lossless.FileName):null;
     }
-    internal static HealthRepair Plan(string home,InstallWatch watch,Game g,Hardware hardware,Lossless ls,bool automatic,
+    internal static HealthRepair Candidate(string home,InstallWatch watch,Game g,Hardware hardware,Lossless ls,bool automatic,
         Action<GameFrameSettings.Preference> observe=null){
         if(ls==null||ls.SharedBlocked||hardware.Uncertain||g.Install==null||g.Deferred||g.Desktop||
             g.Ambiguous||g.Incomplete||g.RecompCrash||g.RecompListing||g.ReviewLaunch||g.RestoreOriginals||
@@ -36,7 +43,7 @@ sealed class HealthRepair {
         if(path==null){
             if(!allow)return null;
             string file=AdaptiveCoverage.MissingRule(home,g,hardware,ls);
-            return file==null?null:new HealthRepair(Kind.MissingRule,file,hardware,null,SettingsSweep.Identity(file));
+            return file==null?null:new HealthRepair(Kind.MissingRule,file,hardware,null);
         }
         // A separate profile, wildcard or a hold always wins. Only detach one
         // exact member of our shared list after reading the actual game file.
@@ -59,24 +66,23 @@ sealed class HealthRepair {
     internal string Run(string home,InstallWatch watch,Game g,List<Game> inventory,out WatchAction outcome){
         outcome=WatchAction.Recheck;
         var ls=Profiles(home,watch);
-        if(!Matches(Plan(home,watch,g,Hardware.Current,ls,GameFrameSettings.Automatic(home))))
+        if(!SameCandidate(Candidate(home,watch,g,Hardware.Current,ls,GameFrameSettings.Automatic(home))))
             return "Setup changed. Checking again automatically.";
         if(Action==Kind.MissingRule){
-            if(AdaptiveCoverage.Apply(home,watch,new[]{g},inventory,new List<string>(),true,Renderer,fingerprint)!=1)
+            if(AdaptiveCoverage.Apply(home,watch,new[]{g},inventory,new List<string>(),true,Renderer,rendererIdentity)!=1)
                 throw new IOException("Waiting for a stable Lossless Scaling profile.");
             outcome=InstallWatch.SetupBatch.RuleResult(g,true);
             if(outcome!=WatchAction.RestoredRule)return "Rule saved. Check the renderer in Game setup.";
             return "Restored LSFG Adaptive for this game.";
         }
-        GameFrameSettings.CheckRepair(g,home);
         using(var session=new Router.Session()){
-            session.Pause();
-            ls=Profiles(home,watch);
-            GameFrameSettings.CheckRepair(g,home);
-            if(!Matches(Plan(home,watch,g,Hardware.Current,ls,GameFrameSettings.Automatic(home)))||
-                InstallWatch.ActiveGame(inventory.Concat(new[]{g}))||Lossless.ActiveProfileRunning())
-                throw new IOException("Game or Lossless Scaling changed during the check.");
-            Commit(g,home,watch,ls,delegate{
+            Commit(g,home,watch,null,delegate{
+                GameFrameSettings.CheckRepair(g,home);
+                session.Pause();
+                GameFrameSettings.CheckRepair(g,home);
+                if(InstallWatch.ActiveGame(inventory.Concat(new[]{g}))||Lossless.ActiveProfileRunning())
+                    throw new IOException("Game or Lossless Scaling changed during the check.");
+            },delegate{
                 bool retry;
                 string message=GameFrameSettings.Configure(g,home,out retry,delegate{RequireChoice(g);});
                 if(retry)throw new IOException(message);
@@ -88,9 +94,69 @@ sealed class HealthRepair {
     void RequireChoice(Game g){
         if(!SameChoice(g))throw new IOException("The graphics file changed during setup.");
     }
-    internal void Commit(Game g,string home,InstallWatch watch,Lossless ls,System.Action enable,List<Game> inventory=null){
+    // A file ID and last-write time cannot detect a same-size edit followed by
+    // a timestamp restore. Deny writers and replacement from the final offline
+    // check through any rollback. Never retain handles during watch polling.
+    internal static FileStream HoldRenderer(string path){
+        Game.CheckPath(Path.GetDirectoryName(path));
+        if(!SteamInstall.Regular(path))throw new IOException("Game executable unavailable. Scan again.");
+        return new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read,65536,FileOptions.SequentialScan);
+    }
+    internal const long MaxRendererBytes=128L*1024*1024;
+    internal const string TooLarge="Automatic repair is limited to game executables up to 128 MiB. Review this game manually.";
+    sealed class SizeLimit : IOException {internal SizeLimit():base(TooLarge){}}
+    internal static WatchNotice ProofIssue(Exception ex){
+        return ex is SizeLimit?new WatchNotice(TooLarge):WatchNotice.Unreadable;
+    }
+    internal const string RendererChanged="Game executable changed since the repair preview. Scan again.";
+    // Match the identity format used by SettingsSweep, using the actual
+    // stream about to be hashed. Check the path separately after reading.
+    void RequireHeldIdentity(FileStream stream){
+        Compare.FileId id;
+        if(!Compare.GetFileInformationByHandle(stream.SafeFileHandle,out id))
+            throw new IOException("Cannot identify the game executable.",System.Runtime.InteropServices.Marshal.GetHRForLastWin32Error());
+        if(id.volume+"/"+id.indexHigh+"/"+id.indexLow+"/"+id.created+"/"+id.written+"/"+
+           id.sizeHigh+"/"+id.sizeLow+"/"+id.attributes!=rendererIdentity)throw new IOException(RendererChanged);
+    }
+    string Digest(FileStream stream){
+        RequireHeldIdentity(stream);
+        long length=stream.Length;
+        if(length>MaxRendererBytes)throw new SizeLimit();
+        if(length<=0||stream.Position!=0)throw new IOException(RendererChanged);
+        string digest=RuntimeSet.Sum(stream);
+        if(stream.Position!=length||stream.Length!=length||SettingsSweep.Identity(Renderer)!=rendererIdentity)
+            throw new IOException(RendererChanged);
+        RequireHeldIdentity(stream);
+        return digest;
+    }
+    void VerifyRenderer(FileStream stream){
+        if(Digest(stream)!=rendererDigest)throw new IOException(RendererChanged);
+    }
+    void RequireIdle(List<Game> inventory){
+        if(inventory!=null&&InstallWatch.ActiveGame(inventory)||Lossless.ActiveProfileRunning()||
+            Lossless.Running(Path.GetFileNameWithoutExtension(Renderer)))
+            throw new IOException("Waiting for the game or active scaling to close.");
+    }
+    // Only an idle, eligible shared-rule candidate gets a first observation.
+    // The second sweep retains this immutable proof, never a new baseline.
+    internal HealthRepair Plan(List<Game> inventory){
+        if(Action==Kind.MissingRule)return this;
+        RequireIdle(inventory);
+        using(var stream=HoldRenderer(Renderer))return new HealthRepair(this,Digest(stream));
+    }
+    internal void Commit(Game g,string home,InstallWatch watch,Lossless ls,System.Action validate,System.Action enable,List<Game> inventory=null){
+        if(Action==Kind.MissingRule||rendererDigest==null)throw new IOException("Missing game executable proof.");
+        RequireIdle(inventory);
+        using(var stream=HoldRenderer(Renderer)){
+            VerifyRenderer(stream);
+            RequireIdle(inventory);
+            validate();
+            CommitHeld(g,home,watch,ls??Profiles(home,watch),enable,inventory);
+        }
+    }
+    void CommitHeld(Game g,string home,InstallWatch watch,Lossless ls,System.Action enable,List<Game> inventory){
         if(Action==Kind.MissingRule||!AdaptiveCoverage.Active(home,watch)||
-            !Matches(Plan(home,watch,g,Hardware.Current,ls,GameFrameSettings.Automatic(home))))
+            !SameCandidate(Candidate(home,watch,g,Hardware.Current,ls,GameFrameSettings.Automatic(home))))
             throw new IOException("The settings changed during setup.");
         g.Install.RequireCurrent(g);
         ls.Edit(g,Renderer,0,true);
@@ -100,6 +166,8 @@ sealed class HealthRepair {
                 throw new IOException("Game or watch settings changed. Retrying later.");
             RequireChoice(g);
             Lossless.CheckExe(g,Renderer);
+            if(SettingsSweep.Identity(Renderer)!=rendererIdentity)
+                throw new IOException("Game executable changed during setup. Scan again.");
         };
         ls.Save(checkIdle);
         try{
@@ -117,10 +185,14 @@ sealed class HealthRepair {
             if(Action==Kind.EnableFG&&!Game.DiskFault(ex)&&GameFrameSettings.SupportsGamePath(g,Hardware.Current)&&
                 AdaptiveCoverage.Active(home,watch)&&!AutoInstall.Held(home,g)&&!g.TuningPaused&&
                 SameChoice(g)){
-                g.Install.RequireCurrent(g);
-                Lossless.CheckExe(g,Renderer);
-                GameFrameSettings.RequireExternalClear(g);
-                ls.RevertLastSave(checkIdle);
+                // Restoring this filter enables a generator. Recheck the build
+                // and competing files under the same lock as the XML write.
+                ls.RevertLastSave(delegate{
+                    g.Install.RequireCurrent(g);
+                    checkIdle();
+                    if(!g.GenerationClear()||RuntimeSet.Active(g)||!AdaptiveCoverage.ExternalClear(g,Renderer,true))
+                        throw new IOException("Review frame generation before restoring Auto Scale. The original profile backup was kept.");
+                });
                 g.ReadProfile(new Lossless(Lossless.FileName));
             }
             throw;
@@ -136,13 +208,35 @@ sealed class HealthRepair {
 sealed partial class InstallWatch {
     Dictionary<string,HealthRepair> observations=new Dictionary<string,HealthRepair>();
     readonly Dictionary<string,HealthRepair> repairs=new Dictionary<string,HealthRepair>();
-    internal bool ConfirmRepair(string key,HealthRepair plan,Dictionary<string,HealthRepair> next){
-        if(plan==null)return false;
-        next[key]=plan;
+    string lastProof;
+    // Rotate by build key. A permanently locked or oversized file must
+    // neither monopolize the read budget nor trigger another setup route.
+    internal string NextProof(IEnumerable<string> keys){
+        var order=keys.OrderBy(k=>k,StringComparer.Ordinal).ToArray();
+        return lastProof=order.FirstOrDefault(k=>String.CompareOrdinal(k,lastProof)>0)??order.FirstOrDefault();
+    }
+    void ObserveOne(Dictionary<string,HealthRepair> pending,Dictionary<string,HealthRepair> next,
+        List<Game> inventory,Dictionary<string,WatchNotice> findings){
+        // A confirmed shared repair already needs a full read in Scan.
+        if(pending.Count==0||repairs.Values.Any(p=>p.Action!=HealthRepair.Kind.MissingRule))return;
+        var key=NextProof(pending.Keys);
+        try{next[key]=pending[key].Plan(inventory);}
+        catch(Exception ex){
+            if(Game.DiskFault(ex))throw;
+            findings[key]=HealthRepair.ProofIssue(ex);
+        }
+    }
+    bool ConfirmRepair(string key,HealthRepair candidate,Dictionary<string,HealthRepair> next,
+        Dictionary<string,HealthRepair> pending){
+        if(candidate==null)return false;
         HealthRepair previous;
-        if(!observations.TryGetValue(key,out previous)||!plan.Matches(previous))return false;
-        repairs[key]=plan;
-        return true;
+        if(observations.TryGetValue(key,out previous)&&candidate.SameCandidate(previous)){
+            next[key]=repairs[key]=previous;
+            return true;
+        }
+        if(candidate.Action==HealthRepair.Kind.MissingRule)next[key]=candidate;
+        else pending[key]=candidate;
+        return false;
     }
     // Only read changed settings. Apply on the UI thread using the same
     // revision and installation checks as a user-initiated Health audit.

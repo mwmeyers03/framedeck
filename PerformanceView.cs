@@ -169,6 +169,21 @@ partial class Deck {
             return true;
         };
     }
+    // History is keyed by installation, never by title. Recheck every record,
+    // including hidden or incomplete entries, before opening the current setup.
+    static bool CanOpenSessionSetup(System.Collections.Generic.IEnumerable<Game> inventory,
+        Game shown,string key,string build){
+        if(shown==null||String.IsNullOrEmpty(key)||String.IsNullOrEmpty(build)||shown.Install==null||
+            shown.Install.Key!=build||shown.Deferred||shown.Incomplete||shown.Ambiguous||
+            shown.Info==null||shown.Info.DuplicateRecord||shown.RecompListing||PlayShelf.Key(shown)!=key)return false;
+        bool found=false;
+        foreach(var candidate in inventory){
+            if(PlayShelf.Key(candidate)!=key)continue;
+            if(found||!Object.ReferenceEquals(shown,candidate))return false;
+            found=true;
+        }
+        return found;
+    }
     void DrawResults(){
         var scroller=Get<ScrollViewer>("globalPage");
         var bar=Stack(true);
@@ -201,6 +216,27 @@ partial class Deck {
         var all=Put(filter,Btn("All games",null,()=>OpenResults(null)));
         all.Padding=new Thickness(11,4,11,4);all.MinHeight=30;
         var heading=Put(filter,OneLine("",14,Purple,true));heading.Margin=new Thickness(12,0,0,0);heading.MaxWidth=485;
+        Game selected=null;
+        string selectedKey=resultGame;
+        if(selectedKey!=null)titles.TryGetValue(selectedKey,out selected);
+        string selectedBuild=selected==null||selected.Install==null?null:selected.Install.Key;
+        if(selectedKey!=null&&selectedKey!=PlayShelf.LongshotKey){
+            heading.MaxWidth=300;
+            var setup=Put(filter,Btn("Game setup",null,delegate{
+                if(busy||checkingLaunch||diskStopped||page!=PlayPage||!resultsOpen||!inventoryLoaded||
+                    resultGame!=selectedKey||!globalBody.IsAncestorOf(filter))return;
+                if(!CanOpenSessionSetup(games,selected,selectedKey,selectedBuild)){
+                    Notify("The install changed. Refresh the library before opening setup.");return;
+                }
+                ShowGame(selected,SetupTab);
+            },false,true));
+            setup.Margin=new Thickness(10,0,0,0);
+            setup.IsEnabled=CanOpenSessionSetup(games,selected,selectedKey,selectedBuild);
+            setup.ToolTip=setup.IsEnabled?"Open the current install. Older sessions can use different settings.":
+                "No unique current install. Refresh the library and check the installation folder.";
+            ToolTipService.SetShowOnDisabled(setup,true);
+            AutomationProperties.SetHelpText(setup,(string)setup.ToolTip);
+        }
         var state=Stack(true);
         var counter=Put(state,Txt("",13,Muted));
         var newer=Put(state,Btn("New sessions",null,()=>{resultOffset=0;PlayHome();scroller.ScrollToTop();}));
@@ -279,11 +315,23 @@ partial class Deck {
         var titleButton=Btn("",null,()=>OpenResults(run.GameKey),false,true);
         titleButton.HorizontalAlignment=HorizontalAlignment.Left;
         titleButton.Padding=new Thickness(0);titleButton.MinHeight=24;
-        var label=OneLine(title,17,White,true);label.MaxWidth=400;titleButton.Content=label;
+        var label=OneLine(title,17,White,true);label.MaxWidth=300;titleButton.Content=label;
         titleButton.ToolTip="Show sessions for this game";
         AutomationProperties.SetName(titleButton,"Sessions for "+title);
         var when=Txt("",12,Muted);
-        Put(slot,Pair(titleButton,when));Gap(slot,9);
+        var headerTools=Stack(true);when.VerticalAlignment=VerticalAlignment.Center;
+        Put(headerTools,when);
+        var export=Put(headerTools,Btn("Export…",null,delegate{
+            if(!resultsOpen||page!=PlayPage||busy||diskStopped||!globalBody.IsAncestorOf(slot)||
+                !journal.Runs.Contains(run)||(resultGame!=null&&resultGame!=run.GameKey)){
+                Notify("Session changed. Reopen Sessions before exporting.");return;
+            }
+            using(var preview=new ReportPreview(new CheckReport(run,DateTime.UtcNow)))preview.ShowDialog(this);
+        },false,true));
+        export.Margin=new Thickness(10,0,0,0);
+        export.ToolTip="Preview a local summary without titles, dates, paths or identifiers.";
+        AutomationProperties.SetName(export,"Preview a redacted report for this session");
+        Put(slot,Pair(titleButton,headerTools));Gap(slot,9);
         var body=Put(slot,Stack());
         int count=0;bool mixed=false;
         PerformanceRun last=null;string lastHint=null;
@@ -299,17 +347,20 @@ partial class Deck {
     void ResultNumbers(Panel slot,PerformanceRun run,PerformanceRun previous,string hint){
         if(run.CounterConflict){Put(slot,Txt(run.Hint(null),14,Amber,true));return;}
         var metrics=Put(slot,new System.Windows.Controls.Primitives.UniformGrid{Columns=5});
-        AddResultMetric(metrics,run.Output.ToString("F1")+" FPS","Output",Purple);
-        AddResultMetric(metrics,run.Base.ToString("F1")+" FPS","Base",White);
+        AddResultMetric(metrics,run.Output.ToString("F1")+" FPS",run.Counter?"Renderer mean":"Presentation¹",Purple);
+        AddResultMetric(metrics,run.Base.ToString("F1")+" FPS","Game mean",White);
         AddResultMetric(metrics,run.Factor+"×",run.Counter?"MFG":"Encore",White);
         if(run.Counter)AddResultMetric(metrics,run.Target+" Hz","Refresh goal",White);
-        else AddResultMetric(metrics,run.Tail.ToString("F1")+" ms","P99 frame time",White);
+        else AddResultMetric(metrics,run.Tail.ToString("F1")+" ms","Mean P99",White);
         AddResultMetric(metrics,run.Hit.ToString("F0")+"%",(run.Counter?"Readings at ":"Mean hit rate at ")+run.Target+" FPS",White);
         Gap(slot,10);
         var bars=Put(slot,Columns(Math.Min(1,run.Output/run.Target),Math.Max(0,1-run.Output/run.Target)));
         bars.Background=LineColor;
         Put(bars,new Border{Height=4,Background=run.Output>=run.Target?Green:Purple});
         Gap(slot,9);
+        Put(slot,Txt(run.Counter?"Renderer counters may include menus. Display output and generated FPS are unknown.":
+            "¹ Mean of presentation medians. Display output and generated FPS are unknown.",12,Muted));
+        Gap(slot,6);
         string reference=previous==null?"":"Compared with "+previous.Started.ToLocalTime().ToString("g")+"    ·    ";
         Put(slot,Txt(reference+hint,13,run.Mixed?Amber:Muted));
         var pressure=run.PressureHint();

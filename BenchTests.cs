@@ -2131,6 +2131,15 @@ class BenchTests {
     static void DashboardTests(){
         var lines=Enumerable.Range(1,1500).Select(i=>i+","+(i*20)+",20,4,Ada,dlssg-getstate,NA,NA,NA,NA,NA").ToArray();
         var good=SessionChart.Parse(lines);
+        var interval=new Insights{FromMs=0,ToMs=30000,Factor=4,Batches=3};
+        Check(good!=null&&good.MatchesWindow(interval)==true,"matching 30 second software sample windows");
+        interval.FromMs=75;
+        Check(good.MatchesWindow(interval)==false,"shorter window cannot be treated as paired");
+        interval.FromMs=0;interval.Factor=2;
+        Check(good.MatchesWindow(interval)==false,"different cadence is not aligned");
+        interval.Factor=4;interval.ToMs=Double.NaN;
+        Check(!good.MatchesWindow(interval).HasValue&&!new SessionChart().MatchesWindow(null).HasValue,
+            "absent timing boundaries remain unknown");
         Check(good!=null&&good.Real==50&&good.Estimated==200&&good.Tail==20&&good.Low==50&&good.Mode.StartsWith("4×"),"timing preview");
         string single=String.Join("\n",lines).Replace("4,Ada","1,Ada");
         var off=SessionChart.Parse(single.Split('\n'));
@@ -2159,6 +2168,9 @@ class BenchTests {
         if(args.Length==1&&args[0]=="--lichii"){RendererTests();return;}
         if(args.Length==1&&args[0]=="--probe-cost"){PlayProbeTests.Costs();return;}
         if(args.Length==1&&args[0]=="--preview-cost"){SessionHistoryTests.PreviewCosts();return;}
+        if(args.Length==1&&args[0]=="--scaling"){ScalingTests.Run();return;}
+        Deck.TestCoverage();
+        if(args.Length==1&&args[0]=="--coverage")return;
         PerformanceJournalTests.Run();
         Deck.TestPlay();
         PlayProbeTests.Run();
@@ -2171,7 +2183,7 @@ class BenchTests {
         IndexFixture(false);
         HealthRepairTests.Run();
         if(args.Length==1&&args[0]=="--repairs")return;
-        HardwareTests.Run();DisplayTests.Run();TrialOutputTests.Run();LongshotTests.Run();GamePlayTests.Run();CaptureTests.Run();GameArtTests.Run();LauncherPlayTests.Run();FrameReportTests.Run();
+        HardwareTests.Run();DisplayTests.Run();TrialOutputTests.Run();LongshotTests.Run();LongshotCarryoverTests.Run();GamePlayTests.Run();CaptureTests.Run();GameArtTests.Run();LauncherPlayTests.Run();FrameReportTests.Run();
         Hardware.Current=Hardware.Classify("NVIDIA GeForce RTX 3080");
         MonitorHealthTests.Run();
         RecompTests.Run();ScalingTests.Run();global::RendererTests.Run();LauncherIndexTests.Run();DiscoveryTests.Run();WatchGuideTests.Run();PostPlayTests.Run();SettingsSweepTests.Run();PlayGuardTests.Run();InsightTests();SessionHistoryTests.Run();DashboardTests();

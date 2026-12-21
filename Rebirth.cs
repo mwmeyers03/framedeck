@@ -6,6 +6,13 @@ using System.Text.RegularExpressions;
 // The hook marker is evidence for one experimental settings layout only.
 // It never authorizes installing a loader or proves that a CVar took effect.
 static partial class GraphicsSwitch {
+    internal const string MissingRebirthHook="No xinput1_3.dll beside ff7rebirth_.exe. The experimental Engine.ini override requires an existing FFVIIHook setup.";
+    internal static bool CheckInGame(Game g){
+        return g.AppId=="2909400"&&g.HasEncore&&g.FGState==FgSetting.Unsupported&&
+            g.Preference!=null&&g.Preference.State==g.FGState&&g.Preference.ReaderIssue==MissingRebirthHook&&
+            !g.Preference.Undo&&!g.Preference.Request&&!g.FGEditsPaused;
+    }
+    internal const string RebirthGuide="Use the game’s DLSS Frame Generation option if available. Only the optional Engine.ini override needs FFVIIHook. No override was applied.";
     const string RebirthBuild="23447986";
     static string RebirthIdentity(Game g){
         if(g.AppId!="2909400"||g.Install==null||g.Install.Id!=g.AppId||g.Launcher!=null||
@@ -36,7 +43,7 @@ static partial class GraphicsSwitch {
                 return HookMarker(reader.BaseStream)?"":"The existing xinput1_3.dll has no FFVIIHook marker. It may belong to another mod.";
             }
         }catch(FileNotFoundException){
-            return "No xinput1_3.dll beside ff7rebirth_.exe. The experimental Engine.ini override requires an existing FFVIIHook setup.";
+            return MissingRebirthHook;
         }catch(UnauthorizedAccessException){return unavailable;}
         catch(IOException ex){if(Game.DiskFault(ex))throw;return unavailable;}
     }

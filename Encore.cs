@@ -6,7 +6,6 @@ using System.Linq;
 using System.Drawing;
 using System.Globalization;
 using System.Diagnostics;
-using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
 
@@ -54,7 +53,7 @@ static class Encore {
         string local=Path.Combine(Application.StartupPath,ZipName);
         return File.Exists(local)?local:Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"Downloads",ZipName);
     }
-    static string Hash(Stream stream){using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-","");}
+    static string Hash(Stream stream){return RuntimeSet.Sum(stream);}
     static void Require(string file){
         Game.CheckPath(Path.GetDirectoryName(file));
         if(!File.Exists(file)||(File.GetAttributes(file)&FileAttributes.ReparsePoint)!=0)throw new IOException("Missing or linked "+Path.GetFileName(file));

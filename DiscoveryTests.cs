@@ -34,6 +34,81 @@ static class DiscoveryTests {
             }
         }
     }
+    static void FolderInventory(string home){
+        string root=Directory.CreateDirectory(Path.Combine(home,"世界")).FullName;
+        string path=Directory.CreateDirectory(Path.Combine(root,"engine")).FullName;
+        string backup=Directory.CreateDirectory(Path.Combine(root,".FrameDeck-check")).FullName;
+        File.WriteAllText(Path.Combine(backup,"Battleye.ini"),"");
+        foreach(var n in new[]{"nvngx_DLSSG.dll","sl.dlss_g.dll","NVNGX_dlss.dll","client-Win64-Shipping.exe","optiscaler.ini","unused.dat"})
+            File.WriteAllText(Path.Combine(path,n),"");
+        var game=new Game{Name="fixture",Root=root};
+        game.Inspect(true);
+        Check(!game.Blocked&&game.FoundSR&&game.FGPair&&game.FoundFG&&game.OtherGenerator&&game.Shipping.Single()==
+            Path.Combine(path,"client-Win64-Shipping.exe"),"preserve paths, ignore backups and detect competing generators");
+        Directory.CreateDirectory(Path.Combine(path,"EasyAntiCheat"));
+        game.Inspect(true);
+        Check(game.Blocked,"directory protection markers survive filtering");
+        Directory.Delete(root,true);game.Inspect(true);
+        Check(game.Incomplete&&!game.FoundFG&&!game.OtherGenerator,"vanished folder must retire scan evidence");
+        Console.WriteLine("PASS Unicode game paths, mixed-case plugins, shipping binary, generator conflict, protection and removal");
+    }
+    static void IndexedMetadata(string home){
+        // A decimal normalization must not grant an alias access to a different record.
+        foreach(var comparer in new IEqualityComparer<string>[] {EqualityComparer<string>.Default,
+            StringComparer.Ordinal,StringComparer.OrdinalIgnoreCase,StringComparer.InvariantCulture}){
+            var requested=new HashSet<string>(new[]{"0","321","4294967295","0001"," 2","3 ","+4",
+                "5\0","4294967296","-1",null,""},comparer);
+            var lookup=new SteamInfo.RequestedIds(requested);
+            foreach(uint candidate in new uint[]{0,1,2,3,4,5,321,322,uint.MaxValue})
+                Check(lookup.Contains(candidate)==requested.Contains(candidate.ToString()),"binary Steam ID exact membership");
+        }
+        Console.WriteLine("PASS Steam metadata numeric membership, canonical names, uint bounds and comparer fallback");
+        Check(SteamInstall.ManifestReaders(true,true,90,12)==5&&SteamInstall.ManifestReaders(true,true,90,8)==4&&
+            SteamInstall.ManifestReaders(true,true,90,4)==3&&SteamInstall.ManifestReaders(true,true,90,2)==1&&
+            SteamInstall.ManifestReaders(true,false,90,12)==1&&SteamInstall.ManifestReaders(true,true,23,12)==1&&
+            SteamInstall.ManifestReaders(true,true,63,12)==3&&SteamInstall.ManifestReaders(false,true,90,12)==3,
+            "bounded foreground reads, watch limits and serial secondary drives");
+        string steam=Path.Combine(home,"indexed");
+        const string exe=@"bin\王国.exe";
+        Cache(steam,exe);
+        byte[] old=File.ReadAllBytes(Path.Combine(steam,@"appcache\appinfo.vdf"));
+        int table=(int)BitConverter.ToInt64(old,8);
+        string path=Path.Combine(Directory.CreateDirectory(Path.Combine(steam,@"appcache\appinfo")).FullName,"appinfo_01.vdf");
+        using(var w=new BinaryWriter(File.Create(path))){
+            w.Write(0x0756442A);w.Write(1);w.Write(0L);
+            w.Write(2);w.Write(160);w.Write(BitConverter.ToInt32(old,table));w.Write(old.Length-table-4);
+            w.Write(new byte[12]);
+            w.Write(123);w.Write(UInt32.MaxValue);w.Write(999);w.Write(new byte[68]);
+            w.Write(987654321);w.Write(0);w.Write(20+table-84);w.Write(new byte[68]);
+            w.Write(old,table+4,old.Length-table-4);
+            w.Write(new byte[20]);w.Write(old,84,table-84);
+        }
+        var ids=new HashSet<string>{"987654321","123"};
+        var result=SteamInfo.Load(steam,ids);
+        Check(result.Count==1&&result.Single().Value.Eligible&&result.Single().Value.LaunchFiles.Single()==exe,"indexed launch metadata");
+        Check(SteamInfo.Load(steam,new HashSet<string>{"456"}).Count==0,"foreign shard");
+        // A cache rebuild may leave a second shard behind. Neither order
+        // nor concurrent discovery may grant authority to a duplicate ID.
+        var folder=Path.GetDirectoryName(path);
+        for(int i=2;i<=32;i++)File.WriteAllBytes(Path.Combine(folder,"appinfo_"+i.ToString("x2")+".vdf"),new byte[0]);
+        Check(SteamInfo.Load(steam,ids,true).Single().Value.LaunchFiles.Single()==exe,"foreground shard match");
+        var duplicate=Path.Combine(folder,"appinfo_ef.vdf");
+        File.Copy(path,duplicate);
+        var duplicates=new HashSet<string>();
+        Check(SteamInfo.Load(steam,ids,true,duplicates).Count==0&&SteamInfo.Load(steam,ids).Count==0&&
+            duplicates.SetEquals(new[]{"987654321"}),"duplicate shard held in inventory and at launch");
+        File.Delete(duplicate);
+        Check(SteamInfo.Load(steam,ids,true).Count==1,"fresh inventory recovers after cache rebuild");
+        byte[] valid=File.ReadAllBytes(path);
+        foreach(int pos in new[]{28,128,132,204+old.Length-table-5}){
+            byte[] broken=(byte[])valid.Clone();broken[pos]=255;
+            File.WriteAllBytes(path,broken);
+            Check(SteamInfo.Load(steam,ids).Count==0,"malformed table, offset, size or missing terminator");
+        }
+        File.WriteAllBytes(path,valid.Take(123).ToArray());
+        Check(SteamInfo.Load(steam,ids).Count==0,"short directory");
+        Console.WriteLine("PASS indexed metadata, malformed shard, UTF-8 renderer and truncated index");
+    }
     static void Components(string root){
         var g=new Game{Root=root,Plugin=root};
         foreach(string n in new[]{"sl.dlss_g.dll","sl.common.dll","nvngx_dlssg.dll"})
@@ -443,6 +518,8 @@ static class DiscoveryTests {
         Directory.CreateDirectory(root);
         try{
             RuntimeSet.Home=home;
+            IndexedMetadata(home);
+            FolderInventory(home);
             Rebirth(home);
             DisplayDefault(home);
             JsonPreferenceTests.Run(home);
@@ -464,8 +541,18 @@ static class DiscoveryTests {
             watch.Done.Add(game.Key);watch.Save(home);
             watch=InstallWatch.Load(home);
             Check(watch.Changes(watch.Snapshot(common)).Count==0&&watch.Changes(watch.Snapshot(common)).Count==0,"baseline persisted");
+            Check(!watch.AwaitingConfirmation,"settled baseline stays quiet");
             Manifest(manifest,"18");var next=watch.Snapshot(common);
             Check(watch.Changes(next).Count==0&&watch.Changes(next.Concat(next).ToList()).Count==0,"first observation and duplicates");
+            Check(!watch.AwaitingConfirmation,"duplicate titles never accelerate setup");
+            var pendingWatch=new InstallWatch();
+            DateTime seen=DateTime.UtcNow;
+            Check(pendingWatch.Changes(next).Count==0&&pendingWatch.AwaitingConfirmation&&
+                pendingWatch.ConfirmationDue(seen,seen.AddSeconds(30),false)==seen.AddSeconds(4)&&
+                pendingWatch.ConfirmationDue(seen,seen.AddSeconds(30),true)==seen.AddSeconds(30)&&
+                pendingWatch.ConfirmationDue(seen,seen,false)==seen,"expedite only the second idle observation");
+            Check(pendingWatch.Changes(next).Count==1&&!pendingWatch.AwaitingConfirmation,"confirmation doesn't loop");
+            Console.WriteLine("PASS quicker automatic setup confirmation, busy deferral and duplicate suppression");
             Check(watch.Changes(next).Count==0&&watch.Changes(next).Single().Key!=game.Key,"two stable observations");
             var entry=next.Single();
             var g=new Game{AppId=entry.Id,Name=entry.Name,Root=root,Install=entry,SteamBase=home,Library=common};
@@ -474,6 +561,16 @@ static class DiscoveryTests {
             Cache(home,"Future.exe");
             g.Info=SteamInfo.Load(home,new HashSet<string>{entry.Id})[entry.Id];
             Check(g.Info.Eligible&&g.LaunchTarget()==exe,"new x64 title");InstallWatch.RequireEvidence(g);
+            var early=new ScanRun.StartTitle(g);
+            var checkedGame=Deck.InspectStart(early,common,home,watch.Drives,watch);
+            Check(checkedGame!=g&&checkedGame.Install.Key==entry.Key&&GamePlay.Verify(checkedGame)=="steam://rungameid/987654321","verified startup route");
+            Reject(()=>early.Resolve(new[]{entry,entry}),"duplicate startup installation");
+            Reject(()=>early.Resolve(new[]{game}),"stale startup build");
+            Reject(()=>Deck.InspectStart(early,common,home,new string[0],watch),"changed startup drives");
+            Manifest(manifest,"19");
+            Reject(()=>Deck.InspectStart(early,common,home,watch.Drives,watch),"startup changed during inspection");
+            Manifest(manifest,"18");
+            Console.WriteLine("PASS startup Steam preflight without dispatch, duplicate, changed build and revoked scope");
             g.Info.LaunchFiles.Add(@"profile\Game_x64_prof.exe");
             g.Info.LaunchFiles.Add(@"development\Game_x64_dev.exe");
             Check(g.LaunchTarget()==exe,"absent development builds do not hide the retail game");

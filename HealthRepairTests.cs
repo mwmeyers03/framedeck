@@ -14,6 +14,9 @@ partial class Lossless {
         if(Interleave!=null)Interleave(path,reverting);
     }
 }
+sealed partial class InstallWatch {
+    internal HealthRepair QueuedRepair(string key){return repairs[key];}
+}
 static class HealthRepairTests {
     static void Check(bool ok,string why){if(!ok)throw new Exception("Health repair: "+why);}
     static void Reject(Action attempt,string why,string expected=null){
@@ -58,8 +61,34 @@ static class HealthRepairTests {
         Check(!proposed.Saved&&File.ReadAllText(Profile)==before,"file races preserve XML");
         identity=SettingsSweep.Identity(exe);
         proposed.Interleave=null;
-        proposed.Save(validate);
-        Check(Read().Enabled(g),"clear retry succeeds");
+        Action overwrite=delegate{
+            using(var writer=File.Open(exe,FileMode.Open,FileAccess.Write,FileShare.ReadWrite|FileShare.Delete)){
+                writer.Position=renderer.Length-1;
+                writer.WriteByte((byte)(renderer[renderer.Length-1]^1));
+            }
+        };
+        Action move=()=>File.Move(exe,exe+".moved");
+        using(var writer=File.Open(exe,FileMode.Open,FileAccess.Write,FileShare.ReadWrite|FileShare.Delete)){
+            Reject(()=>AdaptiveCoverage.SaveRules(proposed,exe,delegate{throw new Exception("writer reached validation");}),
+                "existing writer at missing-rule commit");
+        }
+        Reject(()=>AdaptiveCoverage.SaveRules(proposed,exe,delegate{
+            validate();
+            Reject(overwrite,"late edit before aborted save");
+            throw new IOException("late veto");
+        }),"ignored late veto","late veto");
+        Check(!proposed.Saved&&File.ReadAllText(Profile)==before,"missing-rule veto preserves XML");
+        using(File.Open(exe,FileMode.Open,FileAccess.Write,FileShare.None)){}
+        bool checkedFinal=false;
+        AdaptiveCoverage.SaveRules(proposed,exe,delegate{
+            validate();
+            Reject(overwrite,"in-place edit after final addition check");
+            Reject(move,"replacement after final addition check");
+            checkedFinal=true;
+        });
+        using(File.Open(exe,FileMode.Open,FileAccess.Write,FileShare.None)){}
+        Check(checkedFinal&&Read().Enabled(g)&&File.ReadAllBytes(exe).SequenceEqual(renderer),"clear retry succeeds");
+        Console.WriteLine("PASS missing-rule repair denies writers and replacement through the final save and releases on veto or success");
         proposed.RevertLastSave();
         Check(File.ReadAllText(Profile)==before,"revert after clear");
         Console.WriteLine("PASS repair locked XML rechecks generator, loader, Steam build, PE header and renderer identity before retry");
@@ -218,6 +247,10 @@ static class HealthRepairTests {
         File.WriteAllText(Profile,before);
         Console.WriteLine("PASS repair interleaving: denied write + File.Replace inside Save and RevertLastSave, prior edits and changed backup preserved");
     }
+    // The fixture substitutes only the signed-plugin validation step.
+    static void FixtureCommit(this HealthRepair repair,Game g,string home,InstallWatch watch,Lossless ls,Action enable,List<Game> inventory=null){
+        repair.Commit(g,home,watch,ls,delegate{},enable,inventory);
+    }
     static void GameSettings(string home,Game g,InstallWatch watch,string exe){
         Hardware.Current=Hardware.Classify("NVIDIA GeForce RTX 5060");
         GameFrameSettings.SetAutomatic(home,true);
@@ -227,7 +260,11 @@ static class HealthRepairTests {
         const string off="[/Script/Test.TestGameUserSettings]\nbEnableDLSSFG=False\nMusic=7\n";
         string on=off.Replace("False","True");
         string shared=File.ReadAllText(Profile);
-        Func<HealthRepair> plan=()=>HealthRepair.Plan(home,watch,g,Hardware.Current,Read(),GameFrameSettings.Automatic(home));
+        Func<HealthRepair> candidate=()=>HealthRepair.Candidate(home,watch,g,Hardware.Current,Read(),GameFrameSettings.Automatic(home));
+        Func<HealthRepair> plan=delegate{
+            var found=candidate();
+            return found==null?null:found.Plan(new List<Game>{g});
+        };
         var builds=new List<SteamInstall>{g.Install};
         var games=new List<Game>{g};
         Func<int> poll=()=>watch.Changes(builds,games,home).Count;
@@ -244,7 +281,7 @@ static class HealthRepairTests {
         Check(File.ReadAllText(user)==off&&File.ReadAllText(Profile)==shared,"failed validation preserved both files");
         File.WriteAllText(user,off.Replace("Music=7","Music=9"));
         Check(!enable.Matches(plan()),"changed preference fingerprint");
-        Reject(()=>enable.Commit(g,home,watch,Read(),delegate{}),"changed setting after observation");
+        Reject(()=>enable.FixtureCommit(g,home,watch,Read(),delegate{}),"changed setting after observation");
         File.WriteAllText(user,off);
         AutoInstall.HoldGraphics(home,g,true);Check(plan()==null,"manual FG pause");
         bool retry;WatchAction outcome;
@@ -259,12 +296,107 @@ static class HealthRepairTests {
         Console.WriteLine("PASS repair delayed graphics file, stable queue, unsigned plugin refusal, changed preference, holds and protected game");
         // Exercise the post-validation transaction separately. The synthetic
         // plugin pair above is unsigned and cannot authorize live edits.
-        Reject(()=>enable.Commit(g,home,watch,Read(),delegate{throw new IOException("busy");}),"failed switch","busy");
+        Reject(()=>enable.FixtureCommit(g,home,watch,Read(),delegate{throw new IOException("busy");}),"failed switch","busy");
         Check(File.ReadAllText(Profile)==shared&&File.ReadAllText(user)==off,"restore exact shared rule on failed switch");
-        Reject(()=>enable.Commit(g,home,watch,Read(),delegate{File.Delete(user);throw new IOException("missing");}),"missing switch","missing");
+        foreach(string marker in new[]{"optiscaler.ini","version.dll"}){
+            string conflict=Path.Combine(g.Root,marker);
+            var transaction=Read();
+            string detached=null;
+            transaction.Interleave=delegate(string file,bool reverting){
+                if(reverting)File.WriteAllText(conflict,"existing");
+            };
+            Reject(()=>enable.FixtureCommit(g,home,watch,transaction,delegate{
+                detached=File.ReadAllText(Profile);
+                throw new IOException("busy");
+            }),"generator appearing during rollback","Review frame generation before restoring Auto Scale. The original profile backup was kept.");
+            Check(transaction.Saved&&!Read().Enabled(g)&&File.ReadAllText(Profile)==detached&&
+                File.ReadAllText(conflict)=="existing"&&File.ReadAllText(user)==off,"late conflict leaves siblings, game and backup intact");
+            File.Delete(conflict);
+            File.WriteAllText(Profile,shared);g.ReadProfile(Read());
+        }
+        var replacement=Read();
+        var stamp=File.GetLastWriteTimeUtc(exe);
+        byte[] original=File.ReadAllBytes(exe);
+        Action<int> mutate=offset=>{
+            using(var writer=File.Open(exe,FileMode.Open,FileAccess.Write,FileShare.ReadWrite|FileShare.Delete)){
+                writer.Position=offset;
+                writer.WriteByte((byte)(original[offset]^1));
+            }
+            File.SetLastWriteTimeUtc(exe,stamp);
+        };
+        Action edit=()=>mutate(original.Length-1);
+        var prior=SettingsSweep.Identity(exe);
+        Action unexpected=delegate{throw new Exception("Unexpected callback without verified renderer");};
+        Reject(()=>candidate().Commit(g,home,watch,replacement,unexpected,unexpected),"unproved candidate");
+        var round=new InstallWatch();
+        Check(String.Concat(Enumerable.Range(0,6).Select(i=>round.NextProof(new[]{"b","c","a"})))=="abcabc","fair proof rotation");
+        using(var me=Process.GetCurrentProcess()){
+            var busy=new List<Game>{new Game{Exe=me.MainModule.FileName}};
+            Reject(()=>candidate().Plan(busy),"proof during gameplay");
+            Reject(()=>enable.Commit(g,home,watch,replacement,unexpected,unexpected,busy),"commit during gameplay");
+        }
+        using(var large=File.OpenWrite(exe))large.SetLength(HealthRepair.MaxRendererBytes+1);
+        Reject(()=>plan(),"oversized renderer",HealthRepair.TooLarge);
+        Check(poll()==0&&watch.Notice(g.Install.Key).Detail==HealthRepair.TooLarge,"size hold cannot fall through");
+        File.WriteAllBytes(exe,original);File.SetLastWriteTimeUtc(exe,stamp);
+        Check(poll()==0,"fresh first observation after oversized hold");
+        foreach(int offset in new[]{original.Length/2,original.Length-1}){
+            mutate(offset);
+            Check(SettingsSweep.Identity(exe)==prior&&Game.X64(exe,false),"metadata-preserving fixture is still a valid PE");
+            Check(!enable.Matches(plan()),"different bytes invalidate the preview");
+            Check(poll()==1&&watch.QueuedRepair(g.Install.Key).Matches(enable),"confirmation retained the first digest");
+            var queued=watch.QueuedRepair(g.Install.Key);
+            Reject(()=>queued.Commit(g,home,watch,replacement,unexpected,unexpected),"same-stamp edit",HealthRepair.RendererChanged);
+            Check(!replacement.Saved&&File.ReadAllText(Profile)==shared&&File.ReadAllText(user)==off&&
+                File.ReadAllBytes(exe)[offset]==(byte)(original[offset]^1),"content refusal leaves renderer and profiles untouched");
+            File.WriteAllBytes(exe,original);File.SetLastWriteTimeUtc(exe,stamp);
+        }
+        Console.WriteLine("PASS full renderer digest rejects same-stamp middle and end edits before callbacks, busy and oversized holds, fair observation");
+        edit();
+        var changed=File.ReadAllBytes(exe);
+        var fresh=plan();
+        using(var writer=File.Open(exe,FileMode.Open,FileAccess.Write,FileShare.ReadWrite|FileShare.Delete)){
+            Reject(()=>enable.Commit(g,home,watch,replacement,unexpected,unexpected),"permissive writer before validation");
+        }
+        Reject(()=>fresh.Commit(g,home,watch,replacement,delegate{
+            Check(File.ReadAllBytes(exe).SequenceEqual(changed),"validator sees current bytes");
+            Reject(edit,"interleaved write during failed validation");
+            throw new IOException("fixture veto");
+        },unexpected),"ignored validation failure","fixture veto");
+        Check(!replacement.Saved&&File.ReadAllText(Profile)==shared&&File.ReadAllText(user)==off&&
+            File.ReadAllBytes(exe).SequenceEqual(changed),"validation failure leaves newer edit and both profiles untouched");
+        File.WriteAllBytes(exe,original);File.SetLastWriteTimeUtc(exe,stamp);
+        Check(enable.Matches(plan()),"failed validation released the renderer");
+        Console.WriteLine("PASS repair defers to an open writer and honors a final veto after a metadata-preserving edit");
+        int stages=0;
+        replacement.Interleave=delegate(string file,bool reverting){
+            Reject(edit,"same-file edit inside locked XML write");
+            Reject(()=>File.Move(exe,exe+".old"),"late renderer replacement");
+            stages|=reverting?2:1;
+        };
+        Reject(()=>enable.Commit(g,home,watch,replacement,delegate{
+            Reject(edit,"edit during final validation");
+        },delegate{
+            Reject(edit,"edit between detach and rollback");
+            throw new IOException("switch failed");
+        }),"unexpected switch","switch failed");
+        Check(stages==3&&File.ReadAllBytes(exe).SequenceEqual(original)&&File.ReadAllText(Profile)==shared,
+            "both writes protected, exact rollback");
+        using(var writer=File.Open(exe,FileMode.Open,FileAccess.Write,FileShare.ReadWrite|FileShare.Delete)){
+            Reject(()=>enable.FixtureCommit(g,home,watch,Read(),delegate{}),"existing renderer writer");
+        }
+        File.Move(exe,exe+".old");
+        Reject(()=>enable.FixtureCommit(g,home,watch,Read(),delegate{}),"missing renderer");
+        File.Copy(exe+".old",exe);
+        Check(File.ReadAllText(Profile)==shared&&!enable.Matches(plan()),"replacement invalidates repair");
+        File.Delete(exe);File.Move(exe+".old",exe);
+        Check(enable.Matches(plan()),"original renderer remains eligible after release");
+        Console.WriteLine("PASS repair excludes in-place writes through rollback, defers on existing writer or missing renderer and releases the handle");
+        Console.WriteLine("PASS repair rejects a replacement renderer and keeps LSFG detached on a late generator or loader during rollback");
+        Reject(()=>enable.FixtureCommit(g,home,watch,Read(),delegate{File.Delete(user);throw new IOException("missing");}),"missing switch","missing");
         Check(!Read().Enabled(g),"vanished setting leaves backup only");
         File.WriteAllText(Profile,shared);File.WriteAllText(user,off);
-        Reject(()=>enable.Commit(g,home,watch,Read(),delegate{File.WriteAllText(user,on);throw new IOException("late failure");}),"late failure","late failure");
+        Reject(()=>enable.FixtureCommit(g,home,watch,Read(),delegate{File.WriteAllText(user,on);throw new IOException("late failure");}),"late failure","late failure");
         Check(!Read().Enabled(g)&&File.ReadAllText(user)==on,"never re-enable after late success");
         File.WriteAllText(Profile,shared);g.ReadProfile(Read());
         var saved=plan();
@@ -272,12 +404,12 @@ static class HealthRepairTests {
         var race=Read();
         using(var me=Process.GetCurrentProcess()){
             race.Interleave=delegate{games.Add(new Game{Exe=me.MainModule.FileName});};
-            Reject(()=>saved.Commit(g,home,watch,race,delegate{},games),"late game start","Game or watch settings changed. Retrying later.");
+            Reject(()=>saved.FixtureCommit(g,home,watch,race,delegate{},games),"late game start","Game or watch settings changed. Retrying later.");
             games.RemoveAt(1);
             Check(File.ReadAllText(Profile)==shared,"late process recheck preserved original");
         }
         Console.WriteLine("PASS repair final idle recheck rejects a process appearing after profile lock before write");
-        saved.Commit(g,home,watch,Read(),delegate{throw new Exception("unexpected game edit");});
+        saved.FixtureCommit(g,home,watch,Read(),delegate{throw new Exception("unexpected game edit");});
         Check(!Read().Enabled(g)&&File.ReadAllText(user)==on&&plan()==null&&poll()==0&&poll()==0,"duplicate removed once");
         GameFrameSettings.Configure(g,home,out retry,out outcome);
         Check(!retry&&outcome==WatchAction.SavedFG,"already enabled switch read back");
@@ -294,7 +426,7 @@ static class HealthRepairTests {
         }finally{File.Delete(pending);}
         Console.WriteLine("PASS watch outcome for held and saved switch, missing reader and interrupted override");
         File.WriteAllText(user,off);File.WriteAllText(Profile,shared);g.ReadProfile(Read());
-        enable.Commit(g,home,watch,Read(),delegate{
+        enable.FixtureCommit(g,home,watch,Read(),delegate{
             Check(GraphicsSwitch.Write(GraphicsSwitch.Find(g),g.AppId,false,delegate{}),"isolated graphics write");
         });
         Check(File.ReadAllText(user)==on&&!Read().Enabled(g)&&plan()==null&&poll()==0&&poll()==0,"switch readback and idle reruns");

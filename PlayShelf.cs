@@ -88,6 +88,7 @@ sealed class PlaySession {
     internal string Key,Run,Build,RendererPath,ReadingNote,CounterNotice;
     internal int Pid;
     internal PerformancePoint Point;
+    internal OutputSample Output;
     internal string ObservedProfile;
     internal bool ChangedProfile;
     internal DateTime ProfileSince;
@@ -168,7 +169,9 @@ sealed class PlaySession {
                     session.ChangedProfile|=game.MixedDisplay(preview.State);
                     // A display change retires comparisons, but a fresh paired
                     // interval can still report actual measured rates.
-                    if(session.Capture(preview,p.Id,now,game.AppId)&&!session.ChangedProfile&&
+                    if(PerformanceRun.Id(game.CheckedFiles)&&PostPlay.Installation(game)!=game.CheckedFiles){
+                        session.ReadingNote="Game files changed. Refresh the library before checking output.";
+                    }else if(session.Capture(preview,p.Id,now,game.AppId,game.CheckedFiles)&&!session.ChangedProfile&&
                        PerformanceRun.Id(game.CheckedFiles)&&!String.IsNullOrWhiteSpace(game.Install.Build)){
                         var output=TrialOutput.Foreground(preview.State);
                         if(output!=null&&output.Hz==game.ObservedTarget(preview.State)){
@@ -208,7 +211,7 @@ sealed class PlaySession {
     // Previous() has matched the renderer, process start, title and build.
     // A gap resets the observation span, never the identity or a mixed run.
     internal void ContinueRun(PlaySession prior){
-        Headline=prior.Headline;Detail=prior.Detail;Sampled=prior.Sampled;Checked=prior.Checked;
+        Output=prior.Output;Headline=prior.Headline;Detail=prior.Detail;Sampled=prior.Sampled;Checked=prior.Checked;
         ReadingNote=prior.ReadingNote;CounterNotice=prior.CounterNotice;CounterUnavailable=prior.CounterUnavailable;
         ChangedProfile=prior.ChangedProfile;ObservedProfile=prior.ObservedProfile;
     }
@@ -220,9 +223,9 @@ sealed class PlaySession {
         if(ChangedProfile||Point.At>now.AddSeconds(2)||Point.At-ProfileSince<TimeSpan.FromSeconds(30))Point=null;
     }
     void ClearReading(){
-        Headline=Detail=null;Sampled=default(DateTime);Point=null;
+        Output=null;Headline=Detail=null;Sampled=default(DateTime);Point=null;
     }
-    internal bool Capture(TimingPreview p,int pid,DateTime now,string id){
+    internal bool Capture(TimingPreview p,int pid,DateTime now,string id,string binding=null){
         ClearReading();
         ReadingNote="Waiting for timing data from this launch.";
         if(p==null||p.State==null||p.State.process==null||p.State.process.id!=pid||
@@ -232,6 +235,7 @@ sealed class PlaySession {
         if(ReadingNote!=null)return false;
         var scene=p.Scene;
         Sampled=scene.End;
+        Output=new OutputSample(p,binding,Run);
         Headline=scene.BatchFps.ToString("F0")+" FPS median  ·  "+scene.Factor+"×";
         DescribeReading(p,id);
         return true;

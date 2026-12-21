@@ -25,11 +25,15 @@ static partial class RuntimeSet {
     };
     internal static string ProductionHash(string name){return Rules.Single(x=>x[0]==name)[2];}
     public static string Home=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"FrameDeck");
-    internal static string Sum(Stream stream){using(var alg=SHA256.Create())return BitConverter.ToString(alg.ComputeHash(stream)).Replace("-","");}
+    // Use Windows CNG for large files on .NET Framework. Always hash the
+    // entire supplied stream, including backups. Never reuse a prior digest.
+    internal static string Sum(Stream stream){
+        using(var alg=new SHA256Cng())return BitConverter.ToString(alg.ComputeHash(stream)).Replace("-","");
+    }
     public static string Hash(string file){
         Game.CheckPath(Path.GetDirectoryName(file));
         if((File.GetAttributes(file)&FileAttributes.ReparsePoint)!=0)throw new IOException("Linked file refused.");
-        using(var s=File.OpenRead(file))return Sum(s);
+        using(var s=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.Read,65536,FileOptions.SequentialScan))return Sum(s);
     }
     static bool Layout(Game g){
         return Trial(g)||g!=null&&!g.Deferred&&g.AppId=="2272250"&&g.Info.Id==g.AppId&&g.Dir!=null&&g.Plugin!=null&&

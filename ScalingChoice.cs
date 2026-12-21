@@ -63,15 +63,18 @@ static partial class AutoInstall {
     internal static ScalingChoice Choice(string home,Game g,string exe){
         try{
             byte[] saved=ReadChoice(HoldPath(home,g));
-            if(saved==null)return ScalingChoice.Auto;
-            if(saved.SequenceEqual(GameBytes))return ScalingChoice.PreferGame;
-            var text=Encoding.UTF8.GetString(saved);
-            if(text.Length!=Preferred.Length+64||!text.StartsWith(Preferred,StringComparison.Ordinal)||
-                text.Skip(Preferred.Length).Any(c=>!"0123456789ABCDEF".Contains(c)))return ScalingChoice.Paused;
-            return text==Binding(g,exe)?ScalingChoice.PreferExternal:ScalingChoice.PathChanged;
+            return DecodeChoice(saved,g,exe);
         }catch(IOException ex){if(Game.DiskFault(ex))throw;}
         catch(UnauthorizedAccessException){}
         return ScalingChoice.Paused;
+    }
+    static ScalingChoice DecodeChoice(byte[] saved,Game g,string exe){
+        if(saved==null)return ScalingChoice.Auto;
+        if(saved.SequenceEqual(GameBytes))return ScalingChoice.PreferGame;
+        var text=Encoding.UTF8.GetString(saved);
+        if(text.Length!=Preferred.Length+64||!text.StartsWith(Preferred,StringComparison.Ordinal)||
+            text.Skip(Preferred.Length).Any(c=>!"0123456789ABCDEF".Contains(c)))return ScalingChoice.Paused;
+        return text==Binding(g,exe)?ScalingChoice.PreferExternal:ScalingChoice.PathChanged;
     }
     internal static bool CanUseGame(Game g){
         return g!=null&&!g.BrowseOnly&&!g.Desktop&&!g.Deferred&&!g.Ambiguous&&!g.Incomplete&&!g.RecompCrash&&
@@ -194,18 +197,26 @@ static partial class AutoInstall {
     }
     // Stage a plain pause first. Interruption cannot leave permission to install
     // a mod over a saved profile. Publish the narrower choice only after Save.
-    internal static void SaveManual(string home,Game g,Lossless ls,string exe,bool remove,Action save,bool preferGame=false){
-        if(String.IsNullOrEmpty(g.AppId)){save();return;}
+    internal static void SaveManual(string home,Game g,Lossless ls,string exe,bool remove,Action save,bool preferGame=false,
+        ReviewedChoice review=null,Action recheck=null){
+        if(String.IsNullOrEmpty(g.AppId)){if(review==null)save();else ls.Save(recheck);return;}
         string file=HoldPath(home,g);
         string binding=remove?null:Binding(g,exe);
         if(!remove&&(binding==null||ls.Custom(g)||!ls.OwnedTarget(g).HasValue||
             !String.Equals(ls.OwnedPath(g),exe,StringComparison.OrdinalIgnoreCase)))
             throw new IOException("The selected profile no longer matches a scanned game. Rescan before saving.");
         if(remove&&ls.OwnedPath(g)!=null)throw new IOException("The game still has a matching profile.");
-        var before=BeforeEdit(file);
+        var before=review==null?BeforeEdit(file):review.Require(file);
         byte[] pending=Encoding.UTF8.GetBytes("FrameDeck / Paused "+Guid.NewGuid().ToString("N"));
         ReplaceChoice(file,before,pending);
-        try{save();}
+        try{
+            if(review==null)save();
+            else ls.Save(delegate{
+                recheck();
+                var current=ReadChoice(file);
+                if(current==null||!current.SequenceEqual(pending))throw new IOException("Game preference changed during save.");
+            });
+        }
         catch(Exception ex){
             if(!Game.DiskFault(ex)&&!ls.Saved)ReplaceChoice(file,pending,before);
             throw;

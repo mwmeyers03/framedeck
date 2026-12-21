@@ -107,5 +107,47 @@ static class PlayGuardTests {
         }finally{Hardware.Current=before;}
         Console.WriteLine("PASS Game watch skips 720 inventory passes across GPU families and rechecks before setup");
     }
-    internal static void Run(){Names();Schedule();Work();}
+    static void DiagnosticSnapshot(){
+        var trace=new LaunchTrace();
+        trace.Mark("Helper requested");trace.Mark("Renderer detected");trace.Mark("Helper requested");
+        var names=trace.DiagnosticEvents();
+        Check(names.Length==2&&names[0]=="Helper requested"&&names[1]=="Renderer detected",
+            "pre-binding request stays before renderer, duplicate cannot promote it");
+        names[0]="changed";trace.Mark("Helper start failed");
+        var later=trace.DiagnosticEvents();
+        Check(names.Length==2&&later.Length==3&&later[0]=="Helper requested"&&later[2]=="Helper start failed",
+            "diagnostic snapshots preserve original keys and own their arrays");
+    }
+    static void LaunchObservations(){
+        var t=new LaunchTrace();
+        t.Mark("Store dispatch");t.Mark("Store returned");
+        Check(t.Observation()=="No renderer seen","store return alone cannot confirm launch");
+        t.Mark("Renderer detected");
+        Check(t.Observation()=="Renderer seen","renderer need not have a window");
+        t.Mark("Game window detected");
+        Check(t.Observation()=="Game window seen"&&!t.Has("Game in foreground"),"window alone cannot establish focus");
+        t.Mark("Game in foreground");
+        Check(t.Observation()=="Game seen in focus"&&t.Advice().Contains("unknown"),"focus cannot establish helper state");
+        foreach(string error in new[]{"Process ended or changed","Process observation unavailable","Observation unavailable"}){
+            var missed=new LaunchTrace();missed.Mark(error);
+            Check(missed.ObservationUnavailable()&&missed.Observation()=="Observation unavailable","missing observations stay unknown");
+            missed.Mark("Game in foreground");
+            Check(missed.Observation()=="Game seen in focus"&&missed.Advice().Contains("unknown"),"probe failure preserves first sighting");
+        }
+        var held=new LaunchTrace();held.Mark("Helper start failed");
+        Check(!held.Has("Helper requested")&&!held.Advice().Contains("stopped")&&held.Details().Contains("Helper startup error"),
+            "setup error must not imply a request or process exit");
+        t.Mark("Helper requested");t.Mark("Helper start returned");
+        Check(t.Observation()=="Game seen in focus"&&!t.Has("Helper process present"),"helper API return cannot prove startup");
+        t.Mark("Helper process present");
+        Check(t.Observation()=="Helper process seen"&&t.Advice().Contains("unknown"),"process alone cannot prove capture");
+        t.Mark("Scaling window observed");
+        Check(t.Observation()=="Scaling window seen"&&t.Advice().Contains("unknown"),"surface alone cannot prove capture");
+        t.Mark("Helper start failed");
+        Check(!t.Advice().Contains("stopped"),"late startup error cannot imply exit");
+        t.Mark("Helper exited during startup");
+        Check(t.Advice().Contains("stopped"),"explicit exit takes priority");
+        Console.WriteLine("PASS launch observation boundaries, missing probes and startup error versus confirmed exit");
+    }
+    internal static void Run(){Names();LaunchObservations();DiagnosticSnapshot();Schedule();Work();}
 }

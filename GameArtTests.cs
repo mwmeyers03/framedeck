@@ -55,6 +55,15 @@ static class GameArtTests {
         Check(!art.IconTarget(game,game.Exe),"unverified executable");
         game.Info.LaunchFiles.Add("SpaceRace.exe");
         Check(art.IconTarget(game,game.Exe),"one identified renderer");
+        game.Launcher.Store="Ubisoft";
+        var iconDir=Directory.CreateDirectory(Path.Combine(folder,@"support\Icons")).FullName;
+        var supplied=Path.Combine(iconDir,"Game.ico");
+        Picture(supplied,256,256);
+        Check(art.PackageIcon(game)==supplied&&art.Load(game,false).PixelWidth==144,"dedicated package icon");
+        game.Incomplete=true;Check(art.PackageIcon(game)==null,"incomplete package");game.Incomplete=false;
+        Picture(Path.Combine(iconDir,"Other.ico"),256,256);
+        Check(art.PackageIcon(game)==null,"ambiguous package icons");
+        game.Launcher.Store="RecompLauncher";
         game.Blocked=true;Check(!art.IconTarget(game,game.Exe),"blocked executable");game.Blocked=false;
         game.Info.Protected=true;Check(!art.IconTarget(game,game.Exe),"protected executable");game.Info.Protected=false;
         game.Exe=Path.Combine(folder,"Launcher.exe");game.Info.LaunchFiles[0]="Launcher.exe";
@@ -85,6 +94,30 @@ static class GameArtTests {
         string cache=Directory.CreateDirectory(Path.Combine(temp,"RecompArt")).FullName;
         string epic=Directory.CreateDirectory(Path.Combine(temp,"EpicArt")).FullName;
         var art=new GameArt.Sources(drives,cache){EpicRoot=epic};
+        var steam=new Game{Root=root,SteamBase=temp,AppId="723",Info=new SteamInfo{Id="723",Type="Demo"},
+            Install=new SteamInstall{Id="723",Root=root,FileName="appmanifest_723.acf"}};
+        Check(GameArt.Sources.PublicUrl(steam).EndsWith("/723/library_600x900.jpg"),"numeric verified Steam demo");
+        steam.Install.Id="724";Check(GameArt.Sources.PublicUrl(steam)==null,"mismatched install");
+        steam.Install.Id="723";steam.Ambiguous=true;Check(GameArt.Sources.PublicUrl(steam)==null,"ambiguous install");
+        steam.Ambiguous=false;steam.Info.Id=steam.Install.Id=steam.AppId="../723";
+        Check(GameArt.Sources.PublicUrl(steam)==null,"invalid public route");
+        foreach(var data in new[]{new byte[5000001],new byte[]{255,216,0},new byte[103]}){
+            bool rejected=false;
+            try{GameArt.Sources.ReadCover(new MemoryStream(data));}catch(IOException){rejected=true;}
+            Check(rejected,"over-limit or incomplete cover");
+        }
+        steam.Info.Id=steam.Install.Id=steam.AppId="723";
+        art.PicturesRoot=Directory.CreateDirectory(Path.Combine(temp,"Downloads")).FullName;
+        var path=art.PublicFile(steam);
+        Picture(path,600,900);
+        var stamp=art.CoverStamp(path);
+        Picture(path,300,450);
+        bool held=false;
+        try{art.Forget(steam,stamp);}catch(IOException){held=true;}
+        Check(held&&File.Exists(path),"cover removal preserves newer edit");
+        art.Forget(steam,art.CoverStamp(path));
+        Check(!File.Exists(path),"remove verified cached cover");
+        Console.WriteLine("PASS Steam identity, public cover limits, stale removal and recovery");
         var game=new Game{Root=root,SteamBase=temp,AppId="723"};
         string folder=Path.Combine(temp,@"appcache\librarycache\723");
         Picture(Path.Combine(folder,new string('4',40),"library_header.jpg"),460,215);
@@ -133,6 +166,14 @@ static class GameArtTests {
         Picture(Path.Combine(cache,@"cache\img",GameArt.Sources.CacheKey(url)),100,130);
         File.WriteAllText(Path.Combine(cache,@"cache\pc-catalog.json"),"{\"apps\":[{\"id\":\"example\",\"project_grid\":\""+url+"\"}]}");
         Check(art.Load(recomp,false).PixelWidth==100,"late Recomp project grid cache");
+        string indexFile=Path.Combine(cache,@"cache\pc-catalog.json");
+        string item="{\"id\":\"example\",\"project_cover\":\""+url+"\"}";
+        File.WriteAllText(indexFile,"{\"apps\":["+item+"]}");
+        File.SetLastWriteTimeUtc(indexFile,DateTime.UtcNow.AddMinutes(-2));
+        Check(art.Load(recomp,false).PixelHeight==130,"local project cover by indexFile ID");
+        File.WriteAllText(indexFile,"{\"apps\":["+item+","+item+"]}");
+        File.SetLastWriteTimeUtc(indexFile,DateTime.UtcNow.AddMinutes(-1));
+        Check(art.Load(recomp,false)==null,"duplicate indexFile ID cannot pick a cover");
         Picture(Path.Combine(root,@"Assets\Square150x150Logo.scale-200.png"),90,90);
         Check(art.Load(Title(root,"Xbox","example"),false).PixelWidth==90,"Xbox qualified artwork");
         Console.WriteLine("PASS Epic catalog portraits, broken hero fallback, late Recomp grids and scaled Xbox assets");
@@ -173,6 +214,9 @@ static class GameArtTests {
             var cover=art.Load(steam,false);
             Check(cover.PixelWidth==144&&cover.PixelHeight==216,"bounded hash directory cover");
             Check(art.Load(steam,true).PixelWidth==640,"flat Steam banner");
+            var strip=art.Load(steam,true,true);
+            Check(strip.IsFrozen&&strip.PixelWidth==560&&strip.PixelHeight==280&&art.Load(steam,true).PixelWidth==640,
+                "bounded shelf image stays separate from spotlight");
             var xbox=Title(root,"Xbox","Example");
             var config=Path.Combine(root,"MicrosoftGame.config");
             Picture(Path.Combine(root,@"Media\tile.png"),80,80);
@@ -201,6 +245,7 @@ static class GameArtTests {
             string source=Path.Combine(temp,"override.png");
             Picture(source,90,135);
             art.StorePicture(steam,source);
+            Check(art.Load(steam,true,true).PixelWidth==540,"bounded portrait shelf");
             Check(art.HasPicture(steam)&&art.Load(steam,false).PixelWidth==90&&art.Load(steam,true).PixelWidth==1120,"custom portrait overrides both");
             try{art.StorePicture(steam,Path.Combine(broken,"cover.png"));throw new Exception("invalid image accepted");}catch(IOException){}
             Check(art.Load(steam,false).PixelWidth==90,"bad replacement leaves chosen image intact");

@@ -27,6 +27,7 @@ partial class Deck {
     }
     InstallWatch steamWatch;
     DateTime watchDue,coverageDue=DateTime.MaxValue;
+    volatile bool checkingLongshotUpdate;
     bool polling,waitingForProfiles;
     bool inventoryLoaded;
     PlayGuard playWindow;
@@ -47,9 +48,10 @@ partial class Deck {
         catch(Exception ex){watchStatus=ex.Message;if(Game.DiskFault(ex))HaltMonitoring();}
     }
     void StopWatch(){
+        IndexPreview.Clear(Home);
         AdaptiveCoverage.Set(Home,false);
         playWindow=null;
-        scalingRetry=DateTime.MaxValue;coverageDue=DateTime.MaxValue;waitingForProfiles=false;
+        coverageDue=DateTime.MaxValue;waitingForProfiles=false;
         foreach(var game in games.Where(g=>g.AutoScaleScope)){
             game.AutoScaleScope=false;
             if(game.Scaling!=null&&game.Scaling.ExternalOnly){
@@ -60,7 +62,7 @@ partial class Deck {
         InstallWatch.Disable(Home);MarkWatchReady(false);
         if(steamWatch!=null)steamWatch.RememberResults(false);
         steamWatch=null;watchStatus=lastReport="";
-        tray.Text="FrameDeck  •  Click to open";
+        tray.Text=TrayLabel+"  •  Click to open";
     }
     string WatchConsent(){
         return Hardware.Current.Legacy&&!AutoInstall.ExternalOnly(Home)?
@@ -75,13 +77,13 @@ partial class Deck {
         steamWatch=InstallWatch.Enable(Home,DefaultRoot(),drives);
         health=new MonitorHealth();
         watchStatus=lastReport="";watchDue=DateTime.MinValue;
-        if(AdaptiveCoverage.Enabled(Home)){scalingStartup=true;LoadLibrary(true);}
+        if(AdaptiveCoverage.Enabled(Home))LoadLibrary(true);
     }
     void ToggleStores(){
         if(busy||polling){Notify("Wait a moment for the library check to finish.");return;}
         if(steamWatch==null){Notify("Enable Steam watch first to select the drives to monitor.");return;}
         bool enable=!steamWatch.Other;
-        if(enable&&!Ask("Check existing and future non-Steam games on "+String.Join(", ",steamWatch.Drives)+"?\n\n"+WatchConsent()+" Lossless Scaling may restart. Steam may open it when a game with a managed profile gets focus. Close games before setup and use only where permitted.","Watch other launchers"))return;
+        if(enable&&!Ask("Check existing and future non-Steam games on "+String.Join(", ",steamWatch.Drives)+"?\n\n"+WatchConsent()+" Lossless Scaling may restart. A matching game can request a minimized start or open it through Steam. Close games before setup and use only where permitted.","Watch other launchers"))return;
         steamWatch.Other=enable;
         try{steamWatch.Save(Home);}catch{steamWatch.Other=!enable;throw;}
         watchDue=DateTime.MinValue;
@@ -141,6 +143,7 @@ partial class Deck {
         var check=new BackgroundWorker();
         bool tuning=lastGame!=null;
         var prior=playWindow;
+        string longshotNote="";
         List<PreferenceAudit> updates=null;
         check.DoWork+=delegate(object sender,DoWorkEventArgs e){
             var saved=InstallWatch.Load(home);
@@ -150,7 +153,22 @@ partial class Deck {
                 ()=>current.Changes(current.Snapshot(common),inventory,home),
                 ()=>DateTime.UtcNow>=coverageDue||waitingForProfiles&&File.Exists(Lossless.FileName),
                 ()=>InstallWatch.ActiveGame(inventory)||Lossless.ActiveProfileRunning());
-            if(pass.Queue!=null&&pass.Queue.Count==0&&!pass.RetryCoverage&&!pass.Waiting)updates=current.ReadChanges(inventory);
+            if(pass.Queue!=null&&pass.Queue.Count==0&&!pass.RetryCoverage&&!pass.Waiting){
+                updates=current.ReadChanges(inventory);
+                if(Longshot.HasLayer){
+                    checkingLongshotUpdate=true;
+                    try{
+                        Func<bool> idle=()=>!busy&&!diskStopped&&!checkingLaunch&&!IsDisposed&&games==inventory&&
+                            steamWatch==current&&!InstallWatch.ActiveGame(inventory);
+                        try{
+                            if(!checkingLaunch&&!busy)longshotNote=Longshot.TryCarry(home,idle);
+                        }catch(Exception ex){if(Game.DiskFault(ex))throw;longshotNote="Longshot 4× needs review in Game setup.";}
+                        try{
+                            LauncherShortcut.CheckInstalled(home,()=>idle()&&!Lossless.ActiveProfileRunning());
+                        }catch(Exception ex){if(Game.DiskFault(ex))throw;}
+                    }finally{checkingLongshotUpdate=false;}
+                }
+            }
             e.Result=pass;
         };
         check.RunWorkerCompleted+=delegate(object sender,RunWorkerCompletedEventArgs e){
@@ -162,18 +180,23 @@ partial class Deck {
             var queue=pass.Queue;
             pass.Record(health,DateTime.UtcNow);
             if(queue==null)return;
+            if(queue.Count==0&&!pass.RetryCoverage)
+                watchDue=current.ConfirmationDue(DateTime.UtcNow,watchDue,WatchPlaying||pass.Waiting);
             if(updates!=null&&!WatchPlaying){
                 foreach(var item in updates)if(item.Apply(current,PreferenceUpdated))failedChecks.Remove(item.Game);
                 if(refreshHealthRows!=null)refreshHealthRows();
             }
+            if(view!=null&&Visible&&page==0&&filter==8&&!WatchPlaying&&!checkingLaunch&&finder==null&&
+                Enabled&&OwnedForms.Length==0&&!typing.IsEnabled)Filter(true);
             MarkWatchReady(true);
-            tray.Text="FrameDeck  •  Game watch  •  "+DateTime.Now.ToString("HH:mm:ss");
+            tray.Text=TrayLabel+"  •  Game watch  •  "+DateTime.Now.ToString("HH:mm:ss");
             if(queue.Count==0&&pass.RetryCoverage&&!WatchPlaying&&!checkingLaunch&&finder==null&&Enabled&&OwnedForms.Length==0&&
                 (openMenu==null||!openMenu.IsOpen)){
                 LoadLibrary(true);return;
             }
             if(queue.Count==0){
-                watchStatus=current.HasDeferred?"Waiting to retry a game. Other games are still checked.":"";ReportWatch(watchStatus==""?current.Status:watchStatus,false);return;
+                if(playNow&&view==null&&!pass.Waiting&&pass.Play==null)PrepareAfterWatch();
+                watchStatus=current.HasDeferred?"Waiting to retry a game. Other games are still checked.":longshotNote??"";ReportWatch(watchStatus==""?current.Status:watchStatus,false);return;
             }
             if(WatchPlaying||pass.Waiting){
                 watchStatus=current.Waiting(queue);

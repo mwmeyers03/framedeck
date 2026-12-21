@@ -11,7 +11,7 @@ using System.Threading;
 // Installation and settings edits stay on the original 4.1 profile. A
 // qualified update may launch with an existing receipt. Never change an existing
 // plugin, a launcher receipt or a game archive. Install the loader last.
-sealed class Longshot {
+sealed partial class Longshot {
     const string Archive="004A22747FD00AA0EA906B5D9A6F2F7EF35578631B7F3849DA73CBA811CD1222";
     const string Mod="AE31D1D40AD47C017E7A61C94B40EE828475EBC544BF4A84711C70B7FA46DB7C";
     const string Overlay="[Overlay]\r\nFirstLaunchMenuShown=1\r\nToggleKey=135\r\n";
@@ -101,7 +101,7 @@ sealed class Longshot {
         if(managed&&!TrialPresent(Saved("installed.txt"),At(Proxy)))
             return "Incomplete DLSS FG trial. Use Open Launcher to review the installation.";
         if(!managed&&Game.Exists(At(Proxy)))return "Unverified loader. Use Open Launcher to review the installation.";
-        if(!PlaySupported(version,managed,layer,Hardware.Current))
+        if(!PlaySupported(version,managed,layer,Hardware.Current)&&!CarryPlayable(version,managed,layer,Hardware.Current))
             return "Review the GPU and 4× layer before playing. Open Launcher is available.";
         if(managed&&layer){
             if(!SteamInstall.Regular(Path.Combine(LayerFolder,"FrameDeck.json"))||
@@ -119,12 +119,30 @@ sealed class Longshot {
             return game.PlayIssue(version,Read(game.settings))=="";
         }catch(IOException){return false;}catch(UnauthorizedAccessException){return false;}catch(DecoderFallbackException){return false;}
     }
+    const string CarryHold="longshot-carryover.pause",CarryChoice="Pause managed Longshot carryover v1";
+    internal static bool CarryEnabled(string home){
+        try{Game.CheckPath(home);File.GetAttributes(Path.Combine(home,CarryHold));return false;}
+        catch(FileNotFoundException){return true;}
+        catch(Exception ex){if(Game.DiskFault(ex))throw;return false;}
+    }
+    internal static void SetCarry(string home,bool enable){
+        if(enable&&!ScalingApp.Enabled(home,CarryHold,CarryChoice))throw new IOException("Check the Longshot carryover hold file.");
+        ScalingApp.Set(home,!enable,CarryHold,CarryChoice);
+    }
+    internal static string TryCarry(string home,Func<bool> idle){
+        if(!HasLayer||!CarryEnabled(home)||!AutoInstall.Full(home)||InstallWatch.Load(home)==null||
+            Running()||Queued()||Lossless.Running("LongshotLauncher"))return "";
+        return CheckCarryover(home,()=>CarryEnabled(home)&&AutoInstall.Full(home)&&InstallWatch.Load(home)!=null&&
+            !Running()&&!Queued()&&!Lossless.Running("LongshotLauncher")&&!Lossless.ActiveProfileRunning()&&idle());
+    }
+    internal bool Carried {get{return Present(Saved(CarryRecord));}}
     internal static string Launch(bool window,out string renderer){
         renderer=null;
         Require(!Queued(),"A Longshot change is still pending.");
         Require(window||!Running(),"Longshot is already running.");
         string reason=null;
         try{
+            TryCarry(RuntimeSet.Home,()=>!Running()&&!Queued());
             var game=new Longshot();
             renderer=game.RendererPath;
             if(game.Managed){
@@ -161,7 +179,7 @@ sealed class Longshot {
         Require(LayerFolder.IndexOf(';')<0&&Directory.GetFiles(LayerFolder,"*.json").Length==1,"Unexpected Vulkan layer folder.");
         MatchFile(Path.Combine(LayerFolder,"FrameDeck.json"),"A6F95E1A29D51CBCB6BC6026A8A968614CD0012D7AB5B76F05ECE49B4750D44A");
         MatchFile(Path.Combine(LayerFolder,"FrameDeckPresent.dll"),"B678384355939DA3047FAC447181BE86B1FAFEA6D86EF508F979BDC2C3E9F0A7");
-        MatchFile(At("longshot-game.exe"),RendererHash(version));
+        MatchFile(At("longshot-game.exe"),LaunchRendererHash(version));
         string launcher=LauncherPath;
         Game.CheckPath(Path.GetDirectoryName(launcher));
         // The launcher updates independently. The layer is scoped to the verified renderer.
@@ -228,7 +246,7 @@ sealed class Longshot {
     string Identity(bool launchOrStatus=false){
         Require(DefaultId()==id,"Longshot version changed.");
         Game.CheckPath(dir);Game.CheckPath(Path.GetDirectoryName(settings));
-        string version=VersionFor(Read(At("longshot_version.txt")),launchOrStatus&&Managed);
+        string version=ManagedVersion(launchOrStatus);
         Require(SteamInstall.Regular(At("longshot-game.exe"))&&SteamInstall.Regular(At("longshot_vk.dll")),"Missing the default Longshot renderer.");
         return version;
     }
@@ -304,6 +322,7 @@ sealed class Longshot {
         File.WriteAllText(tmp,text,Utf);File.Replace(tmp,settings,null);
     }
     internal void Restore(){
+        if(RestoreCarried())return;
         Safe();Game.CheckPath(backup);
         var original=Read(Saved("original.toml"));var trial=Read(Saved("trial.toml"));
         Require(Read(Saved("receipt.txt"))==RuntimeSet.Hash(Saved("original.toml"))+" "+RuntimeSet.Hash(Saved("trial.toml"))&&Change(original)==trial,"Backup mismatch.");

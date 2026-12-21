@@ -222,7 +222,21 @@ partial class Deck {
         preview.Scene.Batches=4;reject();preview.Scene.Batches=18;
         preview.Scene.Samples=20;reject();preview.Scene.Samples=30;
         ExpectPlay(session.Capture(preview,91,now,g.AppId)&&session.ReadingNote==null,"recovery after failure");
-        session.ChangedProfile=true;
+        g.Incomplete=false;
+        session.Key=PlayShelf.Key(g);session.Run="91-test";session.Pid=91;session.Seen=now;
+        session.Build=g.Install.Key;session.RendererPath=g.Exe;
+        g.CheckedFiles=new string('A',64);preview.Chart.Real=61;preview.Chart.Tail=23;
+        ExpectPlay(session.Capture(preview,91,now,g.AppId,g.CheckedFiles),"bound sample");
+        var sample=session.Output;
+        Func<bool> valid=()=>sample.Current(g,session,now);
+        ExpectPlay(valid()&&sample.Base==61&&sample.Presented==243&&sample.Tail==23&&sample.Hitches==3,"separate measured values");
+        ExpectPlay(!sample.Current(g,session,now.AddSeconds(11))&&!sample.Current(g,session,now.AddSeconds(-1)),"expired or future");
+        session.Closed=true;ExpectPlay(!valid(),"closed run");session.Closed=false;
+        session.Run="different";ExpectPlay(!valid(),"new launch");session.Run="91-test";
+        session.RendererPath="other";ExpectPlay(!valid(),"renderer changed");session.RendererPath=g.Exe;
+        g.CheckedFiles=new string('B',64);ExpectPlay(!valid(),"new files");g.CheckedFiles=new string('A',64);
+        session.ChangedProfile=true;ExpectPlay(!valid(),"mixed display");
+        Console.WriteLine("PASS output evidence expires, launch and renderer binding, changed files, mixed display and closed session");
         ExpectPlay(session.Capture(preview,91,now,g.AppId)&&session.Headline.Contains("243 FPS")&&
             !session.Detail.Contains("91%")&&session.Detail.Contains("paused"),"retain raw rates only on mixed display");
         Console.WriteLine("PASS Play clears stale FPS for missing, mixed or unstable samples and recovers on matching evidence");
@@ -230,11 +244,7 @@ partial class Deck {
     }
     // No production constructor, watcher, processes, active preferences, game
     // windows or network. Exercise the actual page in an offscreen WPF tree.
-    Deck(string home,bool testing){
-        prefs=Path.Combine(home,"exclude.txt");
-        homePreview=true;shelf=new PlayShelf();
-        GameArt.Stop();InitializeStudio();
-        inventoryLoaded=true;
+    Deck(string home,bool testing):this(home,new PlayShelf()){
         games=Enumerable.Range(1,18).Select(ExampleTitle).ToList();
         shotAvailable=shotReady=true;
         launcherApps["Steam"]="fixture";
@@ -289,6 +299,15 @@ partial class Deck {
         g.Install.Build="changed";paint(image);
         ExpectPlay(cover.Changed&&panel.Background==placeholder,"late artwork rejected after build change");
         g.Install.Build=build;
+        var partial=ExampleTitle(45);partial.Install=null;partial.Incomplete=true;partial.SteamBase=@"C:\Steam";
+        var partialItem=DescribePlay(partial,null,shelf,launcherApps);
+        var art=new PlayCover(partialItem,panel,false);
+        int lookups=0;
+        art.Refresh(now,(game,hero,callback)=>{lookups++;return image;});
+        ExpectPlay(lookups==1&&!partialItem.CanLaunch&&GameArt.Sources.PublicUrl(partial)==null,"matched local Steam art gives no launch or network authority");
+        partial.Info.Id="999";
+        new PlayCover(partialItem,panel,false).Refresh(now,(game,hero,callback)=>{lookups++;return image;});
+        ExpectPlay(lookups==1,"mismatched metadata cannot display incomplete art");
         Console.WriteLine("PASS Play retained covers, retry budget, delayed store artwork and build mismatch");
     }
     void HoldTests(){
@@ -329,6 +348,8 @@ partial class Deck {
         ExpectPlay(shared.CanLaunch&&!shared.Direct&&shared.Action=="Open"&&shared.Picker=="RecompLauncher"&&
             shared.Key==null&&shared.Build==null&&PlayDispatchAllowed(listing,null,null,null,false)&&
             !PlayDispatchAllowed(listing,null,null,null,true),"shared Recomp location can only open the client");
+        ExpectPlay(shared.Suggestion!=null&&shared.Suggestion.Action=="Review location"&&
+            shared.Suggestion.Reason.Contains("shared"),"shared location is not an offline drive");
         listing.RecompListing=false;
         ExpectPlay(!PlayDispatchAllowed(listing,null,null,null,false)&&
             !DescribePlay(listing,null,shelf,launcherApps).CanLaunch,"ordinary deferred entry stays blocked");
@@ -703,6 +724,28 @@ partial class Deck {
         Console.WriteLine("PASS portable welcome and disk stop, report queries, distinct jump targets and detached links");
         Console.WriteLine("PASS launcher jump leaves room for details, follows delayed layout changes and respects manual scrolling");
     }
+    static void ExercisePlayFilter(){
+        var items=Enumerable.Range(1,90).Select(i=>new PlayItem{Name="Example "+i,Search=new SearchKey("Example "+i),
+            Platform=i%2==0?"Steam":"GOG",Pinned=i==2,Suggestion=i%3==0?new GameGuidance(1,"","","",""):null}).ToList();
+        var filter=new PlayFilter();
+        var first=filter.Find(items,"Example",0,null,0);
+        ExpectPlay(first.Count==90&&filter.Actions==30&&filter.Find(items,"Example",0,null,0)==first,
+            "paging reuses matching snapshot");
+        ExpectPlay(filter.Find(items,"Example",1,null,0).Single()==items[1]&&filter.Actions==30,
+            "pinned filter keeps all matching next steps");
+        ExpectPlay(filter.Find(items,"Example",1,"Steam",0).Single()==items[1]&&filter.Actions==15,
+            "store narrows next steps");
+        ExpectPlay(filter.Find(items,"Example 3",1,"Steam",0).Count==0&&filter.Outside&&filter.Actions==2,
+            "query narrows next steps and detects excluded exact match");
+        var sorted=filter.Find(items,"Example",0,null,1);
+        ExpectPlay(sorted[1]==items[9]&&filter.Find(items,"Example",0,null,0)[1]==items[1],"sort invalidates order");
+        var replacement=items.Skip(1).ToList();
+        ExpectPlay(filter.Find(replacement,"Example",0,null,0).First()==items[1],"new snapshot drops retired title");
+        replacement=new List<PlayItem>{items[29],items[2],items[2]};
+        ExpectPlay(filter.Find(replacement,"Example 3",0,null,0)[0]==items[2]&&filter.Exact==2&&!filter.Outside,
+            "duplicate exact promotion remains guarded");
+        Console.WriteLine("PASS Play paging reuse, next step counts, exact titles and search invalidation");
+    }
     void ExerciseTitleRanking(){
         var terms=new Terms("   example   1  ");
         var sorted=new List<string>{"Example 10","Example 1","Example 11","EXAMPLE  1"};
@@ -715,6 +758,30 @@ partial class Deck {
             FirstApp(choices,"Lichii 4x")==portable,"exact stock and portable shortcuts");
         regular.Button.Visibility=Visibility.Collapsed;
         ExpectPlay(FirstApp(choices,"Lichii")==null&&FirstApp(choices,"Lichii 4x")==portable,"no edition substitution");
+        var twoStores=new[]{
+            new PlayItem{Name="Zoom",Platform="Steam",Search=new SearchKey("Zoom"),Last=200},
+            new PlayItem{Name="Alpha",Platform="GOG",Search=new SearchKey("Alpha"),Last=300},
+            new PlayItem{Name="Bravo",Platform="Steam",Search=new SearchKey("Bravo"),Last=100}};
+        var all=new Terms("");int actions;
+        ExpectPlay(BrowseGames(twoStores,0,"Steam",1,all,out actions).Select(t=>t.Name).SequenceEqual(new[]{"Bravo","Zoom"})&&
+            BrowseGames(twoStores,0,null,2,all,out actions)[0].Name=="Alpha"&&BrowseGames(twoStores,0,null,3,all,out actions)[1].Name=="Zoom"&&
+            BrowseGames(twoStores,0,null,0,all,out actions).SequenceEqual(twoStores),"store and order preserve original smart order");
+        homeStore="Missing";
+        homeSearch.Text="Example 1";
+        var hidden=HomeControl("Reveal exact title in All");
+        ExpectPlay(hidden.Visibility==Visibility.Visible&&HomeControl("Show Example 1")==null,"store excludes exact title");
+        InvokeControl(hidden);
+        ExpectPlay(homeStore==null&&homeSearch.Text=="Example 1"&&HomeControl("Show Example 1")!=null,"expose exact title without launch");
+        var focusTarget=HomeControl("Review Example 1");
+        homeSearch.Text="Example 1 ";
+        ExpectPlay(focusTarget!=null&&HomeControl("Review Example 1")==focusTarget,"same search result retains spotlight actions");
+        homeSearch.Clear();
+        var when=DateTime.UtcNow;
+        ExpectPlay(AllowPreparation(true,false,false,true,when,when)&&!AllowPreparation(false,false,false,true,when,when)&&
+            !AllowPreparation(true,true,false,true,when,when)&&!AllowPreparation(true,false,true,true,when,when)&&
+            !AllowPreparation(true,false,false,false,when,when)&&!AllowPreparation(true,false,false,true,when,when.AddSeconds(1)),
+            "tray needs a healthy idle interval with no prior view or preparation");
+        Console.WriteLine("PASS Play store, sort, exact reveal and tray idle gate");
         shelf.Toggle(PlayShelf.Key(games[9]));refreshHome();
         homeSearch.Text="Example 1";
         ExpectPlay(ActionsIn(globalBody).First(b=>AutomationProperties.GetName(b).StartsWith("Show Example ")).
@@ -1251,8 +1318,8 @@ partial class Deck {
             Console.WriteLine("PASS isolated Lichii library choice, launchers anchor, return route and stale controls");
         }finally{Hardware.Current=previousGPU;}
     }
-    void ExerciseBuildFlow(){
-        string root=Path.Combine(Home,"test-switch"),cache=root+".recovery";
+    void ExerciseBuildFlow(Action retainFixture){
+        string root=Path.Combine(Home,"sw"),cache=root+".recovery";
         var hashes=RendererFG.FourFiles();
         foreach(string dir in new[]{root,cache}){
             foreach(string sub in new[]{@"user\config",@"user\streamline","pacing"})Directory.CreateDirectory(Path.Combine(dir,sub));
@@ -1292,6 +1359,27 @@ partial class Deck {
         };
         var prior=System.Threading.SynchronizationContext.Current;
         System.Threading.SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(ui));
+        Action<int> pump=milliseconds=>{
+            var deadline=System.Diagnostics.Stopwatch.StartNew();
+            while(fourChecking&&deadline.ElapsedMilliseconds<milliseconds){
+                ui.Invoke(new Action(()=>{}),DispatcherPriority.ApplicationIdle);
+                System.Threading.Thread.Sleep(2);
+            }
+        };
+        // A failed assertion must not race a file still owned by our worker.
+        // Keep its test directory on an unresolved exit and preserve the failure.
+        Action drain=delegate{
+            if(!fourChecking)return;
+            page=PlayPage;
+            CancelFourRepair();
+            try{pump(30000);}
+            finally{
+                if(fourChecking||fourStop!=null){
+                    retainFixture();
+                    Console.Error.WriteLine("Preview worker unresolved. Preserved isolated test directory.");
+                }
+            }
+        };
         try{
             page=1;globalBody.Children.Clear();previewPortable=true;
             PortablePanel();LayoutForPlay(940,560);
@@ -1302,12 +1390,9 @@ partial class Deck {
             Func<Button> action=()=>fourBuilds.Children.OfType<Button>().Single();
             Func<string> label=()=>AutomationProperties.GetName(action());
             Action wait=delegate{
-                var deadline=System.Diagnostics.Stopwatch.StartNew();
-                while(fourChecking&&deadline.ElapsedMilliseconds<8000){
-                    ui.Invoke(new Action(()=>{}),DispatcherPriority.ApplicationIdle);
-                    System.Threading.Thread.Sleep(2);
-                }
-                ExpectPlay(!fourChecking&&!fourPicking&&!fourRepairing&&fourStop==null,"bounded preview completion");
+                pump(8000);
+                ExpectPlay(!fourChecking&&!fourPicking&&!fourRepairing&&fourStop==null,
+                    "bounded preview completion, checks="+checks+" confirmations="+confirms+" applies="+applies+" applying="+fourRepairing);
             };
             var stale=action();
             InvokeControl(stale);
@@ -1351,9 +1436,18 @@ partial class Deck {
                 "dropped ZIP still needs confirmation");
             InvokeControl(action());page=PlayPage;wait();
             ExpectPlay(confirms==6&&applies==4&&matches(from),"leave before callback suppresses confirmation");
+            page=1;ReviewFourBuild(zipFile,null);
+            ExpectPlay(fourChecking&&fourStop!=null,"pending isolated preview before teardown");
+            drain();
+            ExpectPlay(!fourChecking&&fourStop==null&&!fourRepairing&&confirms==6&&applies==4&&matches(from),
+                "teardown releases worker before removing fixture");
+            Console.WriteLine("PASS cancel and drain outstanding preview before isolated directory cleanup");
         }finally{
-            fixtureActions=null;
-            System.Threading.SynchronizationContext.SetSynchronizationContext(prior);
+            try{drain();}
+            finally{
+                fixtureActions=null;
+                System.Threading.SynchronizationContext.SetSynchronizationContext(prior);
+            }
         }
         Console.WriteLine("PASS portable build UI through isolated files, cancel, detached action, busy retry, drift, switch, undo, no-op and navigation");
     }
@@ -2202,11 +2296,141 @@ partial class Deck {
         ExpectPlay(!probePending&&!shotPending&&!readingApps&&steamWatch==null&&lastLaunch==default(DateTime),"offscreen only");
         Console.WriteLine("PASS Play offscreen counter and sample precedence, stable cards, search, recent order, action, conflict and identity changes");
     }
+    static void ExercisePlayKeys(){
+        foreach(bool search in new[]{true,false}){
+            ExpectPlay(ConsumePlayRepeat(System.Windows.Input.Key.Enter,true,search)&&
+                !ConsumePlayRepeat(System.Windows.Input.Key.Enter,false,search),"held Enter cannot activate the new target");
+            ExpectPlay(!ConsumePlayRepeat(System.Windows.Input.Key.Down,true,search)&&
+                !ConsumePlayRepeat(System.Windows.Input.Key.Space,false,search),"arrow repeat and fresh Space remain available");
+        }
+        ExpectPlay(ConsumePlayRepeat(System.Windows.Input.Key.Space,true,false)&&
+            !ConsumePlayRepeat(System.Windows.Input.Key.Space,true,true),"space repeat preserved only for typing");
+        var cards=Enumerable.Range(0,PlayBatch).Select(i=>new PlayTile()).ToList();
+        ExpectPlay(PreviewTarget(cards,0)==cards[0]&&PreviewTarget(cards,8)==cards[8]&&
+            PreviewTarget(cards,-1)==null,"search, same slot, and non-card focus");
+        cards.RemoveRange(6,PlayBatch-6);
+        ExpectPlay(PreviewTarget(cards,11)==cards[5],"short final page clamps preview");
+        cards.Clear();
+        ExpectPlay(PreviewTarget(cards,0)==null,"empty results have no preview");
+        Console.WriteLine("PASS Play held activation keys, search spaces and compact final-page preview");
+    }
+    void ExerciseCompactReasons(){
+        LayoutForPlay(940,560);
+        var game=games[1];
+        game.Incomplete=true;
+        PlayHome();
+        homeSearch.Text="Some files unreadable";
+        var review=ActionsIn(globalBody).Single(b=>AutomationProperties.GetName(b)=="Review "+game.Name&&
+            AutomationProperties.GetItemStatus(b)=="Some files unreadable");
+        var preview=HomeControl("Show "+game.Name);
+        ExpectPlay(shortHome&&review.IsEnabled&&preview!=null&&HomeControl("Play "+game.Name)==null&&
+            AutomationProperties.GetHelpText(preview).Contains("could not read")&&
+            AutomationProperties.GetItemStatus(HomeControl("Output check for "+game.Name)).Contains("Review game files"),
+            "compact card pairs readable cause and review action with accessible details");
+        game.Incomplete=false;refreshHome();
+        ExpectPlay(HomeControl("Show "+game.Name)==null&&lastLaunch==default(DateTime),"retire resolved card reason from search");
+        homeSearch.Text=game.Name;
+        ExpectPlay(HomeControl("Play "+game.Name)!=null,"normal action after the scan clears the issue");
+        Console.WriteLine("PASS compact Play card cause, action, accessibility and resolved diagnosis");
+    }
+    void ExerciseSteamConflictCard(){
+        var game=games[1];game.Ambiguous=true;refreshHome();
+        homeSearch.Text=game.Name;
+        var preview=HomeControl("Show "+game.Name);
+        var check=HomeControl("Output check for "+game.Name);
+        ExpectPlay(AutomationProperties.GetItemStatus(check).Contains("Identify install"),"ordinary path ambiguity");
+        ExpectPlay(HasNote(globalBody,"Install path unclear"),"specific install path diagnosis");
+        // Same installation, same ambiguity bit, different cause.
+        game.Info.DuplicateRecord=true;refreshHome();
+        var help=AutomationProperties.GetHelpText(preview);
+        ExpectPlay(HomeControl("Show "+game.Name)==preview&&HomeControl("Play "+game.Name)==null&&
+            AutomationProperties.GetItemStatus(check).Contains("Check Steam library")&&
+            HasNote(globalBody,"Steam records conflict")&&
+            help.Contains("launch record")&&help.Contains("rescan")&&HasNote(globalBody,help),
+            "Steam metadata conflict replaces generic card and spotlight guidance");
+        var stale=DescribePlay(game,WatchNotice.BuildChanged,shelf,launcherApps);
+        ExpectPlay(!stale.CanLaunch&&stale.Suggestion==null&&stale.Title=="Game updated","update hold takes precedence");
+        homeSearch.Text="launch record";
+        ExpectPlay(HomeControl("Show "+game.Name)==preview,"metadata guidance searchable");
+        game.Info.DuplicateRecord=false;refreshHome();
+        ExpectPlay(HomeControl("Show "+game.Name)==null,"obsolete metadata guidance removed from search");
+        homeSearch.Text=game.Name;
+        ExpectPlay(HomeControl("Play "+game.Name)==null&&lastLaunch==default(DateTime),"path ambiguity still held");
+        Console.WriteLine("PASS Play conflicting Steam metadata, accessible guidance, search refresh and update hold");
+    }
+    void ExercisePlayPaging(){
+        games=Enumerable.Range(1,90).Select(ExampleTitle).ToList();
+        bool held=false;
+        LayoutForPlay(940,560);
+        PlayHome(()=>held);
+        homeSearch.Text="Example";
+        LayoutForPlay(940,560);
+        var back=HomeControl("Previous game page");
+        var forward=HomeControl("Next game page");
+        ExpectPlay(!back.IsEnabled&&forward.IsEnabled&&AutomationProperties.GetItemStatus(forward)=="Page 1 of 8, 1–12 of 90 games"&&
+            AutomationProperties.GetAcceleratorKey(forward)=="Page Down","first page status and shortcut");
+        ExpectPlay(forward.TranslatePoint(new Point(forward.ActualWidth,0),view).X<=940&&
+            Math.Abs(back.TranslatePoint(new Point(),view).Y-HomeControl("All").TranslatePoint(new Point(),view).Y)<5,"compact inline pager");
+        ExpectPlay(PlayPageStep(System.Windows.Input.Key.PageDown,System.Windows.Input.ModifierKeys.None)==1&&
+            PlayPageStep(System.Windows.Input.Key.PageUp,System.Windows.Input.ModifierKeys.None)==-1&&
+            PlayPageStep(System.Windows.Input.Key.PageUp,System.Windows.Input.ModifierKeys.Control)==0&&
+            PlayPageStep(System.Windows.Input.Key.Enter,System.Windows.Input.ModifierKeys.None)==0,"page keys only");
+        held=true;games[88].OtherGenerator=true;refreshHome();
+        for(int i=1;i<8;i++)InvokeControl(forward);
+        ExpectPlay(homeOffset==84&&!forward.IsEnabled&&!HomeControl("Next").IsEnabled&&back.IsEnabled&&
+            AutomationProperties.GetItemStatus(back)=="Page 8 of 8, 85–90 of 90 games","short final page, both pagers");
+        ExpectPlay(AutomationProperties.GetItemStatus(HomeControl("Play Example 89"))=="Setup changed"&&
+            !HomeControl("Play Example 89").IsEnabled,"newly visible game retains setup hold");
+        var last=ActionsIn(globalBody).Last(b=>AutomationProperties.GetName(b).StartsWith("Show Example "));
+        ExpectPlay(ActivePlayButton(last),"compact last page has an active preview");
+        last.IsEnabled=false;
+        last.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,last));
+        ExpectPlay(!ActivePlayButton(last)&&featured==null,"disabled preview cannot select another title");
+        last.IsEnabled=true;
+        InvokeControl(back);ExpectPlay(homeOffset==72&&forward.IsEnabled,"previous page");
+        InvokeControl(last);
+        ExpectPlay(!ActivePlayButton(last)&&featured==null,"retired preview cannot change the spotlight");
+        homeSearch.Text="nothing here";
+        ExpectPlay(HomeControl("Reset Play filters")!=null&&homeOffset==0,"empty filter resets final page");
+        homeSearch.Text="Example 90";
+        ExpectPlay(homeOffset==0&&((FrameworkElement)forward.Parent).Visibility==Visibility.Collapsed&&
+            lastLaunch==default(DateTime)&&!timeline.Waiting,"narrowed results reset and hide pager without launching");
+        var retired=homeSearch;
+        var oldPinned=HomeControl("Pinned");
+        homeStore="Missing";
+        homeSearch.Text="Example 3";
+        var oldReveal=HomeControl("Reveal exact title in All");
+        ExpectPlay(oldReveal.Visibility==Visibility.Visible,"old view shows exact title recovery");
+        homeStore=null;
+        PlayHome();
+        homeSearch.Text="Example";
+        InvokeControl(HomeControl("Next game page"));
+        retired.Text="Example 3";
+        InvokeControl(oldPinned);
+        ExpectPlay(homeGroup==0&&homeOffset==PlayBatch,"detached filter cannot move the active page");
+        InvokeControl(oldReveal);
+        ExpectPlay(homeGroup==0&&homeOffset==PlayBatch,"detached title recovery cannot reset the active page");
+        ExpectPlay(homeSearch!=retired&&homeQuery=="Example"&&homeOffset==PlayBatch&&lastLaunch==default(DateTime),
+            "late text from a retired search cannot reset the replacement page");
+        InvokeControl(HomeControl("Pinned"));
+        homeSearch.Text="no matching fixture";
+        InvokeControl(HomeControl("Reset Play filters"));
+        ExpectPlay(homeSearch.Text==""&&homeQuery==""&&homeGroup==0&&homeOffset==0&&
+            homeStore==null&&HomeControl("Next game page").IsEnabled&&lastLaunch==default(DateTime),
+            "reset with a query returns directly to the first unfiltered page");
+        Console.WriteLine("PASS Play detached filter controls and empty search reset");
+        Console.WriteLine("PASS Play compact paging, shortcuts, final range, off-page holds and search reset");
+    }
     void ExercisePlay(){
         ExpectPlay(page==PlayPage&&HomeControl("Show Longshot")!=null,"launcher integrated");
         LayoutForPlay(940,560);
         var g=games[0];
         ExpectPlay(shortHome&&HomeControl("Show Example 1")!=null,"short view");
+        var artButton=HomeControl("Show Example 1");
+        InvokeControl(HomeControl("Hide spotlight for more games"));
+        ExpectPlay(gridOnly&&HomeControl("Show spotlight")!=null&&HomeControl("Show Example 1")==artButton,"grid mode retains the current results");
+        InvokeControl(artButton);
+        ExpectPlay(!gridOnly&&HomeControl("Review Example 1")!=null&&lastLaunch==default(DateTime),"restore spotlight without launching");
         var button=HomeControl("Play Example 1");
         ExpectPlay(button!=null&&button.TranslatePoint(new Point(0,button.ActualHeight),view).Y<550,"first row visible");
         InvokeControl(HomeControl("Pin Example 1"));
@@ -2371,14 +2595,84 @@ partial class Deck {
         ExpectPlay(DisplayKey(second)!=prior&&DisplayKey(second).Key==prior.Key,"distinct records never share a slot");
         Console.WriteLine("PASS display identity reuse and invalidation on root, store, build, ID, record and removal");
     }
+    static void PreviewIndexTests(string home){
+        var dir=Directory.CreateDirectory(Path.Combine(home,"Index")).FullName;
+        var now=DateTime.UtcNow;
+        var key=IndexPreview.Scope(dir,new[]{@"C:\"},true);
+        var g=ExampleTitle(28);
+        var old=ExampleTitle(29);old.Deferred=true;
+        var missing=ExampleTitle(30);missing.Incomplete=true;
+        IndexPreview.Save(dir,key,new[]{g,g,old,missing},now);
+        var names=IndexPreview.Read(dir,key,now);
+        ExpectPlay(names!=null&&names.SequenceEqual(new[]{g.Name}),"bounded names only");
+        var run=new ScanRun();run.AllowStart();run.Cached(names);
+        ExpectPlay(run.Read().Cached.Length==1&&run.Read().Choices==null,"cached titles have no launch authority");
+        run.RetireCache();ExpectPlay(run.Read().Cached.Length==0,"cache retired after refresh");
+        ExpectPlay(IndexPreview.Read(dir,key,now.AddDays(3))==null&&IndexPreview.Read(dir,key,now.AddMinutes(-1))==null&&
+            IndexPreview.Read(dir,IndexPreview.Scope(dir,new[]{@"D:\"},true),now)==null&&
+            IndexPreview.Read(dir,IndexPreview.Scope(dir,new[]{@"C:\"},false),now)==null,"scope and expiry invalidate preview");
+        var file=Path.Combine(dir,IndexPreview.FileName);
+        File.WriteAllText(file,"bad data");
+        ExpectPlay(IndexPreview.Read(dir,key,now)==null,"corrupt preview ignored");
+        var shelf=new PlayShelf();shelf.SetRemember(false);shelf.Save(dir);IndexPreview.Clear(dir);
+        IndexPreview.Save(dir,key,new[]{g},now);
+        ExpectPlay(!File.Exists(file),"opt-out never repopulates");
+        g.Root=g.Install.Root=dir;g.Exe=Path.Combine(dir,"Preview.exe");
+        File.WriteAllText(g.Exe,"first");
+        var proof=new DispatchProof(g,dir,ScalingStamp());
+        File.WriteAllText(g.Exe,"changed renderer");
+        bool refused=false;
+        try{proof.Verify(g,dir);}catch(IOException ex){refused=ex.Message.StartsWith("Game or scaling");}
+        ExpectPlay(refused,"late renderer change rejected at handoff");
+        Console.WriteLine("PASS private name preview, invalidation, scope, opt-out, no routes and final renderer drift");
+    }
+    static void GuidanceTests(string home){
+        var g=ExampleTitle(51);
+        Func<WatchNotice,SetupResult> describe=n=>SetupResult.Describe(g,Hardware.Current,n);
+        ExpectPlay(Guidance(describe(null))==null,"unknown output alone is not a suggestion");
+        g.RuleChanged=true;
+        ExpectPlay(Guidance(describe(null)).Action=="Review scaling rule","changed path evidence");
+        ExpectPlay(Guidance(describe(WatchNotice.Repair))==null&&Guidance(describe(null),true)==null,"no duplicate queued action");
+        g.SavedChoice=ScalingChoice.PreferGame;
+        ExpectPlay(Guidance(describe(null))==null,"native hold suppresses scaling nudge");
+        g.FGState=FgSetting.Conflict;
+        ExpectPlay(Guidance(describe(null)).Action=="Choose one generator","show conflicting settings without changing manual choice");
+        ExpectPlay(Guidance(describe(WatchNotice.BuildChanged))==null,"stale conflicts cannot drive recommendations");
+        var unknown=ExampleTitle(60);unknown.OtherGenerator=true;
+        ExpectPlay(Guidance(SetupResult.Describe(unknown,Hardware.Current,null)).Action=="Check FG in game","unverified generator without a title rule");
+        g.Incomplete=true;
+        ExpectPlay(Guidance(describe(null)).Action=="Review game files","incomplete inventory precedes advice");
+        g.Deferred=true;
+        ExpectPlay(Guidance(describe(null)).Action=="Check drive","offline cannot recommend changing settings");
+        ExpectPlay(ShelfColumns(480,false)==1&&ShelfColumns(940,false)==3&&ShelfColumns(1920,true)==5,"bounded responsive columns");
+        string root=Directory.CreateDirectory(Path.Combine(home,"Wide")).FullName;
+        for(int i=0;i<80;i++){
+            string path=Directory.CreateDirectory(Path.Combine(root,i.ToString("00"))).FullName;
+            if(i==17)File.WriteAllText(Path.Combine(path,"nvngx_dlssg.dll"),"");
+            if(i==59)File.WriteAllText(Path.Combine(path,"AntiCheat.sys"),"");
+            if(i==79)File.WriteAllText(Path.Combine(path,"optiscaler.ini"),"");
+            File.WriteAllText(Path.Combine(path,"Demo-Win64-Shipping.exe"),"");
+        }
+        var scan=new Game{Root=root,Name="Batch"};
+        scan.Inspect(true);
+        ExpectPlay(scan.FoundFG&&scan.Blocked&&scan.OtherGenerator&&scan.Shipping.Distinct().Count()==80,"wide probe preserves markers and renderers");
+        Console.WriteLine("PASS recommendation evidence, holds, priority, responsive columns and wide scan");
+    }
     internal static void TestPlay(){
-        string home=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"FrameDeck-Play-"+Guid.NewGuid().ToString("N"))).FullName;
+        // The nested switch/recovery fixture also creates sibling backups.
+        // Long AppContainer temp prefixes can exhaust .NET Framework MAX_PATH.
+        var temp=Path.GetTempPath();
+        var local=AppDomain.CurrentDomain.BaseDirectory;
+        if(temp.Length>80&&local.Length<temp.Length)temp=local;
+        string home=Directory.CreateDirectory(Path.Combine(temp,Path.GetRandomFileName())).FullName;
         var previous=Hardware.Current;string old=RuntimeSet.Home;
+        bool retain=false;
+        Exception failure=null;
         try{
             Hardware.Current=Hardware.Classify("NVIDIA GeForce RTX 3080");RuntimeSet.Home=home;
-            IdentityTests(home);EvidenceTests();LaunchTests();ScopeTests();
+            PreviewIndexTests(home);GuidanceTests(home);IdentityTests(home);EvidenceTests();LaunchTests();ScopeTests();
             using(var deck=new Deck(home,true)){deck.ExerciseDisplayKeys();deck.CoverTests();deck.HoldTests();}
-            ExerciseSearchVariants();
+            ExerciseSearchVariants();ExercisePlayFilter();ExercisePlayKeys();
             using(var deck=new Deck(home,true))deck.ExerciseHealth();
             using(var deck=new Deck(home,true))deck.ExerciseSetupChanges();
             using(var deck=new Deck(home,true))deck.ExerciseQueue();
@@ -2392,7 +2686,7 @@ partial class Deck {
             using(var deck=new Deck(home,true))deck.ExerciseFourSummary();
             using(var deck=new Deck(home,true))deck.ExerciseEditionTargets();
             using(var deck=new Deck(Directory.CreateDirectory(Path.Combine(home,"choice-fixture")).FullName,true))deck.ExerciseLibraryChoice();
-            using(var deck=new Deck(home,true))deck.ExerciseBuildFlow();
+            using(var deck=new Deck(home,true))deck.ExerciseBuildFlow(()=>retain=true);
             using(var deck=new Deck(Directory.CreateDirectory(Path.Combine(home,"tray-fixture")).FullName,true))deck.ExercisePortableTray();
             using(var deck=new Deck(home,true))deck.ExerciseRateChart();
             using(var deck=new Deck(home,true))deck.ExerciseReportNavigation();
@@ -2405,7 +2699,18 @@ partial class Deck {
             using(var deck=new Deck(home,true))deck.ExerciseAppSearch();
             using(var deck=new Deck(home,true))deck.ExercisePlayReadings();
             using(var deck=new Deck(home,true))deck.ExerciseAppRefresh();
+            using(var deck=new Deck(home,true))deck.ExerciseCompactReasons();
+            using(var deck=new Deck(home,true))deck.ExerciseSteamConflictCard();
+            using(var deck=new Deck(home,true))deck.ExercisePlayPaging();
             using(var deck=new Deck(home,true))deck.ExercisePlay();
-        }finally{Hardware.Current=previous;RuntimeSet.Home=old;Directory.Delete(home,true);}
+        }catch(Exception ex){failure=ex;throw;}
+        finally{
+            Hardware.Current=previous;RuntimeSet.Home=old;
+            if(!retain)try{Directory.Delete(home,true);}
+            catch(Exception cleanup){
+                if(failure==null)throw;
+                throw new AggregateException("Play test and isolated cleanup failed",failure,cleanup);
+            }
+        }
     }
 }

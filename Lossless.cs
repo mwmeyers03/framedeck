@@ -37,6 +37,21 @@ partial class Lossless {
         var owned=Own(g);
         return Auto(defaults)||ForGame(g).Any(x=>(Match(x,g)||Value(x,"Title")==Title(g))&&(x!=owned||!Auto(x)||!SupportedFG(x)||Value(x,"LSFG3Mode1")!="ADAPTIVE"||Value(x,"Path").Contains(";")));
     }
+    // Read-only preflight. The real undo takes exclusive handles and revalidates both files.
+    internal string ReviewRecovery(bool busy){
+        if(busy)return DiagnosticRules.Recovery.Resolve(null,null,null,true,null);
+        if(!Saved||written==null||initial==null)return "UNKNOWN";
+        Game.CheckPath(Path.GetDirectoryName(path));
+        if(!SteamInstall.Regular(path)||!SteamInstall.Regular(previous))return "UNKNOWN";
+        using(var live=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read))
+        using(var copy=new FileStream(previous,FileMode.Open,FileAccess.Read,FileShare.Read)){
+            Compare.FileId id;
+            if(!Compare.GetFileInformationByHandle(live.SafeFileHandle,out id)||id.links!=1||
+                !Compare.GetFileInformationByHandle(copy.SafeFileHandle,out id)||id.links!=1)return "UNKNOWN";
+            bool current=SameBytes(live,written),original=SameBytes(copy,initial);
+            return DiagnosticRules.Recovery.Resolve(true,current,!current||!original,false,original);
+        }
+    }
     public void RevertLastSave(){RevertLastSave(null);}
     internal void RevertLastSave(Action recheck){
         if(previous==null||Running("LosslessScaling")||ScalingApp.Pending)
@@ -387,7 +402,8 @@ class Fallback:FlowDialog {
     readonly Game game;
     readonly C.TextBox target;
     readonly C.TextBlock status,guide,action,renderer;
-    readonly C.Button save,remove,choose,sharedTarget;
+    readonly C.Button save,remove,choose,sharedTarget,undo;
+    ScalingReview lastTarget;
     readonly C.CheckBox permission;
     string selected,shownPath;
     int? shownTarget;
@@ -422,6 +438,8 @@ class Fallback:FlowDialog {
         ActionButton(Secondary,"Open Lossless Scaling",delegate{
             Feedback(ScalingApp.Open(),Muted);
         });
+        undo=ActionButton(Secondary,"Undo target",UndoTarget);
+        undo.Visibility=System.Windows.Visibility.Collapsed;
         ActionButton(Footer,"Done",Close);
         save=ActionButton(Footer,"Save profile",()=>Change(false),true);
         permission.Checked+=delegate{CheckSave();};permission.Unchecked+=delegate{CheckSave();};
@@ -482,6 +500,18 @@ class Fallback:FlowDialog {
                 "Close the game and Lossless Scaling before saving. A backup is kept.";
         }catch(Exception ex){status.Text="Profile unavailable";status.Foreground=Gold;Feedback(ex.Message,Gold);}
     }
+    void UndoTarget(){
+        var change=lastTarget;
+        if(change==null)return;
+        string issue=change.UndoIssue();
+        if(issue!=null){Feedback(issue,Gold);return;}
+        if(!Confirm(this,"Undo target",change.Reverse,"Undo target"))return;
+        try{
+            change.Undo();lastTarget=null;undo.Visibility=System.Windows.Visibility.Collapsed;
+            game.Inspect();game.ReadProfile(new Lossless(Lossless.FileName));permission.IsChecked=false;Reload();
+            Feedback("Previous target restored. Backup retained.",Mint);
+        }catch(Exception ex){Feedback(ex.Message,Gold);}
+    }
     void Change(bool deleting){
         try{
             if(Lossless.Running("LosslessScaling"))throw new IOException("Exit Lossless Scaling from its tray icon before saving or removing a profile.");
@@ -493,18 +523,18 @@ class Fallback:FlowDialog {
             if(!deleting)Lossless.CheckExe(game,exe);
             if(!deleting&&manual&&permission.IsChecked!=true)return;
             int rate=deleting?0:ReadTarget(target);
-            if(!Confirm(this,deleting?"Remove profile":"Save Adaptive profile",deleting?
-                "Remove this game from Auto Scale and pause its automatic setup? Other games keep their settings.":
-                "Target "+rate+" FPS for "+game.Name+" whenever Lossless Scaling is running and this game has focus? "+
-                (manual?"Only the external profile changes. It persists across sessions.":"Any active managed SM86 mode will be switched off.")+
-                " FrameDeck will keep LSFG for this game. Existing startup settings apply. Keep other generation off. A backup of the scaling settings will be saved.\n\n"+exe,deleting?"Remove":"Save profile"))return;
             int old=!manual&&Package.Managed(game)?game.Current:0;
+            var review=new ScalingReview(RuntimeSet.Home,game,ls,exe,rate,manual,old);
+            if(!Confirm(this,deleting?"Remove profile":"Save Adaptive profile",review.Description,deleting?"Remove":"Save profile"))return;
+            review.BeforeChange();
             bool changed=false;
             try{
                 if(!deleting&&old>1){Package.Change(game,old,1,false);changed=true;}
                 if(!deleting&&manual)ls.EditSelected(game,exe,rate);
                 else ls.Edit(game,exe,rate,deleting);
-                AutoInstall.SaveManual(RuntimeSet.Home,game,ls,exe,deleting,ls.Save);
+                review.Commit();
+                lastTarget=review.TargetOnly?review:null;
+                undo.Visibility=lastTarget==null?System.Windows.Visibility.Collapsed:System.Windows.Visibility.Visible;
             }catch{
                 if(changed&&!ls.Saved)Package.Change(game,1,old,true);
                 throw;

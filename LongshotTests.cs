@@ -51,7 +51,75 @@ static class LongshotTests {
         s.appliedFrameGenerationOn=false;Check(read().Contains("FG off")&&session==null,"new off replaces prior success");
         Console.WriteLine("PASS VODKA renderer birth and path, stale counters, revision, fixed override, 2x and 4x measured output");
     }
+    static void ShortcutTests(){
+        var home=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"FrameDeck-link-"+Guid.NewGuid().ToString("N"))).FullName;
+        string app=Path.Combine(home,"FrameDeck.exe"),launcher=Path.Combine(home,"LongshotLauncher.exe");
+        string path=Path.Combine(home,"Longshot Launcher.lnk");
+        try{
+            Check(Longshot.CarryEnabled(home),"default carryover still needs managed setup");
+            Longshot.SetCarry(home,false);
+            Check(!Longshot.CarryEnabled(home)&&LauncherShortcut.Enabled(home),"carryover hold separate from shortcut preference");
+            Longshot.SetCarry(home,true);
+            Check(Longshot.CarryEnabled(home),"release carryover hold");
+            File.WriteAllText(app,"stand-in");File.WriteAllText(launcher,"original");
+            var check=new LauncherShortcut(home,path,app,launcher);
+            Action<bool,string> write=(managed,arguments)=>{
+                File.Delete(path);
+                dynamic shell=Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell",true));
+                dynamic item=shell.CreateShortcut(path);
+                try{
+                    item.TargetPath=managed?app:launcher;
+                    item.WorkingDirectory=home;
+                    if(arguments!="")item.Arguments=arguments;
+                    item.IconLocation=launcher+",0";
+                    item.Description=managed?"Open Longshot Launcher with the FrameDeck 4x helper":"Longshot Launcher";
+                    item.Save();
+                }finally{
+                    System.Runtime.InteropServices.Marshal.ReleaseComObject(item);
+                    System.Runtime.InteropServices.Marshal.ReleaseComObject(shell);
+                }
+            };
+            var now=DateTime.UtcNow.AddMinutes(-1);
+            write(false,"");
+            Check(!check.Check(()=>true),"stock alone never opts in");
+            write(true,"--longshot-launcher");
+            string enrolled=RuntimeSet.Hash(path);
+            Check(!check.Check(()=>false)&&!File.Exists(Path.Combine(home,"longshot-link-v1.dat")),"missing receipt");
+            Check(!check.Check(()=>true)&&File.Exists(Path.Combine(home,"longshot-link-v1.dat")),"adopt exact managed shortcut");
+            string record=Path.Combine(home,"longshot-link-v1.dat");
+            byte[] originalChoice=File.ReadAllBytes(record);
+            File.Move(launcher,launcher+".old");File.WriteAllText(launcher,"updated");
+            File.SetLastWriteTimeUtc(launcher,now);
+            write(false,"--custom");File.SetLastWriteTimeUtc(path,now.AddSeconds(1));
+            Check(!check.Check(()=>true)&&!File.Exists(record),"custom arguments revoke eligibility");
+            File.WriteAllBytes(record,originalChoice);
+            write(false,"");string stock=RuntimeSet.Hash(path);
+            File.SetLastWriteTimeUtc(path,now.AddSeconds(27));
+            Check(!check.Check(()=>true)&&!File.Exists(record),"manual rewrite outside update");
+            File.WriteAllBytes(record,originalChoice);
+            File.SetLastWriteTimeUtc(path,now.AddSeconds(1));
+            Check(!check.Check(()=>false)&&RuntimeSet.Hash(path)==stock,"busy");
+            LauncherShortcut.Set(home,false);
+            Check(!check.Check(()=>true)&&!LauncherShortcut.Enabled(home)&&!File.Exists(record),"opt-out clears authorization");
+            LauncherShortcut.Set(home,true);
+            Check(!check.Check(()=>true),"resuming cannot resurrect a previous choice");
+            File.WriteAllBytes(record,originalChoice);
+            File.WriteAllText(launcher+".old","wrong");
+            Check(!check.Check(()=>true),"wrong prior launcher");
+            File.WriteAllText(launcher+".old","original");
+            Check(check.Check(()=>true)&&RuntimeSet.Hash(path)==enrolled,"restore prior shortcut after verified update");
+            Check(RuntimeSet.Hash(Directory.GetFiles(home,"*.bak")[0])==stock,"preserve stock rollback");
+            Check(!check.Check(()=>true)&&!check.Check(()=>true),"stable adoption");
+            var saved=File.ReadAllBytes(path);
+            Check(!LauncherShortcut.Restore(path,saved,new byte[]{0},()=>{File.WriteAllText(path,"manual");return true;})&&
+                File.ReadAllText(path)=="manual","late user edit retained");
+            File.Delete(path);
+            Check(!check.Check(()=>true)&&!File.Exists(path),"deleted shortcut stays deleted");
+            Console.WriteLine("PASS disposable Longshot shortcut adoption, verified update, backup, opt-out, custom and racing edits");
+        }finally{Directory.Delete(home,true);}
+    }
     internal static void Run(){
+        ShortcutTests();
         VodkaCounters();
         var desktop=Hardware.Classify("NVIDIA GeForce RTX 3080");
         Check(Longshot.PlaySupported("4.2.0",true,true,desktop)&&

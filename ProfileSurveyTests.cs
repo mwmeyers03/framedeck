@@ -55,10 +55,30 @@ static class ProfileSurveyTests {
             Check(view.IsShared(games[1])&&view.OwnedTarget(games[1])==240&&view==cache.Read(file),"warm reuse");
             ReadOnly(()=>view.Save());
             ReadOnly(()=>view.Edit(games[1],games[1].Exe,0,true));
+            Check(view.WouldGroup(games,240)==(new Lossless(file).GroupIdentical(games,240)>0),"grouping preview agrees with editable copy");
             Check(view.IsShared(games[1])&&File.ReadAllText(file)==xml,"survey edits left data unchanged");
             DateTime stamp=File.GetLastWriteTimeUtc(file);
             string revised=xml.Replace("240","144");
             File.WriteAllText(file,revised);File.SetLastWriteTimeUtc(file,stamp);
+            // The factory must keep the original bytes even when a profile
+            // is replaced before the first reader starts.
+            var fork=view.SurveyFactory();
+            var seen=new System.Collections.Generic.HashSet<Game>();
+            using(var workers=new System.Threading.ThreadLocal<Lossless>(fork))
+                Catalog.Pipeline(games.ToList(),g=>{
+                    var reader=workers.Value;
+                    Check(reader!=view&&reader.OwnedTarget(g)==240,"reader retained snapshot");
+                    g.ReadProfile(reader);
+                },g=>Check(seen.Add(g)&&g.External==view.ProfileLabel(g),"profile before handoff"));
+            Check(seen.Count==games.Length,"every snapshot once");
+            ReadOnly(()=>fork().Save());
+            ReadOnly(()=>new Lossless(file).SurveyFactory());
+            var report=new ScanRun();
+            report.ParallelRead(2*Stopwatch.Frequency,-Stopwatch.Frequency);
+            report.Profiles.Record(Stopwatch.GetTimestamp());
+            report.Finish(null,new System.Collections.Generic.List<string>());
+            Check(report.Details.Contains("Wait after catalog  0 ms")&&report.Details.Contains("Profiles  1 check,")&&
+                !report.Details.Contains(file),"worker time, bounded wait and redaction");
             var current=cache.Read(file);
             Check(current!=view&&current.OwnedTarget(games[1])==144,"same size and timestamp, new content");
             using(File.Open(file,FileMode.Open,FileAccess.ReadWrite,FileShare.None)){
@@ -89,6 +109,23 @@ static class ProfileSurveyTests {
             Check(view.OwnedPath(games[1])==child.Exe&&view.StaleShared(games[5])&&view.IsShared(accent),"nested order, stale, case");
             Compare(file,Xml(files,true),all);
             Check(cache.Read(file).Custom(games[2])&&cache.Read(file).Custom(games[10]),"custom filters either side");
+            var individual=XDocument.Parse(Xml(files,true));
+            var group=individual.Descendants("Profile").Single(p=>(string)p.Element("Title")==Lossless.SharedTitle);
+            foreach(var g in games){
+                var row=new XElement(group);
+                row.SetElementValue("Title","FrameDeck "+g.AppId+" - "+g.Name);
+                row.SetElementValue("Path",g.Exe);
+                group.AddBeforeSelf(row);
+            }
+            var stray=new XElement(group);
+            stray.SetElementValue("Title",("FrameDeck "+games[7].AppId+" - "+games[7].Name).ToUpperInvariant());
+            stray.SetElementValue("Path",games[8].Exe);
+            group.AddAfterSelf(stray);
+            Compare(file,individual.ToString(),all);
+            group.Remove();
+            Compare(file,individual.ToString(),all);
+            Check(cache.Read(file).Overlaps(games[7],games[7].Exe),"same title on another path still conflicts");
+            Console.WriteLine("PASS individual and shared profile index equivalence, custom filters, moved title collisions and XML order");
             Compare(file,Xml(files,true,true),all);
             Check(cache.Read(file).SharedBlocked&&cache.Read(file)!=cache.Read(file),"duplicated profile");
             files[0]="*.exe";

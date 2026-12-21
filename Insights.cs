@@ -38,9 +38,7 @@ sealed class Insights {
     }
     public string Advice(string id){
         if(Target<=0)return "No single display target was verified for this session. Frame times and presentation rates are still available.";
-        if(Limit=="Likely GPU limit")return id=="3768760"?
-            "Keep Ultra shadows. Compare one step lower volumetric fog in the same scene before reducing DLSS quality.":
-            "Compare a lighter effects setting in the same scene. Check rendered FPS and the 1% low together.";
+        if(Limit=="Likely GPU limit")return "GPU timing exceeded the frame budget. Compare one lighter effects setting in the same scene. Restore it if rendered FPS and 1% lows do not improve.";
         if(Limit=="Mixed load")return "Both timings exceed the budget. Test one change at a time in a repeatable scene.";
         if(Limit=="Simulation pressure")return "Lowering render resolution alone may have little effect. Check crowd or simulation detail first.";
         if(Limit=="Near target")return "Most presentation batches met the goal. Keep the current profile and check for isolated hitches.";

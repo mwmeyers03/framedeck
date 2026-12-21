@@ -25,10 +25,24 @@ partial class Deck {
         System.Windows.Automation.AutomationProperties.SetName(button,label+"   "+verb);
         Put(parent,Pair(text,button));
     }
+    void PreferNative(Game g){
+        if(busy||checkingLaunch||diskStopped||Selected!=g)return;
+        try{
+            if(Lossless.Running("LosslessScaling"))throw new System.IO.IOException("Exit Lossless Scaling from its tray first. No settings changed.");
+            var plan=ScalingReview.Native(Home,g,new Lossless(Lossless.FileName));
+            if(!Confirm(g,plan.Description))return;
+            if(Selected!=g||busy||checkingLaunch||diskStopped)return;
+            Execute(g,delegate{
+                plan.ApplyNative();
+                return "Native rendering selected. Use Resume auto or Set up LSFG to change it.";
+            });
+        }catch(Exception ex){if(Game.DiskFault(ex))HaltMonitoring();else Notify(ex.Message);}
+    }
     void KeepScaling(Game g){
         if(busy||checkingLaunch||diskStopped||Selected!=g)return;
         try{
             AutoInstall.Keep(Home,g,new Lossless(Lossless.FileName));
+            g.ReadChoiceStatus(Home);
             RefreshDetails(false);
             Notify("Keeping LSFG for "+g.Name+". You can change that in Game setup.");
         }catch(Exception ex){
@@ -144,7 +158,10 @@ partial class Deck {
             var focused=buttons.FirstOrDefault(b=>b.IsKeyboardFocusWithin);
             switches.Children.Clear();
             GraphicsActions(switches,g,gameChoice);
-            if(AutoInstall.CanUseGame(g)&&!gameChoice&&!managed&&!restore&&!(g.CanUndoFG&&g.External==""))
+            if(!gameChoice&&!managed&&!restore&&ScalingReview.CanNative(g))
+                SetupRow(switches,"Native rendering","Stop auto scaling for this game. Leave its graphics settings and every other game alone.",
+                    "Prefer native",()=>PreferNative(g));
+            if((g.FoundFG||!ScalingReview.CanNative(g))&&AutoInstall.CanUseGame(g)&&!gameChoice&&!managed&&!restore&&!(g.CanUndoFG&&g.External==""))
                 SetupRow(switches,"Use in-game frame generation",gpu.Native&&g.FoundFG?
                     "Keep LSFG off for this title and use the game’s DLSS FG control. Also available for multiplayer.":
                     "Keep LSFG off and choose a supported option in the game’s graphics menu. No mod is installed."+(gpu.Legacy?" RTX 30 cards lack official DLSS FG support.":""),
@@ -209,7 +226,7 @@ partial class Deck {
                 g.External!=""?"Manage profile":"Set up LSFG",()=>OpenLossless(null,null),options.Children.Count==0);
         }
         if(AutoInstall.CanKeep(Home,g))
-            SetupRow(options,"Generator preference","Keep this game on LSFG through updates. Your startup settings still apply.","Keep LSFG",()=>KeepScaling(g));
+            SetupRow(options,"Keep frame generation","Use the saved rule even above refresh. Useful for a 60 FPS cap. Startup and safety checks still apply.","Keep LSFG",()=>KeepScaling(g));
         if(g.External==""&&!g.HasEncore&&!managed&&g.OtherGenerator)
             SetupRow(options,"Other frame generator detected","Disable the other generator and rescan before adding Lossless Scaling. Running two at once can cause stutter.","Rescan",Scan);
         if(!g.BrowseOnly&&!g.Deferred&&!g.Ambiguous&&!g.RecompListing)
@@ -222,8 +239,8 @@ partial class Deck {
             Gap(below);var changes=Stack();Put(below,Box(changes,19));
             if(CanResume(g)){
                 var choice=AutoInstall.Choice(Home,g,g.Scaling==null?null:g.Scaling.File);
-                string title=choice==ScalingChoice.PreferGame?"Using in-game controls":choice==ScalingChoice.PreferExternal?"Keeping LSFG":choice==ScalingChoice.PathChanged?"Check saved LSFG choice":"Automatic setup paused";
-                string detail=choice==ScalingChoice.PreferGame?"FrameDeck will leave this game’s frame generation to its graphics menu.":choice==ScalingChoice.PreferExternal?"FrameDeck keeps this generator through updates. Resume auto lets it choose again.":
+                string title=choice==ScalingChoice.PreferGame?"Native  ·  In-game controls":choice==ScalingChoice.PreferExternal?"Keeping LSFG":choice==ScalingChoice.PathChanged?"Check saved LSFG choice":"Automatic setup paused";
+                string detail=choice==ScalingChoice.PreferGame?"FrameDeck leaves frame generation to the game. Resume auto to restore automatic setup.":choice==ScalingChoice.PreferExternal?"FrameDeck keeps this generator through updates. Resume auto lets it choose again.":
                     choice==ScalingChoice.PathChanged?"The saved choice no longer matches. Review the profile and save it again, or let FrameDeck choose.":
                     "Resume auto lets FrameDeck choose a generator on the next scan.";
                 if(!AutoInstall.Enabled(Home))detail="Clear this preference to let FrameDeck choose again if you enable Auto setup.";
@@ -234,6 +251,7 @@ partial class Deck {
         if(GameArt.CanChoose(g)){
             var pictures=Stack();Gap(below);Put(below,Box(pictures,17));
             SetupRow(pictures,"Library artwork","Use a local cover or banner up to 5 MB. FrameDeck keeps a copy outside the game folder.","Choose image",()=>PickArtwork(g,false));
+            CoverOptions(pictures,g);
             if(HasArtwork(g))SetupRow(pictures,"Automatic artwork","Remove the FrameDeck copy and use launcher artwork again.","Use automatic",()=>PickArtwork(g,true));
         }
         if(open.Enabled){Gap(below);var folder=Stack();Put(below,Box(folder,17));

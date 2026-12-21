@@ -55,7 +55,12 @@ static class AdaptiveCoverage {
     // profile here, and never treat a previously scanned renderer as proof.
     static bool ClearForScaling(string home,Game g,Hardware gpu,string exe){
         Game.CheckPath(Path.GetDirectoryName(exe));
-        if(!SteamInstall.Regular(exe)||!Eligible(home,g,gpu)||Lossless.NewConflict(g,exe,false))return false;
+        return SteamInstall.Regular(exe)&&Eligible(home,g,gpu)&&ExternalClear(g,exe,false);
+    }
+    // Automatic additions can include protected games by explicit opt-in.
+    // A failed offline switch must still be offline-safe at rollback.
+    internal static bool ExternalClear(Game g,string exe,bool checkProtection){
+        if(Lossless.NewConflict(g,exe,checkProtection))return false;
         bool helper;
         var dir=Path.GetDirectoryName(exe);
         if(g.LoaderName(dir,true,out helper)!=null||g.UnresolvedLoader&&!helper)return false;
@@ -73,14 +78,28 @@ static class AdaptiveCoverage {
             throw new IOException("Automatic setup or generation settings changed before saving.");
         Lossless.CheckExe(g,exe);
     }
+    // A watch repair names exactly one renderer. Keep its file stable from
+    // the final validation through XML write and readback, without holding
+    // files during discovery, helper shutdown or ordinary batch setup.
+    internal static void SaveRules(Lossless ls,string repairRenderer,Action validate){
+        using(repairRenderer==null?null:HealthRepair.HoldRenderer(repairRenderer))
+            ls.Save(validate);
+    }
     internal static bool Scope(string home,InstallWatch watch,Game g,Lossless ls){
         if(watch==null||ls==null||!watch.Includes(g,true)||g.Deferred||
             String.IsNullOrEmpty(g.AppId)||!g.AppId.All(Char.IsDigit)||g.TuningPaused)return false;
         return !AutoInstall.Held(home,g)||AutoInstall.AllowsScaling(home,g,ls.OwnedPath(g));
     }
+    // Folding identical profiles is optional housekeeping. Do not restart
+    // an open helper solely for this, even during a foreground library scan.
+    internal static bool GroupNow(bool background,bool known,Func<bool> running){
+        return !background&&known&&!running();
+    }
     internal static int Apply(string home,InstallWatch watch,IEnumerable<Game> selected,List<Game> inventory,List<string> notes,bool background=false,string expectedRenderer=null,string expectedIdentity=null,InstallWatch.SetupBatch batch=null){
         if(!Active(home,watch)||!File.Exists(Lossless.FileName))return 0;
-        var ls=new Lossless(Lossless.FileName);
+        // Use the exact-path index only for the read-only planning pass.
+        // All writes below re-open the current settings and recheck each addition.
+        var ls=Lossless.Survey(Lossless.FileName);
         var todo=new Dictionary<Game,string>();
         var identities=new Dictionary<Game,string>();
         foreach(var g in selected){
@@ -107,12 +126,15 @@ static class AdaptiveCoverage {
 #else
         var display=DisplayTarget.Primary(false);
 #endif
-        bool compact=!background&&display.Known&&ls.GroupIdentical(selected,display.Target)>0;
+        bool compact=GroupNow(background,display.Known,()=>Lossless.Running("LosslessScaling"))&&
+            ls.WouldGroup(selected,display.Target);
         if(todo.Count==0&&!compact)return 0;
         if(!display.Known||ScalingApp.Pending||InstallWatch.ActiveGame(inventory.Concat(todo.Keys))||Lossless.ActiveProfileRunning())
             throw new IOException("Waiting for the display, games and Lossless Scaling to settle.");
         using(var session=new Router.Session()){
-            session.Pause();
+            // If a helper appeared after the initial check, the normal save
+            // guard will defer grouping. Never ask it to exit for grouping.
+            if(todo.Count!=0)session.Pause();
             var stores=todo.Keys.Any(g=>g.Launcher!=null)?OtherStores.Read(Deck.DefaultRoot(),watch.Drives):new List<SteamInstall>();
             ls=new Lossless(Lossless.FileName);
             int grouped=compact?ls.GroupIdentical(selected,display.Target):0;
@@ -134,7 +156,7 @@ static class AdaptiveCoverage {
             }
             if(added.Count==0&&grouped==0)return 0;
             if(!Active(home,watch)||InstallWatch.ActiveGame(inventory.Concat(added)))throw new IOException("Game or watch settings changed. Retrying later.");
-            ls.Save(delegate{
+            SaveRules(ls,expectedRenderer,delegate{
                 foreach(var g in added)VerifyAddition(home,watch,g,ls,todo[g],identities[g]);
                 if(!Active(home,watch)||InstallWatch.ActiveGame(inventory.Concat(added)))
                     throw new IOException("Game or watch settings changed. Retrying later.");

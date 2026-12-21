@@ -15,10 +15,10 @@ using System.Xml.Linq;
 
 // A scan owns its own queue. Only the UI dispatcher touches the queue and cache.
 // A single worker reads at a time, with the currently selected banner first.
-static class GameArt {
+static partial class GameArt {
     sealed class Job {
         internal Game Game;
-        internal bool Hero;
+        internal bool Hero,Small;
         internal Action<ImageSource> Ready;
         internal ImageSource Image;
         internal DateTime RetryAfter;
@@ -51,6 +51,10 @@ static class GameArt {
     internal static void Choose(Game game,string source){
         if(!CanChoose(game))throw new IOException("Review this game's library first.");
         batch.Files.StorePicture(game,source);
+        Invalidate(game);
+    }
+    internal static void Invalidate(Game game){
+        if(batch==null)return;
         batch.Cache.RemoveAll(x=>x.Game==game);
         if(batch.Active!=null&&batch.Active.Game==game)batch.Active.Cancelled=true;
         game.RefreshArtwork();
@@ -58,21 +62,21 @@ static class GameArt {
     internal static ImageSource ReadForPlay(Game g,bool hero,Action<ImageSource> ready){
         return Read(g,hero,ready,true);
     }
-    internal static ImageSource Read(Game g,bool hero,Action<ImageSource> ready=null,bool retained=false){
+    internal static ImageSource Read(Game g,bool hero,Action<ImageSource> ready=null,bool retained=false,bool small=false){
         var b=batch;
         if(b==null||b.Files.Stopped||!b.UI.CheckAccess()||!b.Files.Allowed(g))return null;
-        var match=b.Cache.FirstOrDefault(x=>x.Game==g&&x.Hero==hero);
+        var match=b.Cache.FirstOrDefault(x=>x.Game==g&&x.Hero==hero&&x.Small==small);
         if(match!=null){
             b.Cache.Remove(match);
             if(match.Image!=null||match.RetryAfter>DateTime.UtcNow){b.Cache.Add(match);return match.Image;}
         }
         var job=b.Active;
-        if(job==null||job.Cancelled||job.Game!=g||job.Hero!=hero)job=b.Waiting.FirstOrDefault(x=>x.Game==g&&x.Hero==hero);
+        if(job==null||job.Cancelled||job.Game!=g||job.Hero!=hero||job.Small!=small)job=b.Waiting.FirstOrDefault(x=>x.Game==g&&x.Hero==hero&&x.Small==small);
         if(job==null){
-            job=new Job{Game=g,Hero=hero};
+            job=new Job{Game=g,Hero=hero,Small=small};
             if(b.Waiting.Count>=256)b.Waiting.RemoveLast();
-            if(hero)b.Waiting.AddFirst(job);else b.Waiting.AddLast(job);
-        }else if(hero&&job!=b.Active){
+            if(hero&&!small)b.Waiting.AddFirst(job);else b.Waiting.AddLast(job);
+        }else if(hero&&!small&&job!=b.Active){
             b.Waiting.Remove(job);b.Waiting.AddFirst(job);
         }
         // A retained Play cover may retry while a slow read is still queued.
@@ -87,7 +91,7 @@ static class GameArt {
         if(b!=batch||b.Active!=null||b.Waiting.Count==0||b.Files.Stopped)return;
         var job=b.Active=b.Waiting.First.Value;b.Waiting.RemoveFirst();
         ThreadPool.QueueUserWorkItem(delegate{
-            try{job.Image=b.Files.Load(job.Game,job.Hero);}
+            try{job.Image=b.Files.Load(job.Game,job.Hero,job.Small);}
             catch(Exception ex){if(Game.DiskFault(ex))b.Files.Stopped=true;}
             if(b.UI.HasShutdownStarted)return;
             b.UI.BeginInvoke(DispatcherPriority.Background,new Action(delegate{
@@ -98,8 +102,8 @@ static class GameArt {
                 // A newly installed game can precede Steam's artwork download.
                 // Retry misses on a later binding without rescanning the library.
                 if(job.Image==null)job.RetryAfter=DateTime.UtcNow.AddSeconds(20);
-                if(b.Cache.Count(x=>x.Hero==job.Hero)>=(job.Hero?5:112))
-                    b.Cache.Remove(b.Cache.First(x=>x.Hero==job.Hero));
+                if(b.Cache.Count(x=>x.Hero==job.Hero&&x.Small==job.Small)>=(job.Small?30:job.Hero?5:112))
+                    b.Cache.Remove(b.Cache.First(x=>x.Hero==job.Hero&&x.Small==job.Small));
                 b.Cache.Add(job);
                 var callback=job.Ready;job.Ready=null;
                 Next(b);
@@ -108,7 +112,7 @@ static class GameArt {
         });
     }
 
-    internal sealed class Sources {
+    internal sealed partial class Sources {
         readonly string[] roots;
         readonly string[] recomp;
         internal string PicturesRoot=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"FrameDeck","Artwork");
@@ -235,6 +239,9 @@ static class GameArt {
             [DataMember] public string hero_4k {get;set;}
             [DataMember] public string grid {get;set;}
             [DataMember] public string project_grid {get;set;}
+            [DataMember] public string project_cover {get;set;}
+            [DataMember] public string project_hero {get;set;}
+            [DataMember] public string project_icon {get;set;}
             [DataMember] public string icon {get;set;}
         }
         readonly Dictionary<string,Dictionary<string,ArtItem>> catalogs=new Dictionary<string,Dictionary<string,ArtItem>>(StringComparer.OrdinalIgnoreCase);
@@ -290,7 +297,7 @@ static class GameArt {
             foreach(var cache in recomp){
                 ArtItem item;
                 if(!CatalogFor(cache).TryGetValue(id,out item)||item==null)continue;
-                var urls=hero?new[]{item.hero,item.hero_4k,item.project_grid,item.grid,item.cover}:new[]{item.cover,item.project_grid,item.grid,item.icon,item.hero};
+                var urls=hero?new[]{item.hero,item.hero_4k,item.project_hero,item.project_grid,item.grid,item.cover,item.project_cover}:new[]{item.cover,item.project_cover,item.project_grid,item.grid,item.hero,item.project_hero,item.icon,item.project_icon};
                 foreach(string url in urls){
                     string key=CacheKey(url);
                     if(key!=null)yield return Path.Combine(cache,@"cache\img",key);
@@ -334,6 +341,16 @@ static class GameArt {
                 if(LocalImage(path))yield return Path.Combine(g.Root,path);
             }
         }
+        // Ubisoft installers can supply a single high-resolution icon in
+        // the game's own support directory. Never guess among several.
+        internal string PackageIcon(Game g){
+            if(g==null||g.Launcher==null||g.Launcher.Store!="Ubisoft"||g.Incomplete||g.Ambiguous||
+                g.Deferred||g.Blocked||!Allowed(g)||g.Exe==null||!IconTarget(g,g.Exe))return null;
+            var dir=Path.Combine(g.Root,@"support\Icons");
+            if(!Check(dir,true))return null;
+            var files=Directory.EnumerateFiles(dir,"*.ico").Take(2).ToArray();
+            return files.Length==1&&Check(files[0],false)&&SteamInstall.Regular(files[0])?files[0]:null;
+        }
         IEnumerable<string> Nearby(Game g,bool hero){
             if(g.Incomplete||g.Blocked)yield break;
             foreach(string file in Named(g.Root,hero))yield return file;
@@ -342,6 +359,7 @@ static class GameArt {
             }
             if(Scoped(g.Dir)&&g.Dir.StartsWith(g.Root+"\\",StringComparison.OrdinalIgnoreCase))
                 foreach(string file in Named(g.Dir,hero))yield return file;
+            var package=PackageIcon(g);if(package!=null)yield return package;
             if(g.Launcher!=null&&g.Launcher.Store=="GOG"&&Regex.IsMatch(g.Launcher.Id??"",@"^\d{1,20}\z"))
                 yield return Path.Combine(g.Root,"goggame-"+g.Launcher.Id+".ico");
         }
@@ -390,14 +408,21 @@ static class GameArt {
                 }finally{if(icon!=IntPtr.Zero)DestroyIcon(icon);}
             }
         }
-        internal BitmapSource Load(Game game,bool hero){
+        internal BitmapSource Load(Game game,bool hero,bool small=false){
             if(!Allowed(game))return null;
             try{
                 if(HasPicture(game)){
-                    var own=Decode(LocalPath(game),hero);
-                    if(own!=null)return hero&&own.PixelWidth<own.PixelHeight*1.25?PosterBanner(own):own;
+                    var own=Decode(LocalPath(game),hero,small);
+                    if(own!=null)return hero&&own.PixelWidth<own.PixelHeight*1.25?PosterBanner(own,small):own;
                 }
             }catch(Exception ex){if(Game.DiskFault(ex)){Stopped=true;throw;}}
+            var downloaded=PublicFile(game);
+            if(downloaded!=null&&Check(downloaded,false)){
+                try{
+                    var hit=Decode(downloaded,hero,small);
+                    if(hit!=null)return hero?PosterBanner(hit,small):hit;
+                }catch(Exception ex){if(Game.DiskFault(ex)){Stopped=true;throw;}}
+            }
             int attempts=0;
             BitmapSource spare=null;
             var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -411,7 +436,7 @@ static class GameArt {
                         if(!seen.Add(file)||!Check(file,false))continue;
                         attempts++;
                         try{
-                            var image=Decode(file,hero);
+                            var image=Decode(file,hero,small);
                             if(image==null)continue;
                             if(hero&&(image.PixelWidth<112||image.PixelHeight<96||
                                 String.Equals(Path.GetExtension(file),".ico",StringComparison.OrdinalIgnoreCase)))continue;
@@ -424,11 +449,11 @@ static class GameArt {
             }
             if(Stopped)return null;
             if(hero){
-                if(spare!=null)return PosterBanner(spare);
+                if(spare!=null)return PosterBanner(spare,small);
                 // Only use an icon as a small accent. Never stretch it across a banner.
                 if(game.Launcher==null||game.Launcher.Store!="GOG"&&game.Launcher.Store!="Ubisoft")return null;
                 var icon=Load(game,false);
-                return icon==null?null:PosterBanner(icon);
+                return icon==null?null:PosterBanner(icon,small);
             }
             if(spare!=null||game.Deferred)return spare;
             try{return GameIcon(game);}
@@ -437,11 +462,11 @@ static class GameArt {
         // A portrait filling the entire header would show only a narrow strip.
         // Keep the cover intact on the right, with room for the title and
         // buttons on the left. Use the cover's own colors as the background.
-        static BitmapSource PosterBanner(BitmapSource cover){
-            const int width=1120,height=320;
-            double scale=Math.Min(1.5,Math.Min(244.0/cover.PixelWidth,252.0/cover.PixelHeight));
+        static BitmapSource PosterBanner(BitmapSource cover,bool small=false){
+            int width=small?540:1120,height=small?192:320;
+            double scale=Math.Min(1.5,Math.Min((small?140.0:244.0)/cover.PixelWidth,(small?155.0:252.0)/cover.PixelHeight));
             var poster=new TransformedBitmap(cover,new ScaleTransform(scale,scale));
-            int w=poster.PixelWidth,h=poster.PixelHeight,left=width*3/4-w/2,top=(height-h)/2;
+            int w=poster.PixelWidth,h=poster.PixelHeight,left=(small?width/2:width*3/4)-w/2,top=(height-h)/2;
             var src=new byte[w*h*4];poster.CopyPixels(src,w*4,0);
             var pixels=new byte[width*height*4];
             int[] upper={0,0,0},lower={0,0,0};
@@ -454,7 +479,7 @@ static class GameArt {
                     bool inside=px>=0&&px<w&&py>=0&&py<h;
                     bool edge=!inside&&px>=-1&&px<=w&&py>=-1&&py<=h;
                     int index=inside?(py*w+px)*4:0;
-                    double glow=1.0-.8*Math.Abs(x-width*.75)/width;
+                    double glow=1.0-.8*Math.Abs(x-width*(small?.5:.75))/width;
                     for(int c=0;c<3;c++){
                         double average=(upper[c]*(1.0-y/(double)height)+lower[c]*(y/(double)height))*2/(w*h);
                         double wash=(28-c*6+average*.62)*glow;
@@ -476,7 +501,7 @@ static class GameArt {
             output.Freeze();
             return output;
         }
-        static BitmapSource Decode(string file,bool hero){
+        static BitmapSource Decode(string file,bool hero,bool small=false){
             // Never pass a URL, application, or an unbounded stream to the decoder.
             byte[] bytes;
             using(var stream=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete)){
@@ -508,7 +533,7 @@ static class GameArt {
                 if(frame==null)return null;
                 int w=frame.PixelWidth,h=frame.PixelHeight;
                 if(w<32||h<32||w>6144||h>6144||w*h>12582912||w>5*h||h>5*w)return null;
-                double scale=Math.Min(1,Math.Min((hero?1440.0:144)/w,(hero?900.0:216)/h));
+                double scale=Math.Min(1,Math.Min((small?560.0:hero?1440.0:144)/w,(small?320.0:hero?900.0:216)/h));
                 BitmapSource source=frame;
                 if(scale<1)source=new TransformedBitmap(frame,new ScaleTransform(scale,scale));
                 return Copy(source);

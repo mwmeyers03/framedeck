@@ -60,18 +60,26 @@ sealed class SteamInstall {
     internal static readonly ManifestIndex LibraryIndex=new ManifestIndex();
     // Bound parallel reads to a large local system-drive library. Other drives
     // stay serial. Never run discovery callbacks or mutations on these workers.
-    internal static SteamInstall[] InspectBatch(string dir,string[] files,bool browse){
+    internal static int ManifestReaders(bool foreground,bool systemDrive,int count,int cores){
+        if(!systemDrive||count<24||cores<4)return 1;
+        // Keep polling and final launch checks at their original budget. Only
+        // a large foreground batch may borrow up to half of the logical CPUs.
+        return foreground&&count>=64?Math.Min(5,Math.Max(3,cores/2)):3;
+    }
+    internal static SteamInstall[] InspectBatch(string dir,string[] files,bool browse,bool foreground=false){
         var results=new SteamInstall[files.Length];
         Action<int> inspect=i=>{
             try{results[i]=Read(files[i],false,LibraryIndex);}
             catch(Exception ex){if(!browse||Game.DiskFault(ex))throw;}
         };
-        if(files.Length<24||Environment.ProcessorCount<4||
-            !String.Equals(Path.GetPathRoot(dir),Path.GetPathRoot(Environment.SystemDirectory),StringComparison.OrdinalIgnoreCase)){
+        int readers=ManifestReaders(foreground&&browse,
+            String.Equals(Path.GetPathRoot(dir),Path.GetPathRoot(Environment.SystemDirectory),StringComparison.OrdinalIgnoreCase),
+            files.Length,Environment.ProcessorCount);
+        if(readers==1){
             for(int i=0;i<files.Length;i++)inspect(i);
         }else{
             try{
-                var options=new System.Threading.Tasks.ParallelOptions{MaxDegreeOfParallelism=3};
+                var options=new System.Threading.Tasks.ParallelOptions{MaxDegreeOfParallelism=readers};
                 System.Threading.Tasks.Parallel.For(0,files.Length,options,inspect);
             }catch(AggregateException ex){
                 var errors=ex.Flatten().InnerExceptions;

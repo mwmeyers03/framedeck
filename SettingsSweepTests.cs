@@ -89,6 +89,18 @@ static class SettingsSweepTests {
         Func<bool> parsed=()=>watch.LastSweep.Parsed==1&&watch.LastSweep.Reused==0;
         Func<bool> skipped=()=>watch.LastSweep.Count==0&&watch.LastSweep.Parsed==0&&watch.LastSweep.Reused==0;
         try{
+            var previousState=game.FGState;
+            bool held=game.FGEditsPaused;
+            try{
+                foreach(bool pause in new[]{true,false}){
+                    var initialPass=new InstallWatch{Drives=watch.Drives};
+                    initialPass.Done.Add(key);
+                    game.FGState=FgSetting.Ready;game.FGEditsPaused=pause;
+                    Check(initialPass.Changes(installs,games,home).Count==0&&initialPass.AwaitingConfirmation==!pause,
+                        "only an unheld ready setting requests an early second check");
+                    Check(File.ReadAllText(user)==original,"earlier confirmation never writes a preference");
+                }
+            }finally{game.FGState=previousState;game.FGEditsPaused=held;}
             Check(!due()&&skipped()&&!due()&&parsed(),"initial parse after two checks");
             for(int i=0;i<8;i++)Check(!due()&&watch.LastSweep.Parsed==0&&watch.LastSweep.Reused==1,"unchanged");
             Check(watch.Notice(key)==WatchNotice.SettingsChanged,"repeat notice retained");

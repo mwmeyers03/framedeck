@@ -26,6 +26,58 @@ static class ScalingChoiceTests {
         Check(link.Ready&&!AutoInstall.Held(home,g),"clean fixture");
         Check(AutoInstall.CanKeep(home,g),"offer existing profile");
         var before=File.ReadAllBytes(file);
+        Check(RefreshGate.Enabled(home)&&RefreshGate.Eligible(g,link,ScalingChoice.Auto),"automatic above-refresh policy");
+        RefreshGate.Toggle(home);Check(!RefreshGate.Enabled(home),"opt out of sampling");
+        RefreshGate.Toggle(home);Check(RefreshGate.Enabled(home),"restore automatic sampling");
+        Check(!RefreshGate.Eligible(g,link,ScalingChoice.PreferExternal)&&!RefreshGate.Eligible(g,link,ScalingChoice.Paused)&&
+            !RefreshGate.Eligible(g,auto,ScalingChoice.Auto),"keep and holds bypass measurement");
+        g.Info.Protected=true;
+        Check(!RefreshGate.Eligible(g,link,ScalingChoice.Auto),"no protected sampling");
+        g.Info.Protected=false;
+        g.Info.Tags.Add(1);
+        Check(!RefreshGate.Eligible(g,link,ScalingChoice.Auto),"no multiplayer sampling");
+        g.Info.Tags.Remove(1);
+        Check(RefreshGate.Rate(240,0,850,.5)==1700&&RefreshGate.Rate(240,0,120,.5)==0&&
+            RefreshGate.Rate(240,0,30,.5)==0&&RefreshGate.Rate(50,0,30,.5)==0&&
+            RefreshGate.Rate(0,0,180,.5)==0&&RefreshGate.Rate(144,32,30,.5)==0&&
+            RefreshGate.Rate(144,0,300,1.8)==0&&RefreshGate.Rate(144,0,0,.5)==0,"cap, boundary, stalls, reset and missing data");
+        Func<uint[],int> probe=values=>{
+            int i=0;return RefreshGate.Check(240,()=>values[i],()=>i++,()=>i*.5);
+        };
+        Check(probe(new uint[]{0,30})==0&&probe(new uint[]{0,234,264})==0&&
+            probe(new uint[]{0,180,356})==352,"two consecutive high readings required, quick low exit");
+        var sample=new RefreshGate.Sample(new DisplayTarget("screen","GPU",1920,1080,240),352);
+        var active=new ScalingSession();
+        active.DeferStart(now,sample);
+        Check(!active.Consumed&&!active.Due(now.AddSeconds(2))&&active.Due(now.AddSeconds(5))&&
+            ScalingStatus.Describe(link,"",false,active,now).Title.Contains("Native")&&
+            !ScalingStatus.Describe(link,"",true,active,now).Title.Contains("Native"),"native recheck and warm helper");
+        var expiredRefresh=ScalingStatus.Describe(link,"",false,active,now.AddSeconds(4));
+        Check(!active.AboveCurrent(now.AddTicks(-1))&&active.AboveCurrent(now.AddSeconds(3))&&
+            expiredRefresh.Title.Contains("expired")&&!expiredRefresh.Detail.Contains(sample.Rate.ToString())&&
+            !active.AboveCurrent(now.AddMinutes(2)),"above-refresh observations expire without reusing old rates");
+        active.Sent(now.AddSeconds(5),true);
+        Check(active.Above==null&&!active.Due(now.AddSeconds(40)),"drop returns to normal one-shot start");
+        Console.WriteLine("PASS refresh policy, high rate, 60 cap, unknown, protected, override, recheck and recovery");
+        var stale=ScalingReview.Native(home,g,new Lossless(file));
+        Check(stale.Description.Contains("Preview only")&&stale.Description.Contains("before saving"),
+            "review explains final validation");
+        Check(stale.Description.Contains("Prefer native")&&stale.Description.Contains(exe),"native preview");
+        AutoInstall.Hold(home,g,true);
+        Reject(stale.ApplyNative,"late user edit after native preview");
+        Check(File.ReadAllBytes(file).SequenceEqual(before)&&AutoInstall.Held(home,g),"manual edit survives");
+        AutoInstall.Hold(home,g,false);
+        stale=ScalingReview.Native(home,g,new Lossless(file));
+        File.AppendAllText(file," ");
+        Reject(stale.ApplyNative,"late rule edit after native preview");
+        Check(!AutoInstall.Held(home,g)&&File.ReadAllBytes(file).Length==before.Length+1,"new rule survives");
+        File.WriteAllBytes(file,before);
+        ScalingReview.Native(home,g,new Lossless(file)).ApplyNative();
+        Check(AutoInstall.Choice(home,g,exe)==ScalingChoice.PreferGame&&!new Lossless(file).Enabled(g)&&
+            !AutoInstall.AllowsFocus(home,g,link),"native blocks setup and removes only the rule");
+        AutoInstall.PrepareResume(home,g)();
+        File.WriteAllBytes(file,before);
+        Console.WriteLine("PASS native override, resume, newer rule and newer user choice conflicts");
         File.SetAttributes(file,FileAttributes.ReadOnly);
         try{AutoInstall.Keep(home,g,ls);}
         finally{File.SetAttributes(file,FileAttributes.Normal);}

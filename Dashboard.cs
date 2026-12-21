@@ -16,6 +16,13 @@ using W=System.Windows;
 
 // Short, read-only preview. The benchmark and its stricter timing checks are independent.
 sealed class SessionChart {
+    double? firstFrameStart,lastFrameEnd;
+    internal bool? MatchesWindow(Insights scene){
+        if(!firstFrameStart.HasValue||!lastFrameEnd.HasValue||scene==null||scene.Batches<=0||
+            !(scene.FromMs>=0&&scene.ToMs>scene.FromMs)||Double.IsInfinity(scene.ToMs))return null;
+        return Min==Max&&Min==scene.Factor&&Math.Abs(firstFrameStart.Value-scene.FromMs)<=1&&
+            Math.Abs(lastFrameEnd.Value-scene.ToMs)<=1;
+    }
     public double Real,Estimated,Tail,Low;
     public int Min,Max,Hitches;
     public double Worst;
@@ -78,6 +85,8 @@ sealed class SessionChart {
         int worst=(int)Math.Ceiling(sorted.Length/100.0);
         if(scene!=null&&(prev-total<scene.FromMs-200||Math.Abs(prev-scene.ToMs)>150||frames.Any(x=>x.Factor!=scene.Factor)))return null;
         var chart=new SessionChart{Worst=sorted[0],Hitches=sorted.Count(x=>x>=50),Min=frames.Min(x=>x.Factor),Max=frames.Max(x=>x.Factor),Real=1000*frames.Count/total,Estimated=1000*frames.Sum(x=>x.Factor)/total,Tail=sorted[worst-1],Low=1000/sorted.Take(worst).Average()};
+        chart.firstFrameStart=prev-total;
+        chart.lastFrameEnd=prev;
         double elapsed=0;int count=0,rendered=0;
         foreach(var pair in frames){
             elapsed+=pair.Ms;count+=pair.Factor;rendered++;
@@ -209,7 +218,7 @@ partial class Deck {
         CancelHistory();activeGameLink=null;section=tab;updatePage=null;refreshLog=null;heroSlot.Children.Clear();below.Children.Clear();
         if(scroll)Get<ScrollViewer>("sheet").ScrollToTop();
         var hero=new Grid();
-        var outer=Box(hero,0,Illustrate(g.Name,false),17);
+        var outer=Box(hero,0,Illustrate(g.Name,false),13);
         Action<ImageSource> paintArt=image=>{if(profile==g&&outer.Child==hero)outer.Background=new ImageBrush(image){Stretch=Stretch.UniformToFill,AlignmentY=AlignmentY.Center};};
         var art=GameArt.Read(g,true,paintArt);if(art!=null)paintArt(art);
         Put(heroSlot,outer);
@@ -219,8 +228,8 @@ partial class Deck {
         shade.GradientStops.Add(new GradientStop(Color.FromArgb(192,13,15,24),.43));
         shade.GradientStops.Add(new GradientStop(Color.FromArgb(14,13,15,24),1));
         Put(hero,new Border{Background=shade,CornerRadius=new CornerRadius(16)});
-        bool compact=section!=0;
-        var heroCopy=Put(hero,Stack());heroCopy.Margin=compact?new Thickness(20,14,61,14):new Thickness(26,20,61,20);
+        bool compact=section!=0||view.ActualHeight<685;
+        var heroCopy=Put(hero,Stack());heroCopy.Margin=compact?new Thickness(18,12,54,12):new Thickness(24,25,60,24);
         var meta=Put(heroCopy,new WrapPanel());
         bool warning=g.ReviewLaunch||g.ReviewScaling||g.RecompCrash||g.RecompListing||g.Incomplete;
         Put(meta,Chip(DisplayBadge(g),warning?Amber:Purple,InkBrush(warning?"#EF443125":"#ED30294E")));
@@ -239,12 +248,12 @@ partial class Deck {
         gear.IsEnabled=!busy;Put(hero,gear);
         bool encore=UsableEncore(g);
         var actions=Put(heroCopy,new WrapPanel());
-        if(!compact)AddPlayButton(actions,g);
+        if(section==0)AddPlayButton(actions,g);
         else{playButton=null;updatePicker=null;pickerNote=null;}
-        if(!compact&&!busy){
+        if(section==0&&!busy){
             var setup=Put(actions,Btn("Game setup","\uE713",()=>Section(SetupTab),actions.Children.Count==0));
             setup.Margin=new Thickness(0,2,9,2);setup.MinHeight=40;
-            actions.Margin=new Thickness(0,17,0,0);
+            actions.Margin=new Thickness(0,compact?7:17,0,0);
         }
         if(section==SetupTab){
             var tabs=TabStrip(heroSlot);
@@ -272,6 +281,7 @@ partial class Deck {
         Gap(below,18);
         if(section==SetupTab){GameSetup(g);return;}
         if(encore&&g.ReviewScaling){Put(below,Box(CopyBlock("Check Lossless Scaling before playing",g.Scaling.Issue+" Review Auto Scale in Lossless Scaling.")));Gap(below);}
+        if(!busy&&section==0&&SetupResult.Include(g)&&!g.BrowseOnly&&!g.Desktop)GuidancePanel(g);
         if(!encore||busy){Basic(g);return;}
         try{
             if(section==3)HistoryPage(g);else if(section==2)TuningPage(g);else Overview(g,section==1);
@@ -394,7 +404,7 @@ partial class Deck {
             Put(below,Box(Pair(CopyBlock("Existing loader detected",loader),Btn("Review setup",null,()=>Section(SetupTab))),18));Gap(below);
         }
         if(g.Recomp)RecompPanel(g);
-        if(!g.Deferred&&lsfg.Enabled&&!g.HasEncore&&g.CanSelectExternal&&g.External==""&&!g.ReviewLaunch&&
+        if(g.ManualStatus==""&&!g.TuningPaused&&!g.Deferred&&lsfg.Enabled&&!g.HasEncore&&g.CanSelectExternal&&g.External==""&&!g.ReviewLaunch&&
             (g.Blocked||g.Info.Protected||g.Info.Multiplayer||g.BrowseOnly||g.HasInputProxy)){
             Put(below,Box(Pair(CopyBlock("Lossless Scaling","Set a per-game FPS target for borderless or windowed play. Check game rules and disable other frame generation first."),
                 Btn("Set up LSFG",null,()=>OpenLossless(null,null))),18));Gap(below);
@@ -454,7 +464,7 @@ partial class Deck {
             if(page==HealthPage){if(refreshHealthRows!=null)refreshHealthRows();return;}
             if(page==2){RefreshHealth();return;}
             if(diskStopped)return;
-            if(page==0){if(refreshLog!=null)refreshLog();if(updatePage!=null)updatePage();}
+            if(page==0){UpdateLibraryEncore();if(refreshLog!=null)refreshLog();if(updatePage!=null)updatePage();}
             else if(page==1)UpdateLaunchers();
         }
         catch(Exception ex){Notify(ex.Message);if(Game.DiskFault(ex))HaltMonitoring();}
@@ -872,13 +882,29 @@ partial class Deck {
                 });
             }
             bool coverage=AdaptiveCoverage.Enabled(Home);
-            SettingRow(controls,WatchGuide.Coverage,setup.Full&&steamWatch!=null?"Open Lossless Scaling at startup and share one Adaptive profile across matching games, including online titles. Custom settings stay separate.":"Requires Auto setup and Watch Steam installs.",coverage,ToggleCoverage);
-            if(!coverage||steamWatch==null)SettingRow(controls,"Open Lossless Scaling with FrameDeck","Ask Steam to open the app once on startup, even without a game profile. Existing Auto Scale rules still apply.",ScalingApp.Enabled(Home),ToggleScalingStartup);
+            SettingRow(controls,WatchGuide.Coverage,setup.Full&&steamWatch!=null?"Share compatible profiles across games, including online titles. This setting does not open the helper at startup.":"Requires Auto setup and Watch Steam installs.",coverage,ToggleCoverage);
+            SettingRow(controls,"Open Lossless Scaling with FrameDeck","Start once even without a game. Background only also applies here. Existing Auto Scale rules still apply.",ScalingApp.Enabled(Home),ToggleScalingStartup);
         }catch(Exception ex){
             if(Game.DiskFault(ex))HaltMonitoring();
             Put(controls,Txt("Lossless Scaling startup preference unavailable. Use the LSFG button to open the app.",13,Amber));
         }
-        SettingRow(controls,WatchGuide.Startup,setup.Full&&steamWatch!=null?"Open once per game session for verified profiles.":"Waiting for Auto setup and Steam monitoring. Only verified profiles can start automatically.",ScalingEnabled,ToggleScaling);
+        SettingRow(controls,WatchGuide.Startup,setup.Full&&steamWatch!=null?"Start on a matching profile. A manual exit lasts for that game session.":"Waiting for Auto setup and Steam monitoring. Only verified profiles can start automatically.",ScalingEnabled,ToggleScaling);
+        SettingRow(controls,"Prefer native above refresh","Before starting Lossless Scaling, check supported offline games against the active screen. Capped or unknown rates keep FG. Open helpers follow their own profiles. Override in Game setup.",RefreshGate.Enabled(Home),()=>RefreshGate.Toggle(Home));
+        SettingRow(controls,"Background only for Lossless Scaling","Only start a verified helper minimized. A brief flash is possible on a fresh start. In Lossless Scaling, enable Minimize to tray and Close to tray to keep it running between games.",ScalingApp.QuietOnly(Home),ToggleQuietOnly);
+        if(Longshot.HasLayer&&SteamInstall.Regular(Longshot.LauncherPath)){
+            bool update=Longshot.CarryEnabled(Home);
+            SettingRow(controls,"Keep managed Longshot 4× after updates","With Game watch on, recheck compatible versions before play. Requires a verified existing setup. Unknown changes stay on hold.",update,delegate{
+                if(busy||polling){Notify("Wait for the current check to finish.");return;}
+                try{Longshot.SetCarry(Home,!update);}
+                catch(Exception ex){if(Game.DiskFault(ex))HaltMonitoring();else Notify("Could not save the Longshot update preference.");}
+            });
+            bool carry=LauncherShortcut.Enabled(Home);
+            SettingRow(controls,"Keep the Longshot Launcher shortcut","After a verified launcher update, Game watch can restore your managed Start menu link. Custom shortcuts stay untouched.",carry,delegate{
+                if(busy||polling){Notify("Wait for the current check to finish.");return;}
+                try{LauncherShortcut.Set(Home,!carry);}
+                catch(Exception ex){if(Game.DiskFault(ex))HaltMonitoring();else Notify("Could not save the shortcut preference.");}
+            });
+        }
     }
     void TuningSettings(StackPanel controls){
         SettingRow(controls,"Neural Rendering tests","Compare on and off during gameplay, then save the better result.",Neural.Enrolled&&AutoNR.Enabled,()=>ToggleNeural(null,null),true);
@@ -920,7 +946,7 @@ partial class Deck {
             if(i!=0)Divider(keys,7);
             Put(keys,Pair(Txt(functions[i],14,Muted),Chip(bindings[i],White,InkBrush("#262A36"))));
         }
-        Gap(globalBody);Put(globalBody,Txt("FrameDeck   ·   Build "+BuildNumber,12,Subtle));
+        Gap(globalBody);Put(globalBody,Txt(ReleaseLabel,12,Subtle));
     }
     readonly TextBlock[] launcherConfig=new TextBlock[2],launcherReading=new TextBlock[2];
     TextBlock fourReading,fourTrend,fourRecap;
@@ -1563,11 +1589,14 @@ partial class Deck {
         longshotRepair.Margin=new Thickness(0,0,9,0);
         longshotAction=Put(actions,Btn("Restore backup",null,()=>{
             if(busy||checkingLaunch||diskStopped)return;
+            if(checkingLongshotUpdate){Notify("Wait for the Longshot update check to finish.");return;}
             if(Longshot.Queued()){
                 if(Ask("Cancel the queued Longshot change?","Longshot"))Longshot.Queued(true);
             }else{
                 var game=new Longshot();
-                if(game.Managed&&Ask("Restore the previous Longshot generation settings and move the trial files into the backup folder? Close the game first.","Restore Longshot")){
+                if(game.Managed&&Ask(game.Carried?
+                    "Move the files added by carryover into the backup and pause future carryover? Shared graphics settings stay unchanged. Close the game and launcher first.":
+                    "Restore the previous Longshot generation settings and move the trial files into the backup folder? Close the game first.","Restore Longshot")){
                     game.Restore();Notify("Longshot trial removed.");
                 }
             }
@@ -1579,6 +1608,7 @@ partial class Deck {
     }
     void RunLongshot(bool window){
         if(DateTime.UtcNow-lastLaunch<TimeSpan.FromSeconds(3)||busy||diskStopped)return;
+        if(checkingLongshotUpdate){Notify("Wait for the Longshot update check to finish.");return;}
         if(Longshot.Queued()){
             if(page!=1)Navigate(1);
             Notify("A Longshot change is queued. Check its status in Launchers.");return;

@@ -10,6 +10,7 @@ class SteamInfo {
     public List<string> LaunchFiles=new List<string>();
     public string Name="", Type="", Id="";
     public bool OfflineEvidence,NeedsNetwork,Protected;
+    internal bool DuplicateRecord;
     public HashSet<int> Tags=new HashSet<int>();
     static readonly int[] onlineTags={1,9,20,24,27,36,37,38,39,47,48,49};
     public bool Multiplayer {get{
@@ -70,7 +71,7 @@ class SteamInfo {
         using(var sub=new BinaryReader(new MemoryStream(reader.ReadBytes(len)))){
             var info=new SteamInfo();
             info.ReadObject(sub,keys,"",0);
-            if(info.Id==id.ToString()&&sub.BaseStream.Position==len)result[info.Id]=info;
+            if(info.Id==id.ToString()&&sub.BaseStream.Position==len)Include(result,info.Id,info);
         }
     }
     static string[] Keys(BinaryReader r,int count){
@@ -79,41 +80,123 @@ class SteamInfo {
         for(int i=0;i<count;i++)keys[i]=CString(r);
         return keys;
     }
-    public static Dictionary<string,SteamInfo> Load(string steam,HashSet<string> ids){
+    // Shards repeat the key table. Read the fixed-width directory once,
+    // then decode keys only for shards containing requested applications.
+    // Don't cache mutable metadata between inventory and launch checks.
+    // Build once per load, then read concurrently in both cache formats.
+    // Only canonical decimal names may match a binary ID. Preserve custom
+    // comparer semantics by retaining the original string lookup for them.
+    internal sealed class RequestedIds {
+        readonly HashSet<uint> numbers;
+        readonly HashSet<string> text;
+        internal RequestedIds(HashSet<string> source){
+            var comparer=source.Comparer;
+            if(comparer!=EqualityComparer<string>.Default&&comparer!=StringComparer.Ordinal&&
+                comparer!=StringComparer.OrdinalIgnoreCase){
+                text=source;
+                return;
+            }
+            numbers=new HashSet<uint>();
+            foreach(string value in source){
+                uint id;
+                if(uint.TryParse(value,System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out id)&&
+                    id.ToString()==value)numbers.Add(id);
+            }
+        }
+        internal bool Contains(uint id){
+            return numbers!=null?numbers.Contains(id):text.Contains(id.ToString());
+        }
+    }
+    static void Indexed(BinaryReader r,RequestedIds ids,Dictionary<string,SteamInfo> result){
+        r.ReadUInt32();r.ReadUInt32();
+        int count=r.ReadInt32(),bytes=r.ReadInt32(),n=r.ReadInt32(),table=r.ReadInt32();
+        if(count<1||count>50000||bytes!=count*80||n<1||n>250000||table<n)return;
+        long data=44L+bytes+table;
+        if(data>r.BaseStream.Length)return;
+        r.BaseStream.Position=44;
+        var index=r.ReadBytes(bytes);
+        if(index.Length!=bytes)return;
+        string[] keys=null;
+        for(int p=0;p<bytes;p+=80){
+            uint id=BitConverter.ToUInt32(index,p);
+            if(!ids.Contains(id))continue;
+            if(keys==null){
+                // Keep the streaming path for unusually large valid tables.
+                if(table>8388608){
+                    keys=Keys(r,n);
+                    if(r.BaseStream.Position!=data)return;
+                }else{
+                    var raw=r.ReadBytes(table);
+                    if(raw.Length!=table)return;
+                    int at=0;
+                    keys=new string[n];
+                    for(int k=0;k<n;k++){
+                        int end=Array.IndexOf(raw,(byte)0,at);
+                        if(end<0||end-at>65536)return;
+                        keys[k]=Encoding.UTF8.GetString(raw,at,end-at);
+                        at=end+1;
+                    }
+                    if(at!=table)return;
+                }
+            }
+            int size=BitConverter.ToInt32(index,p+8);
+            if(size<28||size>8388628)continue;
+            try{Record(r,keys,data+BitConverter.ToUInt32(index,p+4)+20,size-20,id,result);}
+            catch(Exception ex){if(Game.DiskFault(ex))throw;}
+        }
+    }
+    static void ReadFile(string file,RequestedIds ids,Dictionary<string,SteamInfo> result){
+        try{
+            using(var fs=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
+            using(var r=new BinaryReader(fs)){
+                uint magic=r.ReadUInt32();
+                if(r.ReadUInt32()!=1)return;
+                if(magic==0x0756442A){
+                    Indexed(r,ids,result);
+                }else if(magic==0x07564429){
+                    long table=r.ReadInt64();fs.Position=table;
+                    var keys=Keys(r,r.ReadInt32());
+                    for(long at=16;at+8<table;){
+                        fs.Position=at;uint id=r.ReadUInt32();int size=r.ReadInt32();
+                        if(id==0||size<=60||at+8+size>table)break;
+                        if(ids.Contains(id))try{Record(r,keys,at+68,size-60,id,result);}catch(Exception ex){if(Game.DiskFault(ex))throw;}
+                        at+=size+8;
+                    }
+                }
+            }
+        }catch(Exception ex){if(Game.DiskFault(ex))throw;} // Missing, locked or unsupported cache stays unknown.
+    }
+    // A second valid record makes a launch identity uncertain. The result
+    // cannot depend on directory ordering or which reader completed first.
+    static void Include(Dictionary<string,SteamInfo> result,string id,SteamInfo info){
+        result[id]=result.ContainsKey(id)?null:info;
+    }
+    public static Dictionary<string,SteamInfo> Load(string steam,HashSet<string> ids,bool foreground=false,ISet<string> duplicates=null){
         var result=new Dictionary<string,SteamInfo>();
+        if(ids.Count==0)return result;
+        var requested=new RequestedIds(ids);
         var cache=Path.Combine(steam,"appcache");
         var folder=Path.Combine(cache,"appinfo");
         var files=Directory.Exists(folder)?Directory.GetFiles(folder,"appinfo_??.vdf"):new[]{Path.Combine(cache,"appinfo.vdf")};
-        foreach(var file in files){
+        if(foreground&&files.Length>=32&&Environment.ProcessorCount>=4&&
+            String.Equals(Path.GetPathRoot(steam),Path.GetPathRoot(Environment.SystemDirectory),StringComparison.OrdinalIgnoreCase)){
+            // Local foreground inventory only. Never reuse this result for
+            // final launch verification, live polling or another scan.
             try{
-                using(var fs=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
-                using(var r=new BinaryReader(fs)){
-                    uint magic=r.ReadUInt32();
-                    if(r.ReadUInt32()!=1)continue;
-                    if(magic==0x0756442A){
-                        r.ReadUInt32();r.ReadUInt32();
-                        int count=r.ReadInt32(),indexBytes=r.ReadInt32(),n=r.ReadInt32(),tableBytes=r.ReadInt32();
-                        if(count<1||count>50000||indexBytes!=count*80||tableBytes<1)continue;
-                        fs.Position=44+indexBytes;
-                        var keys=Keys(r,n);long data=fs.Position;
-                        if(data!=44L+indexBytes+tableBytes)continue;
-                        for(int i=0;i<count;i++){
-                            fs.Position=44+i*80;
-                            uint id=r.ReadUInt32(),offset=r.ReadUInt32();int len=r.ReadInt32();
-                            if(ids.Contains(id.ToString()))try{Record(r,keys,data+offset+20,len-20,id,result);}catch(Exception ex){if(Game.DiskFault(ex))throw;}
-                        }
-                    }else if(magic==0x07564429){
-                        long table=r.ReadInt64();fs.Position=table;
-                        var keys=Keys(r,r.ReadInt32());
-                        for(long at=16;at+8<table;){
-                            fs.Position=at;uint id=r.ReadUInt32();int size=r.ReadInt32();
-                            if(id==0||size<=60||at+8+size>table)break;
-                            if(ids.Contains(id.ToString()))try{Record(r,keys,at+68,size-60,id,result);}catch(Exception ex){if(Game.DiskFault(ex))throw;}
-                            at+=size+8;
-                        }
-                    }
-                }
-            }catch(Exception ex){if(Game.DiskFault(ex))throw;} // Missing, locked or unsupported cache stays unknown.
+                var options=new System.Threading.Tasks.ParallelOptions{MaxDegreeOfParallelism=3};
+                System.Threading.Tasks.Parallel.ForEach(files,options,file=>{
+                    var local=new Dictionary<string,SteamInfo>();
+                    ReadFile(file,requested,local);
+                    if(local.Count!=0)lock(result)foreach(var item in local)Include(result,item.Key,item.Value);
+                });
+            }catch(AggregateException ex){
+                var errors=ex.Flatten().InnerExceptions;
+                throw errors.FirstOrDefault(Game.DiskFault)??errors[0];
+            }
+        }else foreach(var file in files)ReadFile(file,requested,result);
+        foreach(var id in result.Where(row=>row.Value==null).Select(row=>row.Key).ToArray()){
+            result.Remove(id);
+            if(duplicates!=null)duplicates.Add(id);
         }
         return result;
     }
@@ -147,10 +230,89 @@ static class Catalog {
             }
         }catch(Exception ex){if(Game.DiskFault(ex))throw;warnings.Add(root+" partially accessible");}
     }
+    // Background scans and mixed-drive reads retain the three-worker limit.
+    // The extra readers serve only large local startup batches.
+    internal static int FolderReaders(int local,int processors,bool foreground){
+        if(local<6||processors<4)return 1;
+        if(!foreground||local<48||processors<8)return 3;
+        return processors>=12?5:4;
+    }
+    internal static void InspectGames(List<Game> games,Action<Game> inspect,bool startup=false){
+        if(games.Count<6||Environment.ProcessorCount<4){
+            foreach(var game in games)inspect(game);
+            return;
+        }
+        string system=Path.GetPathRoot(Environment.SystemDirectory);
+        var local=new System.Collections.Concurrent.ConcurrentQueue<Game>();
+        var secondary=new List<Game>();
+        foreach(var g in games){
+            if(!g.Deferred&&g.Root!=null&&Under(g.Root,system))local.Enqueue(g);
+            else secondary.Add(g);
+        }
+        int stopped=0;
+        Action<Game> read=g=>{
+            try{inspect(g);}
+            catch{System.Threading.Interlocked.Exchange(ref stopped,1);throw;}
+        };
+        Action drain=()=>{
+            Game next;
+            while(System.Threading.Thread.VolatileRead(ref stopped)==0&&local.TryDequeue(out next))read(next);
+        };
+        Action serial=()=>{
+            foreach(var g in secondary){
+                if(System.Threading.Thread.VolatileRead(ref stopped)!=0)return;
+                read(g);
+            }
+            drain();
+        };
+        try{
+            if(local.Count==0)serial();
+            else{
+                int readers=FolderReaders(local.Count,Environment.ProcessorCount,startup&&secondary.Count==0);
+                if(readers<=3)System.Threading.Tasks.Parallel.Invoke(serial,drain,drain);
+                else System.Threading.Tasks.Parallel.Invoke(Enumerable.Repeat(drain,readers).ToArray());
+            }
+        }catch(AggregateException ex){
+            var errors=ex.Flatten().InnerExceptions;
+            throw errors.FirstOrDefault(Game.DiskFault)??errors[0];
+        }
+    }
+    // Foreground watch startup only. One consumer owns the prepared set.
+    // A game changes hands exactly once, after its directory walk. No setup,
+    // permission, launch or UI work may run in this lane.
+    internal static void Pipeline(List<Game> list,Action<Game> inspect,Action<Game> snapshot,ScanRun progress=null){
+        if(list.Count<6||Environment.ProcessorCount<4){
+            foreach(var g in list){inspect(g);snapshot(g);}
+            return;
+        }
+        using(var queue=new System.Collections.Concurrent.BlockingCollection<Game>(32)){
+            Exception failed=null;
+            var consumer=System.Threading.Tasks.Task.Factory.StartNew(delegate{
+                foreach(var g in queue.GetConsumingEnumerable()){
+                    if(failed!=null)continue;
+                    try{snapshot(g);}catch(Exception ex){failed=ex;}
+                }
+            },System.Threading.CancellationToken.None,System.Threading.Tasks.TaskCreationOptions.LongRunning,
+                System.Threading.Tasks.TaskScheduler.Default);
+            try{
+                InspectGames(list,g=>{
+                    var error=System.Threading.Volatile.Read(ref failed);
+                    if(error!=null)throw error;
+                    inspect(g);
+                    long at=System.Diagnostics.Stopwatch.GetTimestamp();
+                    try{queue.Add(g);}finally{if(progress!=null)progress.Handoff.Record(at);}
+                },progress!=null);
+            }finally{
+                queue.CompleteAdding();consumer.GetAwaiter().GetResult();
+                if(failed!=null&&Game.DiskFault(failed))throw failed;
+            }
+            if(failed!=null)throw failed;
+        }
+    }
     public static List<Game> Read(string steamCommon,string chosen){
         return Scan(steamCommon,new List<string>{Path.GetPathRoot(steamCommon)},chosen==null?new List<string>():new List<string>{chosen},new List<string>(),false);
     }
-    public static List<Game> Scan(string steamCommon,List<string> drives,List<string> extra,List<string> warnings,bool discover=true){
+    public static List<Game> Scan(string steamCommon,List<string> drives,List<string> extra,List<string> warnings,bool discover=true,ScanRun progress=null,Action<Game> prepared=null,Action ready=null){
         var steam=Path.GetFullPath(Path.Combine(steamCommon,@"..\.."));
         bool allowCache=drives.Any(d=>Under(steam,d));
         string vdf=Path.Combine(steam,"steamapps","libraryfolders.vdf");
@@ -186,12 +348,17 @@ static class Catalog {
         foreach(var common in active){
             try{
 
-            if(!Directory.Exists(common))continue;
+            // Directory.Exists hides access denial and device errors.
+            try{File.GetAttributes(common);}
+            catch(DirectoryNotFoundException){continue;}
+            catch(FileNotFoundException){continue;}
             Game.CheckPath(common);
             var parent=Directory.GetParent(common);
             if(parent!=null&&parent.Name.Equals("steamapps",StringComparison.OrdinalIgnoreCase)){
+                long started=System.Diagnostics.Stopwatch.GetTimestamp();
                 var manifests=Directory.GetFiles(parent.FullName,"appmanifest_*.acf");
-                var inspected=SteamInstall.InspectBatch(parent.FullName,manifests,true);
+                var inspected=SteamInstall.InspectBatch(parent.FullName,manifests,true,prepared!=null);
+                if(progress!=null)progress.Manifests.Record(started);
                 for(int manifestIndex=0;manifestIndex<manifests.Length;manifestIndex++){
                     string manifest=manifests[manifestIndex];
                     try{
@@ -228,7 +395,11 @@ static class Catalog {
                         g.SteamBase=allowCache?steam:null;
                         if(fields.ContainsKey("StateFlags")&&fields["StateFlags"]=="6")
                             g.QueuedForScaling=SteamInstall.Read(manifest,true);
-                    }catch(Exception ex){if(Game.DiskFault(ex))throw;}
+                    }catch(Exception ex){
+                        if(Game.DiskFault(ex))throw;
+                        if(ex is UnauthorizedAccessException||ex is IOException)
+                            warnings.Add("Steam manifest unavailable. Close any installer and rescan.");
+                    }
                 }
             }
             foreach(Game candidate in Game.Find(common)){
@@ -248,19 +419,61 @@ static class Catalog {
             }
             }catch(Exception ex){if(Game.DiskFault(ex))throw;warnings.Add(common+" unavailable");}
         }
+        if(progress!=null)progress.Preview(byRoot.Values,false);
         var infos=new Dictionary<string,SteamInfo>();
-        if(allowCache)try{infos=SteamInfo.Load(steam,new HashSet<string>(byId.Keys));}catch(Exception ex){if(Game.DiskFault(ex))throw;warnings.Add("Steam metadata unavailable");}
+        var duplicates=new HashSet<string>();
+        if(allowCache){
+            long at=System.Diagnostics.Stopwatch.GetTimestamp();
+            try{infos=SteamInfo.Load(steam,new HashSet<string>(byId.Keys),prepared!=null,duplicates);}
+            catch(Exception ex){if(Game.DiskFault(ex))throw;warnings.Add("Steam metadata unavailable");}
+            finally{if(progress!=null)progress.Metadata.Record(at);}
+        }
         var list=byRoot.Values.Concat(byId.Values).Distinct().ToList();
         Lossless ls=null;
         try{if(File.Exists(Lossless.FileName))ls=Lossless.Survey(Lossless.FileName);}catch(Exception ex){if(Game.DiskFault(ex))throw;warnings.Add("Could not read LSFG profiles.");}
         foreach(Game g in list){
             SteamInfo i;
-            if(g.AppId!=null&&infos.TryGetValue(g.AppId,out i)){
+            if(g.AppId!=null&&duplicates.Contains(g.AppId)){
+                g.Ambiguous=true;
+                g.Info.DuplicateRecord=true;
+            }else if(g.AppId!=null&&infos.TryGetValue(g.AppId,out i)){
                 g.Info=i;
                 if(g.Deferred&&i.Name.Length>0)g.Name=i.Name;
             }
-            g.Inspect(true);g.ReadProfile(ls);
         }
+        if(progress!=null&&warnings.Count==0)progress.Offer(list);
+        if(progress!=null)progress.Stage("Inspecting game folders",list);
+        if(ready!=null){
+            long at=System.Diagnostics.Stopwatch.GetTimestamp();
+            try{ready();}finally{if(progress!=null)progress.AdapterWait.Record(at);}
+        }
+        Action<Game> inspect=g=>{
+            long at=System.Diagnostics.Stopwatch.GetTimestamp();
+            try{g.Inspect(true);}finally{if(progress!=null)progress.Folders.Record(at);}
+            if(progress!=null)progress.Advance();
+        };
+        Action<Game,Lossless> match=(g,view)=>{
+            long at=System.Diagnostics.Stopwatch.GetTimestamp();
+            try{g.ReadProfile(view);}finally{if(progress!=null)progress.Profiles.Record(at);}
+        };
+        Action<Game> snapshot=g=>{
+            long at=System.Diagnostics.Stopwatch.GetTimestamp();
+            try{prepared(g);}finally{if(progress!=null)progress.Snapshots.Record(at);}
+        };
+        if(prepared==null){
+            InspectGames(list,inspect);
+            if(progress!=null)progress.Stage("Matching scaling profiles");
+            foreach(Game g in list)match(g,ls);
+        }else if(list.Count>=12&&Environment.ProcessorCount>=4&&ls!=null&&ls.SmallSurvey){
+            // Reuse the bounded inspection workers. Secondary drives retain
+            // their one reader. Keep the prepared set single-writer.
+            var create=ls.SurveyFactory();
+            using(var views=new System.Threading.ThreadLocal<Lossless>(()=>{
+                long at=System.Diagnostics.Stopwatch.GetTimestamp();
+                try{return create();}finally{if(progress!=null)progress.Readers.Record(at);}
+            }))
+                Pipeline(list,g=>{inspect(g);match(g,views.Value);},snapshot,progress);
+        }else Pipeline(list,inspect,g=>{match(g,ls);snapshot(g);},progress);
         if(ls!=null&&allowCache&&drives.Contains(Path.GetPathRoot(steam),StringComparer.OrdinalIgnoreCase))ls.AddListings(list);
         return list.OrderBy(g=>g.Rank).ThenBy(g=>g.Name).ToList();
     }

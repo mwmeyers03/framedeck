@@ -7,6 +7,7 @@ using System.Windows.Automation;
 partial class Game {
     public Brush TileBrush {get{return Deck.Illustrate(Name,true);}}
     public string CardStatus {get{
+        if(RuleChanged)return "Recheck LSFG rule";
         if(RecompListing)return "Check game location";
         string label=ReviewLaunch||ManualScaling?Deck.Badge(this):ReviewScaling?"Check LSFG":External!=""?External.Replace(" Adaptive",""):Deferred?"Library":Deck.DisplayBadge(this);
         if(External!=""&&!ReviewLaunch&&!ManualScaling&&!ReviewScaling&&!Deferred&&!Incomplete&&FoundFG)
@@ -19,6 +20,7 @@ partial class Game {
 
 partial class Deck {
     internal static string DisplayBadge(Game g){
+        if(g.RuleChanged)return "Recheck LSFG rule";
         string badge=Badge(g);
         if(!g.ReviewLaunch&&!g.ReviewScaling&&!g.RecompListing&&!g.RecompCrash&&!g.Deferred&&g.Incomplete)return "Check game files";
         if(g.BrowseOnly&&(badge==g.Platform+"  ·  Play"||badge==LaunchPadApps.Picker(g)))return "Library only";
@@ -52,13 +54,19 @@ partial class Deck {
         new[]{"#33356B","#CF6B9C","#FFBC8B","#513978","#221536"},
         new[]{"#222048","#356CC4","#9FA7FF","#253977","#111934"}
     };
+    static readonly System.Collections.Generic.Dictionary<int,Brush> fallbacks=new System.Collections.Generic.Dictionary<int,Brush>();
     internal static Brush Illustrate(string name,bool portrait){
         int seed=17;
         foreach(char c in name??"")seed=(seed*67+c)%16777213;
+        // Frozen drawings contain no game data. Keep only the deterministic
+        // seed so clearing search never requires redrawing the entire shelf.
+        int key=seed*2+(portrait?1:0);
+        Brush cached;
+        lock(fallbacks)if(fallbacks.TryGetValue(key,out cached))return cached;
         var colors=skies[seed%skies.Length];
         var random=new Random(seed);
-        double w=portrait?192:960,h=240;
-        double x=w*(portrait?.5:.79)+random.Next(-23,24),y=random.Next(67,119);
+        double w=portrait?352:960,h=240;
+        double x=w*(portrait?.5:.507)+random.Next(-23,24),y=random.Next(67,119);
         var scene=new DrawingGroup();
         using(var dc=scene.Open()){
             var sky=new LinearGradientBrush(((SolidColorBrush)InkBrush(colors[0])).Color,((SolidColorBrush)InkBrush(colors[1])).Color,90);
@@ -127,11 +135,45 @@ partial class Deck {
                     dc.DrawGeometry(InkBrush(colors[4]),null,new PathGeometry(new[]{pine}));
                 }
             }
-            if(!portrait)dc.DrawRectangle(Gradient("#EB111221","#00111221"),null,new Rect(0,0,w,h));
+            if(!portrait){
+                // Keep the focal point in the valley between the title and the setup panel.
+                var line=new Pen(InkBrush("#46FFFFFF"),1.1);
+                for(int i=0;i<25;i++){
+                    var start=new Point(random.Next(300,675),random.Next(15,119));
+                    dc.DrawLine(line,start,new Point(start.X+random.Next(6,85),start.Y-1));
+                }
+                if(style!=2){
+                    var forest=new StreamGeometry();
+                    using(var path=forest.Open()){
+                        for(double px=230;px<800;px+=random.Next(4,11)){
+                            double bottom=245-55*Math.Min(1,Math.Abs(x-px)/180),height=random.Next(14,58);
+                            path.BeginFigure(new Point(px,bottom-height),true,true);
+                            for(int j=1;j<=4;j++){
+                                path.LineTo(new Point(px+j*height*.045,bottom-height+j*height*.25),true,false);
+                                path.LineTo(new Point(px+j*height*.02,bottom-height+j*height*.22),true,false);
+                            }
+                            path.LineTo(new Point(px+4,240),true,false);
+                            path.LineTo(new Point(px-4,240),true,false);
+                            for(int j=4;j>=1;j--){
+                                path.LineTo(new Point(px-j*height*.045,bottom-height+j*height*.25),true,false);
+                                path.LineTo(new Point(px-j*height*.015,bottom-height+j*height*.19),true,false);
+                            }
+                        }
+                    }
+                    forest.FillRule=FillRule.Nonzero;
+                    dc.DrawGeometry(InkBrush("#CF071322"),null,forest);
+                }
+                dc.DrawRectangle(Gradient("#DE091320","#000D1018"),null,new Rect(0,0,w*.45,h));
+            }
         }
         var brush=new DrawingBrush(scene){ViewboxUnits=BrushMappingMode.Absolute,Viewbox=new Rect(0,0,w,h),
             Stretch=Stretch.UniformToFill,AlignmentX=AlignmentX.Right,AlignmentY=AlignmentY.Center};
-        brush.Freeze();return brush;
+        brush.Freeze();
+        lock(fallbacks){
+            if(fallbacks.Count>=40)fallbacks.Clear();
+            fallbacks[key]=brush;
+        }
+        return brush;
     }
     // Local illustration for titles without Steam artwork. Draw it once, independent of game files.
     static readonly Lazy<Brush> landscape=new Lazy<Brush>(delegate{
@@ -159,7 +201,9 @@ partial class Deck {
         art.Freeze();return art;
     });
     void SelectLink(Button button,bool selected){
-        button.Foreground=selected?White:Muted;
+        bool rail=navigation.Contains(button);
+        if(rail)button.Background=selected?InkBrush("#302C50"):ClearBrush;
+        button.Foreground=selected?(rail?Purple:White):Muted;
         button.BorderBrush=selected?Purple:ClearBrush;
         AutomationProperties.SetItemStatus(button,selected?"Selected":"");
     }
