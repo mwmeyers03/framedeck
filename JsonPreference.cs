@@ -94,10 +94,9 @@ static partial class GraphicsSwitch {
     static string StructuredSource(Game g,string user,out bool ambiguous){
         ambiguous=false;
         string source=null;
+        var paths=new SettingsPathProbe();
         foreach(string candidate in StructuredSources(g,user)){
-            try{File.GetAttributes(candidate);}
-            catch(FileNotFoundException){continue;}
-            catch(DirectoryNotFoundException){continue;}
+            if(!paths.FilePresent(candidate))continue;
             if(source!=null){ambiguous=true;return null;}
             source=candidate;
         }

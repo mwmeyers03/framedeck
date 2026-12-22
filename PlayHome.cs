@@ -45,15 +45,15 @@ partial class Deck {
             if(store!=null&&item.Platform!=store)continue;
             bool include=HomeMatch(item,group);
             // Next steps counts across tabs, using the same store and query.
-            if(!include&&item.Suggestion==null)continue;
+            if(!include&&!item.HasNextStep)continue;
             if(!item.Search.Matches(terms))continue;
-            if(item.Suggestion!=null)actions++;
+            if(item.HasNextStep)actions++;
             if(include)found.Add(item);
         }
         if(order==1)return found.OrderBy(x=>x.Name,StringComparer.CurrentCultureIgnoreCase).ToList();
         if(order==2)return found.OrderBy(x=>x.Platform).ThenBy(x=>x.Name).ToList();
         if(order==3||group==2)return found.OrderByDescending(x=>x.Last).ToList();
-        if(group==6)return found.OrderBy(x=>x.Suggestion.Priority).ThenBy(x=>x.Name).ToList();
+        if(group==6)return found.OrderBy(x=>x.ReadingIssue?Int32.MinValue:x.Suggestion.Priority).ThenBy(x=>x.Name).ToList();
         return found;
     }
     PlaySession played;
@@ -63,16 +63,59 @@ partial class Deck {
     bool shortHome,denseHome,gridOnly;
     Action refreshHome;
     Action<RendererMonitor.Reading[],DateTime> playReadings;
-    DateTime playReadingUntil;
+    RendererMonitor.DisplayWindow playReadingWindow;
+    readonly RendererMonitor.DisplayWindow[] reportWindows=new RendererMonitor.DisplayWindow[RendererMonitor.Count];
+    System.Windows.Forms.Timer readingExpiry;
+
+    void TrackReadings() {
+        if(IsDisposed || Disposing)return;
+        if(readingExpiry==null) {
+            var timer=readingExpiry=new System.Windows.Forms.Timer{Interval=200};
+            timer.Tick+=delegate { ExpireReadings(DateTime.UtcNow); };
+            Disposed+=delegate { timer.Dispose();readingExpiry=null; };
+        }
+        if(!readingExpiry.Enabled)readingExpiry.Start();
+    }
+    void ExpireReadings(DateTime now) {
+        if(IsDisposed || Disposing)return;
+        ExpirePlayReadings(now);
+        for(int i=0;i<reportWindows.Length;i++) {
+            var window=reportWindows[i];
+            if(window==null || !diskStopped && !window.Expired(now))continue;
+            reportWindows[i]=null;
+            var field=i==RendererMonitor.Portable?fourReading:launcherReading[i];
+            if(field!=null)field.Text="Reading expired. Waiting for another check. Current output unknown.";
+            if(i==RendererMonitor.Portable && fourTrend!=null) {
+                fourTrend.Text="";
+                ShowPart(fourTrend,false);
+            }
+        }
+        if(readingExpiry!=null && playReadingWindow==null && reportWindows.All(w=>w==null))readingExpiry.Stop();
+    }
     void OfferPlayReadings(Action<RendererMonitor.Reading[],DateTime> target,RendererMonitor.Reading[] batch,
         DateTime now,TimeSpan elapsed){
         if(target==null||target!=playReadings||page!=PlayPage||resultsOpen||diskStopped)return;
-        target(!busy&&!checkingLaunch&&shelf!=null&&shelf.Remember&&elapsed>=TimeSpan.Zero&&elapsed<=TimeSpan.FromSeconds(2)?batch:null,now);
+        DateTime earliest=default(DateTime);
+        if(busy || checkingLaunch || shelf==null || !shelf.Remember || elapsed<TimeSpan.Zero || elapsed>TimeSpan.FromSeconds(2))batch=null;
+        if(batch!=null) {
+            foreach(var sample in batch) {
+                if(sample==null || !sample.Notify || String.IsNullOrEmpty(sample.Report) || String.IsNullOrEmpty(sample.Session) ||
+                    sample.SourceAt==default(DateTime))continue;
+                if(sample.SourceAt>now){batch=null;break;}
+                if(earliest==default(DateTime) || sample.SourceAt<earliest)earliest=sample.SourceAt;
+            }
+        }
+        playReadingWindow=batch==null?null:new RendererMonitor.DisplayWindow(now,elapsed,earliest);
+        if(playReadingWindow!=null && playReadingWindow.Expired(now))playReadingWindow=null;
+        target(playReadingWindow==null?null:batch,now);
+        if(playReadingWindow!=null)TrackReadings();
     }
     void ExpirePlayReadings(DateTime now){
-        if(playReadings!=null&&playReadingUntil!=default(DateTime)&&
-            (now>=playReadingUntil||now<playReadingUntil.AddSeconds(-12)||shelf==null||!shelf.Remember))
-            playReadings(null,now);
+        if(playReadingWindow==null)return;
+        if(playReadings==null || page!=PlayPage || resultsOpen || diskStopped || shelf==null || !shelf.Remember || playReadingWindow.Expired(now)) {
+            playReadingWindow=null;
+            if(playReadings!=null)playReadings(null,now);
+        }
     }
     TextBox homeSearch;
     bool homePreview=false;
@@ -89,32 +132,84 @@ partial class Deck {
     readonly HashSet<int> previewReports=new HashSet<int>();
     void LoadShelf(){
         if(shelf!=null)return;
-        try{shelf=PlayShelf.Load(Home);}
+        try {shelf=PlayShelf.Load(Home);shelfLocked=shelf.Recovered;}
         catch(Exception e){
             shelf=new PlayShelf{Remember=false};shelfLocked=true;
             if(Game.DiskFault(e))HaltMonitoring();
         }
         if(shelf.Remember&&!diskStopped)LoadResults();
     }
-    void SaveShelf(){
-        if(shelfLocked)return;
-        try{shelf.Save(Home);}
-        catch(Exception ex){
-            shelfLocked=true;
-            if(Game.DiskFault(ex))HaltMonitoring();
-            else Notify("Play history is available for this session only. The saved file was preserved.");
-        }
+    const string ShelfHelp="Play preferences changed or could not be read. History is paused. Reload preferences before trying again.";
+    void HoldShelf(Exception failure,bool closing=false){
+        playGeneration++;
+        shelfLocked=true;
+        shelf=new PlayShelf{Remember=false};
+        journal.Detach();
+        resultsLocked=true;
+        if(closing)return;
+        if(steamWatch!=null)steamWatch.RememberResults(false,true);
+        ForgetPortableReadings(DateTime.UtcNow);
+        ClearTrace();timeline.Clear();CancelReads();
+        EndVisit();
+        captures=null;played=null;featured=null;
+        if(Game.DiskFault(failure)){HaltMonitoring();return;}
+        if(page==PlayPage&&!busy)PlayHome();
+        Notify(ShelfHelp);
+    }
+    bool ReloadShelf(Func<string,bool> confirm){
+        if(busy||diskStopped||checkingLaunch||!shelfLocked)return false;
+        try {
+            var fresh=PlayShelf.Load(Home);
+            if(fresh.Recovered){
+                if(!confirm("Keep the recovered pins and leave recent games off? Saved Sessions will stay on disk for review."))return false;
+                if(busy||diskStopped||checkingLaunch||!shelfLocked)return false;
+                fresh.Save(Home);
+                IndexPreview.Clear(Home);
+            }else if(!fresh.HasSnapshot){
+                Notify("The saved preferences are missing. Restore the file before reloading.");
+                return false;
+            }
+            playGeneration++;
+            shelf=fresh;shelfLocked=false;
+            journal.Detach();resultsLocked=false;
+            if(steamWatch!=null)steamWatch.RememberResults(shelf.Remember,true);
+            if(shelf.Remember)LoadResults();
+            if(!diskStopped&&page==PlayPage)PlayHome();
+            return !diskStopped;
+        }catch(Exception ex){HoldShelf(ex);return false;}
+    }
+    void PreferenceWarning(){
+        if(!shelfLocked)return;
+        var owner=shelf;
+        Button retry=null;
+        Func<bool> attached=()=>!IsDisposed&&page==PlayPage&&shelf==owner&&shelfLocked&&
+            globalBody.IsAncestorOf(retry);
+        retry=Btn("Reload preferences","\uE72C",()=>{
+            if(attached())ReloadShelf(message=>Ask(message,"Recover pins")&&attached());
+        });
+        Put(globalBody,Pair(Txt(shelf.Recovered?"A save was interrupted. Review the recovered pins before enabling history.":ShelfHelp,13,Amber),retry));
+        Gap(globalBody,9);
+    }
+    bool SaveShelf(){
+        if(shelfLocked){Notify(ShelfHelp);return false;}
+        try {shelf.Save(Home);return true;}
+        catch(Exception ex){HoldShelf(ex);return false;}
     }
     void Pin(string key){
         if(busy||diskStopped||checkingLaunch||key==null)return;
         LoadShelf();if(diskStopped)return;
-        shelf.Toggle(key);SaveShelf();
+        if(shelfLocked){Notify(ShelfHelp);return;}
+        shelf.Toggle(key);if(!SaveShelf())return;
         if(page==PlayPage)PlayHome();
         else Notify(shelf.Pinned(key)?"Pinned to Play.":"Unpinned from Play.");
     }
-    void SentToStore(Game game,DateTime at,string longshotPath=null){
+    void SentToStore(Game game,DateTime at,string longshotPath=null,string stamp=null,LaunchTrace trace=null){
         LoadShelf();if(diskStopped)return;
-        var item=LaunchTicket.Create(game,longshotPath,games,shelf.Remember,at);
+        // Quick Play can return before inventory. Reconcile the provisional
+        // selection against the complete inventory before any renderer probe.
+        var inventory=busy&&trace!=null&&game!=null?new List<Game>{game}:games;
+        var item=LaunchTicket.Create(game,longshotPath,inventory,shelf.Remember,at,stamp);
+        if(trace!=null)TrackLaunch(trace,item);
         if(item==null)return;
         playGeneration++;timeline.Sent(item);
         featured=item.Key;nextProbe=DateTime.MinValue;
@@ -135,6 +230,7 @@ partial class Deck {
         return true;
     }
     void ClearPlay(bool toggle){
+        if(shelfLocked){Notify(ShelfHelp);return;}
         playGeneration++;
         ForgetPortableReadings(DateTime.UtcNow);
         bool turnOff=toggle&&shelf.Remember;
@@ -144,22 +240,23 @@ partial class Deck {
             if(!resultsLocked)LoadResults(false);
             if(diskStopped)return;
             if(resultsLocked){
-                Notify("Remembering stays off. Close FrameDeck and check performance-v1.txt in the local FrameDeck folder before trying again.");
+                Notify("Remembering stays off. Open Sessions and choose Review file to check for remaining summaries.");
                 return;
             }
         }
         if(toggle)shelf.SetRemember(!shelf.Remember);else shelf.ClearRecent();
+        if(!SaveShelf())return;
         if(steamWatch!=null)steamWatch.RememberResults(shelf.Remember,true);
         ClearTrace();if(toggle)timeline.Clear();else timeline.ClearSamples();
         CancelReads();
+        EndVisit();
         played=null;featured=null;
-        SaveShelf();
         if(turnOff){
             IndexPreview.Clear(Home);
             ForgetCaptures();
             journal.Clear();
             if(!diskStopped&&!SaveResults(false))
-                Notify("Recent games are off for this session. The performance history file could not be erased. Check performance-v1.txt in the local FrameDeck folder.");
+                Notify("Recent games are off for this session. Open Sessions and choose Review file to check the incomplete erase.");
         }
         PlayHome();
     }
@@ -169,6 +266,10 @@ partial class Deck {
         if(diskStopped||!shelf.Remember||steamWatch==null&&!timeline.Waiting&&!timeline.HasActive)return;
         timeline.Reconcile(games,steamWatch);
         int generation=playGeneration;
+        var preference=shelf;
+        int preferenceRevision=shelf.Revision;
+        Action audit=shelf.Audit(Home);
+        Exception preferenceFailure=null;
         var snapshot=games;var watching=steamWatch;
         var scope=timeline.Probe(snapshot,watching);
         var previous=cached;var token=reads.Token;
@@ -177,10 +278,13 @@ partial class Deck {
         nextProbe=DateTime.UtcNow.AddSeconds(4);probePending=true;
         var worker=new System.ComponentModel.BackgroundWorker();
         var ended=new List<PlaySession>();
+        var invalid=new List<PlaySession>();
         bool closed=false;
         worker.DoWork+=delegate(object o,System.ComponentModel.DoWorkEventArgs e){
+            try {audit();}
+            catch(Exception ex){preferenceFailure=ex;return;}
             foreach(var run in scope.Active){
-                if(!scope.Current(run))ended.Add(run);
+                if(!scope.Current(run))invalid.Add(run);
                 else if(!run.StillRunning()){ended.Add(run);closed=true;}
             }
             e.Result=PlaySession.Read(scope,game=>{
@@ -193,6 +297,17 @@ partial class Deck {
             if(IsDisposed||Disposing||diskStopped)return;
             if(e.Error!=null&&Game.DiskFault(e.Error)){HaltMonitoring();return;}
             if(snapshot!=games||busy||generation!=playGeneration||steamWatch!=watching||!shelf.Remember)return;
+            if(preferenceFailure!=null){
+                if(preference==shelf&&preferenceRevision==shelf.Revision)HoldShelf(preferenceFailure);
+                else if(Game.DiskFault(preferenceFailure))HaltMonitoring();
+                return;
+            }
+            foreach(var run in invalid)timeline.Invalidate(run);
+            timeline.RejectChanged(scope);
+            if(invalid.Count!=0||scope.Rejected!=null){
+                if(played!=null&&played.Closed)played=null;
+                Notify("Session tracking stopped after an identity change. Rescan with F5 before the next launch.");
+            }
             foreach(var run in ended)timeline.End(run);
             if(closed){
                 if(journal.Persistent&&!SaveResults(true)&&diskStopped)return;
@@ -217,7 +332,7 @@ partial class Deck {
                 if(diskStopped)return;
             }
             if(fresh){
-                if(featured==session.Key)featured=null;
+                if(visit==null&&featured==session.Key)featured=null;
                 shelf.Record(session.Key,session.Seen);SaveShelf();
             }
         };
@@ -278,7 +393,17 @@ partial class Deck {
         internal PlayRow Row;
         internal SetupResult Summary;
         internal GameGuidance Suggestion;
+        internal bool ReadingIssue;
+        internal bool HasNextStep{get{return ReadingIssue||Suggestion!=null;}}
         internal string Name,Platform,Key,Title,Detail,Action,Picker,Build;
+        internal string PickerFile;
+        internal static string Target(string picker,Dictionary<string,string> apps){
+            string path;
+            return picker!=null&&apps.TryGetValue(picker,out path)&&!String.IsNullOrWhiteSpace(path)?path:null;
+        }
+        internal bool TargetMatches(Dictionary<string,string> apps){
+            return String.Equals(PickerFile,Target(Picker,apps),StringComparison.OrdinalIgnoreCase);
+        }
         internal string Queue="",QueueReason="",QueueDetail="",QueueHelp="";
         internal string Installation="";
         internal string ActionName {get{return Name+Installation;}}
@@ -292,6 +417,7 @@ partial class Deck {
             if(Suggestion!=null)text+=" "+Suggestion.Action+" "+Suggestion.Reason;
             if(Suggestion!=null&&Suggestion.CardReason!=null)text+=" "+Suggestion.CardReason;
             if(Summary!=null)text+=" "+RouteLabel(Summary)+" "+Game.ManualStatus;
+        if(Summary!=null&&Summary.ProfileOnly)text+=" optical flow";
             if(Queue!="")text+=" queued "+Queue+" "+QueueReason;
             Search=previous!=null&&previous.Text==text&&previous.Installation==Installation?previous:new SearchKey(text,null,null,Installation);
         }
@@ -329,12 +455,15 @@ partial class Deck {
         readonly bool ruleChanged;
         readonly ScalingChoice savedChoice;
         readonly string name,exe,issue,scaleFile,storeId;
+        readonly Hardware adapter;
+        readonly string rendererStamp,checkedFiles;
+        readonly bool tuningPaused,restoreOriginals,reviewTrial;
         readonly string storeRoot,storeExe,manifest,mode,dir,infoId,infoType;
         readonly bool desktop,learned,loader,listing,canChange;
         readonly int current;
         readonly ScalingLink link;
         readonly GameFrameSettings.Preference preference;
-        readonly string preferenceText,readerIssue;
+        readonly string preferenceText,readerIssue,preferenceFingerprint;
         readonly FgSetting preferenceState;
         readonly bool eligible,foundSR,encoreReady,upgrade,supported;
         // Only settings that can affect a visible generation choice need
@@ -345,18 +474,27 @@ partial class Deck {
                 GameFrameSettings.RouteAvailable(game,Hardware.Current);
         }
         readonly FgSetting fg;
-        readonly bool crash,blocked,protectedGame,incomplete,ambiguous,duplicateRecord,deferred,browse,proof,externalOnly;
-        readonly bool shared,multiplayer,network,encore,otherGenerator,managed,paused,reviewLaunch,foundFG;
+        readonly bool crash,blocked,protectedGame,incomplete,ambiguous,duplicateRecord,deferred,browse,proof,externalOnly,manualProfile;
+        readonly bool automaticRisk;
+        readonly Game.ScanGap gap;
+        readonly Game.SetupBlock setupBlocked;
+        readonly bool shared,multiplayer,network,encore,otherGenerator,managed,paused,reviewLaunch,foundFG,profileDeferred;
         readonly string external;
         readonly int target;
         internal readonly string Key,Build;
         internal readonly WatchNotice Notice;
         internal readonly bool Waiting,Unreadable;
+        readonly bool changedRegistration;
         readonly HashSet<Game> failed;
         internal SearchKey Search;
         internal PlayRow(Deck deck,Game g,InstallWatch watch,PlayRow old=null){
             failed=deck.failedChecks;Unreadable=failed.Contains(g);
+            changedRegistration=StoreDiscovery.Changed(g);
             ruleChanged=g.RuleChanged;savedChoice=g.SavedChoice;
+            adapter=Hardware.Current;
+            rendererStamp=g.Scaling==null?null:g.Scaling.Stamp;
+            checkedFiles=g.CheckedFiles;
+            tuningPaused=g.KnownTuningHold; restoreOriginals=g.RestoreOriginals; reviewTrial=g.ReviewTrial;
             game=g;identity=deck.DisplayKey(g);name=g.Name;exe=g.Exe;
             storeId=g.Launcher==null?null:g.Launcher.Id;
             if(g.Launcher!=null){storeRoot=g.Launcher.Root;storeExe=g.Launcher.Exe;}
@@ -369,20 +507,25 @@ partial class Deck {
             crash=g.RecompCrash;preference=g.Preference;fg=g.FGState;blocked=g.Blocked;protectedGame=g.Info.Protected;
             eligible=g.Info.Eligible;foundSR=g.FoundSR;encoreReady=g.EncoreReady;upgrade=g.Upgrade!=null;
             supported=Supported(g);
-            if(preference!=null){preferenceText=preference.Text;readerIssue=preference.ReaderIssue;preferenceState=preference.State;}
+            if(preference!=null){preferenceFingerprint=preference.Fingerprint; preferenceText=preference.Text;readerIssue=preference.ReaderIssue;preferenceState=preference.State;}
+            gap=g.Gap;
             incomplete=g.Incomplete;ambiguous=g.Ambiguous;duplicateRecord=g.Info.DuplicateRecord;deferred=g.Deferred;browse=g.BrowseOnly;
             external=g.External;encore=g.HasEncore;otherGenerator=g.OtherGenerator;managed=g.ListedManaged;
-            reviewLaunch=g.ReviewLaunch;foundFG=g.FoundFG;
+            setupBlocked=g.SetupBlocked;
+            reviewLaunch=g.ReviewLaunch;foundFG=g.FoundFG;profileDeferred=g.ProfileDeferred;
             multiplayer=g.Info.Multiplayer;network=g.Info.NeedsNetwork;paused=g.FGEditsPaused;
             link=g.Scaling;
-            if(link!=null){issue=link.Issue;scaleFile=link.File;target=link.Target;proof=link.NeedsProof;externalOnly=link.ExternalOnly;shared=link.Shared;}
+            automaticRisk=link!=null&&link.AutomaticRisk;
+            if(link!=null){issue=link.Issue;scaleFile=link.File;target=link.Target;proof=link.NeedsProof;externalOnly=link.ExternalOnly;manualProfile=link.ManualOnly;shared=link.Shared;}
             if(old!=null)Search=old.Search;
         }
         internal bool SameIdentity(Game g){
             return game==g&&identity.Matches(g);
         }
         internal bool Matches(Game g,InstallWatch watch){
-            return SameIdentity(g)&&Unreadable==failed.Contains(g)&&ruleChanged==g.RuleChanged&&savedChoice==g.SavedChoice&&name==g.Name&&exe==g.Exe&&storeId==(g.Launcher==null?null:g.Launcher.Id)&&
+            return SameIdentity(g)&&changedRegistration==StoreDiscovery.Changed(g)&&Unreadable==failed.Contains(g)&&ruleChanged==g.RuleChanged&&savedChoice==g.SavedChoice&&name==g.Name&&exe==g.Exe&&storeId==(g.Launcher==null?null:g.Launcher.Id)&&
+                adapter.SameAdapter(Hardware.Current)&&checkedFiles==g.CheckedFiles&&rendererStamp==(g.Scaling==null?null:g.Scaling.Stamp)&&
+                tuningPaused==g.KnownTuningHold&&restoreOriginals==g.RestoreOriginals&&reviewTrial==g.ReviewTrial&&
                 storeRoot==(g.Launcher==null?null:g.Launcher.Root)&&storeExe==(g.Launcher==null?null:g.Launcher.Exe)&&
                 manifest==(g.Install==null?null:g.Install.FileName)&&mode==g.RecompMode&&listing==g.RecompListing&&
                 dir==g.Dir&&infoId==g.Info.Id&&infoType==g.Info.Type&&desktop==g.Desktop&&learned==g.Learned&&
@@ -390,14 +533,14 @@ partial class Deck {
                 crash==g.RecompCrash&&preference==g.Preference&&fg==g.FGState&&blocked==g.Blocked&&protectedGame==g.Info.Protected&&
                 eligible==g.Info.Eligible&&foundSR==g.FoundSR&&encoreReady==g.EncoreReady&&upgrade==(g.Upgrade!=null)&&
                 supported==Supported(g)&&(preference==null||preferenceText==preference.Text&&
-                    readerIssue==preference.ReaderIssue&&preferenceState==preference.State)&&
-                incomplete==g.Incomplete&&ambiguous==g.Ambiguous&&duplicateRecord==g.Info.DuplicateRecord&&
+                    preferenceFingerprint==preference.Fingerprint&&readerIssue==preference.ReaderIssue&&preferenceState==preference.State)&&
+                gap==g.Gap&&incomplete==g.Incomplete&&ambiguous==g.Ambiguous&&duplicateRecord==g.Info.DuplicateRecord&&
                 deferred==g.Deferred&&browse==g.BrowseOnly&&
                 external==g.External&&encore==g.HasEncore&&otherGenerator==g.OtherGenerator&&managed==g.ListedManaged&&
-                reviewLaunch==g.ReviewLaunch&&foundFG==g.FoundFG&&
+                reviewLaunch==g.ReviewLaunch&&foundFG==g.FoundFG&&profileDeferred==g.ProfileDeferred&&setupBlocked==g.SetupBlocked&&
                 multiplayer==g.Info.Multiplayer&&network==g.Info.NeedsNetwork&&paused==g.FGEditsPaused&&
-                link==g.Scaling&&(link==null||issue==link.Issue&&scaleFile==link.File&&target==link.Target&&
-                    proof==link.NeedsProof&&externalOnly==link.ExternalOnly&&shared==link.Shared)&&
+                link==g.Scaling&&(link==null||automaticRisk==link.AutomaticRisk&&issue==link.Issue&&scaleFile==link.File&&target==link.Target&&
+                    proof==link.NeedsProof&&externalOnly==link.ExternalOnly&&manualProfile==link.ManualOnly&&shared==link.Shared)&&
                 Notice==(watch==null||Build==null?null:watch.Notice(Build))&&
                 (Notice==null||Waiting==(Notice.Until>DateTime.UtcNow));
         }
@@ -411,7 +554,8 @@ partial class Deck {
         bool direct=result.Group==SetupGroup.Play||result.Group==SetupGroup.Configured?
             result.CanPlay:GamePlay.Route(g)!=null;
         string picker=direct?null:LaunchPadApps.Picker(g);
-        bool allowed=direct||picker!=null&&apps.ContainsKey(picker);
+        string pickerFile=PlayItem.Target(picker,apps);
+        bool allowed=direct||pickerFile!=null;
         bool review=result.Group==SetupGroup.Review;
         // Sending a title with a stale build or competing generators straight
         // to a store skips the one warning the user needs before playing.
@@ -419,7 +563,7 @@ partial class Deck {
         var item=new PlayItem{Summary=result,Game=g,Row=row,Name=g.Name,Platform=g.Platform,Key=row==null?PlayShelf.Key(g):row.Key,
             Build=row!=null?row.Build:g.Install==null?null:g.Install.Key,Title=result.Title,Detail=result.Detail,
             Review=review,First=result.Group==SetupGroup.Play,Configured=result.Group==SetupGroup.Configured,
-            Picker=picker,Direct=direct,CanLaunch=allowed&&!stop,
+            Picker=picker,PickerFile=pickerFile,Direct=direct,CanLaunch=allowed&&!stop,
             Action=stop?"Review":direct?"Play":allowed?"Open":"Setup"};
         if(item.CanLaunch&&!direct)item.Detail="Choose this title in "+picker+". "+item.Detail;
         item.Queue=HealthEntry.QueueText(note,row!=null?row.Waiting:note!=null&&note.Until>DateTime.UtcNow);
@@ -436,8 +580,15 @@ partial class Deck {
         if(row!=null)row.Search=item.Search;
         return item;
     }
-    List<PlayItem> HomeItems(List<PlayRow> rows){
-        var all=new List<PlayItem>(games.Count+1);
+#if FRAMEDECK_TEST
+    int fullPlayBuilds,reboundPickers;
+#endif
+    List<PlayItem> HomeItems(List<PlayRow> rows,List<PlayItem> original=null){
+#if FRAMEDECK_TEST
+        fullPlayBuilds++;
+#endif
+        var all=original??new List<PlayItem>(games.Count+1);
+        all.Clear();
         var labels=InstallationLabels(games);
         for(int i=0;i<games.Count;i++){
             var game=games[i];
@@ -458,6 +609,22 @@ partial class Deck {
                 Detail=shotStatus,Review=!shotOpen&&!shotReady};
             entry.Index(shelf);all.Add(entry);
         }
+        return OrderHome(all);
+    }
+    // Called only after every row, device, watch notice and shelf revision
+    // still matches. Restore catalog order before applying the stable sort.
+    List<PlayItem> RebindPickers(List<PlayItem> original){
+        for(int i=0;i<original.Count;i++){
+            var item=original[i];
+            if(item.TargetMatches(launcherApps))continue;
+            original[i]=DescribePlay(item.Game,item.Row.Notice,shelf,launcherApps,item.Row,item.Installation);
+#if FRAMEDECK_TEST
+            reboundPickers++;
+#endif
+        }
+        return OrderHome(original);
+    }
+    static List<PlayItem> OrderHome(List<PlayItem> all){
         return all.OrderByDescending(x=>x.Pinned).ThenByDescending(x=>x.Last)
             .ThenByDescending(x=>x.Special).ThenByDescending(x=>x.CanLaunch)
             .ThenByDescending(x=>x.Game!=null&&UsableEncore(x.Game))
@@ -465,12 +632,13 @@ partial class Deck {
     }
     static bool HomeMatch(PlayItem item,int group){
         return group==0||group==1&&item.Pinned||group==2&&item.Last>0||group==3&&item.First||
-            group==4&&item.Review||group==5&&item.CanLaunch&&item.Direct||group==6&&item.Suggestion!=null;
+            group==4&&item.Review||group==5&&item.CanLaunch&&item.Direct||group==6&&item.HasNextStep;
     }
     // A background launch check can outlive a preference or health change.
     // Play and Health both recheck the setup before handing off to a store.
     static bool PlayDispatchAllowed(Game game,string key,string build,InstallWatch watch,bool direct){
         if(key!=PlayShelf.Key(game)||build!=(game.Install==null?null:game.Install.Key))return false;
+        if(direct&&EnhancementEvidence.LaunchHold(game)!=null)return false;
         var notice=watch==null||build==null?null:watch.Notice(build);
         bool review=SetupResult.Describe(game,Hardware.Current,notice).Group==SetupGroup.Review;
         return !ReviewBeforePlay(game,review,direct)&&
@@ -485,6 +653,7 @@ partial class Deck {
             if(item.Direct!=shotReady){Notify("Longshot changed. Check the refreshed launch option.");return;}
             RunLongshot(!shotReady);return;
         }
+        var trace=LaunchTrace.BeginCheck();
         var g=item.Game;
         string label;
         InstallationLabels(games).TryGetValue(g,out label);
@@ -494,10 +663,13 @@ partial class Deck {
         if(item.CanLaunch&&item.Row!=null&&!item.Row.Matches(g,steamWatch)){
             Notify("Setup changed. Check the updated action before playing.");return;
         }
+        if(!item.TargetMatches(launcherApps)){
+            Notify("Launcher changed. Check the updated Open action before continuing.");return;
+        }
         var now=DescribePlay(g,steamWatch==null||item.Build==null?null:steamWatch.Notice(item.Build),shelf,launcherApps,item.Row);
         if(!item.CanLaunch||!now.CanLaunch||item.Direct!=now.Direct||item.Picker!=now.Picker){ShowGame(g,SetupTab);return;}
-        if(item.Direct)PlayGame(g);
-        else OpenApp(new KeyValuePair<string,string>(item.Picker,launcherApps[item.Picker]),g);
+        if(item.Direct)PlayGame(g,null,null,trace);
+        else OpenApp(new KeyValuePair<string,string>(item.Picker,item.PickerFile),g,null,null,trace);
     }
     static TextBlock OneLine(string value,double size,Brush color,bool bold=false){
         var label=Txt(value,size,color,bold);
@@ -511,37 +683,75 @@ partial class Deck {
         readonly Game game;
         readonly Border target;
         readonly bool hero,small;
-        readonly string exe;
+        readonly GameArt.Binding identity;
+        TextBlock label;
+        GameArt.CoverRequest request;
+        ScanRun.InitialArt first;
+        ScanRun.CoverState state=ScanRun.CoverState.Unavailable;
         readonly PlayRow row;
         DateTime next;
         int attempts;
         bool painted;
         internal PlayCover(PlayItem item,Border panel,bool banner,bool shelfArt=false){
             game=item.Game;row=item.Row;target=panel;hero=banner;small=shelfArt;
-            exe=game==null?null:game.Exe;
+            if(game!=null)identity=new GameArt.Binding(game);
             target.Background=Illustrate(item.Name,!hero);
             if((!hero||shelfArt)&&game!=null&&!String.IsNullOrEmpty(item.Name)){
                 var fallback=Stack();fallback.VerticalAlignment=VerticalAlignment.Center;
                 var mark=Put(fallback,Txt(System.Globalization.StringInfo.GetNextTextElement(item.Name).ToUpperInvariant(),28,White,true));
                 mark.HorizontalAlignment=HorizontalAlignment.Center;
-                var label=Put(fallback,Txt("NO COVER",10,White,true));label.HorizontalAlignment=HorizontalAlignment.Center;
-                target.Child=fallback;target.ToolTip="No cover loaded. Choose artwork in Game setup.";
+                label=Put(fallback,Txt("—",10,White,true));label.HorizontalAlignment=HorizontalAlignment.Center;
+            target.Child=fallback; target.ToolTip="Artwork unavailable";
             }
         }
-        internal bool Changed {get{return game!=null&&(exe!=game.Exe||row!=null&&!row.SameIdentity(game));}}
+        internal bool Changed {get{return game!=null&&(!identity.Current()||row!=null&&!row.SameIdentity(game));}}
         bool Allowed {get{return game!=null&&!game.Ambiguous&&(!game.Incomplete||game.Launcher==null&&game.SteamBase!=null&&game.AppId!=null&&game.AppId==game.Info.Id&&(game.Install==null||game.AppId==game.Install.Id))&&!Changed;}}
-        void Paint(ImageSource image){
-            if(image==null||!Allowed)return;
+        internal void Observe(ScanRun.InitialArt page,long at){
+            if(state==ScanRun.CoverState.Pending)first=page;
+            else page.Observe(state,at);
+        }
+        void Status(ScanRun.CoverState value){
+            state=value;
+            if(first!=null&&value!=ScanRun.CoverState.Pending){
+                first.Observe(value,System.Diagnostics.Stopwatch.GetTimestamp(),request); first=null;
+            }
+            if(label==null||value==ScanRun.CoverState.Retired||value==ScanRun.CoverState.Image)return;
+            bool pending=value==ScanRun.CoverState.Pending, missing=value==ScanRun.CoverState.Fallback;
+            label.Text=pending?"LOADING":missing?"NO COVER":"—";
+            target.ToolTip=pending?"Looking for local artwork":missing?"No usable local image found":"Artwork unavailable";
+        }
+        internal void Retire(){
+            if(request!=null)request.Retire();
+            Status(ScanRun.CoverState.Retired);
+        }
+        void Apply(ImageSource image,bool attempted){
+            if(state==ScanRun.CoverState.Retired)return;
+            if(!attempted||!Allowed){ Status(ScanRun.CoverState.Unavailable); return; }
+            if(image==null){ Status(ScanRun.CoverState.Fallback); return; }
+            Status(ScanRun.CoverState.Image);
             painted=true;target.Child=null;target.Background=new ImageBrush(image){Stretch=image.Width>=80&&(hero||image.Width<=image.Height)?Stretch.UniformToFill:Stretch.Uniform};
             target.ToolTip=image.Width<80?"Application icon":null;
         }
-        internal void Refresh(DateTime now,Func<Game,bool,Action<ImageSource>,ImageSource> read){
-            if(painted||attempts>=4||now<next||!Allowed)return;
+        internal void Refresh(DateTime now,Func<Game,bool,Action<ImageSource>,ImageSource> read=null){
+            if(painted||state==ScanRun.CoverState.Retired||attempts>=4||now<next||!Allowed)return;
+            if(request!=null&&request.Active){
+                if(read==null)return;
+                request.Retire();
+            }
             next=now.AddSeconds(25<<attempts++);
-            Paint(small?GameArt.Read(game,true,Paint,true,true):read(game,hero,Paint));
+            Status(ScanRun.CoverState.Pending);
+            var slot=request=new GameArt.CoverRequest(Apply);
+            if(read==null){ GameArt.Read(game,hero,null,true,small,slot); return; }
+            var immediate=read(game,hero,image=>slot.Finish(image,true));
+            if(immediate!=null)slot.Finish(immediate,true);
         }
     }
-    static readonly Func<Game,bool,Action<ImageSource>,ImageSource> readCover=GameArt.ReadForPlay;
+    Action retirePlayArt;
+    Action<Func<int,ScanRun.InitialArt>> observePlayArt;
+    void RetirePlayArt(){
+        if(retirePlayArt!=null)retirePlayArt();
+        retirePlayArt=null; observePlayArt=null;
+    }
     Button HomeButton(string text,string icon,Action action,string tip,bool strong=false){
         var b=Btn(text,icon,action,strong,false,tip);
         b.Padding=new Thickness(12,6,12,6);b.MinHeight=32;
@@ -644,9 +854,11 @@ partial class Deck {
         }
     }
     Button PinButton(PlayItem item){
-        var b=HomeButton("",item.Pinned?"\uE735":"\uE734",()=>{featured=item.Key;Pin(item.Key);},
+        Button b=null;
+        b=HomeButton("",item.Pinned?"\uE735":"\uE734",()=>{if(!ActivePlayButton(b))return;featured=item.Key;Pin(item.Key);},
             (item.Pinned?"Unpin ":"Pin ")+item.ActionName);
         b.Padding=new Thickness(8,4,8,4);b.Foreground=item.Pinned?Amber:Muted;b.Background=ClearBrush;
+        b.IsEnabled=!shelfLocked;
         ShowPart(b,item.Key!=null);return b;
     }
     // Retain only the visible page. A result moving up in Recent or surviving
@@ -661,6 +873,7 @@ partial class Deck {
             return !Cover.Changed&&Item.Game==next.Game&&Item.Key==next.Key&&Item.Build==next.Build&&
                 Item.Name==next.Name&&Item.Platform==next.Platform&&Item.Installation==next.Installation&&Item.Pinned==next.Pinned&&
                 Item.Direct==next.Direct&&Item.CanLaunch==next.CanLaunch&&Item.Action==next.Action&&
+                Item.Picker==next.Picker&&String.Equals(Item.PickerFile,next.PickerFile,StringComparison.OrdinalIgnoreCase)&&
                 Item.Review==next.Review&&Item.Configured==next.Configured;
         }
     }
@@ -750,7 +963,7 @@ partial class Deck {
         var hero=new Grid();
         var art=Put(hero,new Border{CornerRadius=new CornerRadius(16)});
         cover=new PlayCover(item,art,true);
-        if(!item.Held)cover.Refresh(DateTime.UtcNow,readCover);
+        if(!gridOnly&&!item.Held)cover.Refresh(DateTime.UtcNow);
         Grid.SetColumnSpan(hero,2);Put(layout,hero);
         var shade=(LinearGradientBrush)Gradient("#FC0D0D1A","#300A0A19");
         shade.GradientStops.Add(new GradientStop(((SolidColorBrush)InkBrush("#DF10101D")).Color,.31));
@@ -782,10 +995,12 @@ partial class Deck {
         play.IsEnabled=!item.Held&&!recent&&!pending;play.Padding=shortHome?new Thickness(19,9,19,9):new Thickness(27,10,27,10);
         play.FontSize=shortHome?13:15;
         if(item.Held||pending)AutomationProperties.SetItemStatus(play,item.Held?"Setup changed":ticket.Title);
-        var opts=Put(buttons,HomeButton(item.Special?"Launchers":"Game setup","\uE713",()=>{if(item.Special)Navigate(1);else ShowGame(item.Game,SetupTab);},"Review "+item.ActionName));
+        Func<bool> activeFeature=()=>!gridOnly&&page==PlayPage&&!resultsOpen&&!busy&&!checkingLaunch&&!diskStopped
+            &&parent.Children.Contains(layout)&&globalBody.IsAncestorOf(parent);
+        var opts=Put(buttons,HomeButton(item.Special?"Launchers":"Game setup","\uE713",()=>{if(!activeFeature())return;if(item.Special)Navigate(1);else ShowGame(item.Game,SetupTab);},"Review "+item.ActionName));
         opts.Margin=new Thickness(9,0,0,0);
         if(!item.Special&&UsableEncore(item.Game)){
-            var perf=Put(buttons,HomeButton("Report","\uE9D9",()=>ShowGame(item.Game,3),"Session report for "+item.Name));
+            var perf=Put(buttons,HomeButton("Report","\uE9D9",()=>{if(activeFeature())ShowGame(item.Game,3);},"Session report for "+item.Name));
             perf.Margin=new Thickness(9,0,0,0);
         }
 
@@ -797,11 +1012,11 @@ partial class Deck {
         bool measured=!launcherOnly&&!pending&&!item.Review&&focused!=null&&!String.IsNullOrEmpty(focused.Headline)&&
             (item.Special||UsableEncore(item.Game));
         bool collecting=!launcherOnly&&!pending&&!measured&&!item.Review&&recent&&(item.Special||UsableEncore(item.Game));
-        var latest=item.Special?null:Latest(item.Game);
-        bool helper=latest!=null&&DateTime.UtcNow-latest.Seen<TimeSpan.FromSeconds(12);
+        string latest=RecentScalingDetail(item);
+        bool helper=latest!=null;
         bool queued=item.Queue!=""&&!item.Held&&!pending&&!recent&&!measured&&!item.First&&!helper&&
             (!item.Review||item.Title==item.Queue);
-        string label=item.Held?"CHECK SETUP":queued?"GAME WATCH":measured?"LAST SAMPLE    /    "+focused.Sampled.ToLocalTime().ToString(focused.Sampled.ToLocalTime().Date==DateTime.Today?"T":"g"):
+        string label=item.Held?"CHECK SETUP":queued?"GAME WATCH":measured?(item.Special?"RENDERER   /   ":"LAST SAMPLE    /    ")+focused.Sampled.ToLocalTime().ToString(focused.Sampled.ToLocalTime().Date==DateTime.Today?"T":"g"):
             collecting?"PERFORMANCE":pending?"LAUNCH CHECK":item.Review?"NEEDS ATTENTION":item.Special?"LONGSHOT":item.First?"NEXT STEP":"GAME SETUP";
         var advice=!item.Held&&!pending&&!recent&&!measured&&!collecting&&!queued&&!helper?item.Suggestion:null;
         bool nativeChoice=!item.Special&&!item.Review&&!item.Held&&!pending&&!recent&&!measured&&!queued&&!helper&&
@@ -812,7 +1027,7 @@ partial class Deck {
         Put(box,Txt(label,11,item.Review?Amber:Purple,true));Gap(box,shortHome?4:10);
         string text=measured?focused.Headline:pending?"Sent at "+ticket.Sent.ToLocalTime().ToString("T"):item.Title;
         string desc=measured?focused.Detail:pending?ticket.Phase==LaunchPhase.Store?ticket.Help:
-            ticket.Phase==LaunchPhase.Changed?"Refresh with F5 before playing again.":
+            ticket.Phase==LaunchPhase.Changed?ticket.Help:
             ticket.CanDismiss?"Checking again never relaunches. Dismiss unlocks Play.":
             "Looking for "+Path.GetFileName(ticket.Renderer)+" in the foreground.":item.Detail;
         if(queued){
@@ -820,11 +1035,12 @@ partial class Deck {
         }else if(launcherOnly){
             text="Launcher session";desc=Longshot.CounterHelp;
         }else if(collecting){
-            text="Waiting for a sample";
-            desc=focused!=null&&focused.ReadingNote!=null?focused.ReadingNote:item.Special?
+            bool dispute=DisputedOutput(item,DateTime.UtcNow)!=null;
+            text=dispute?"Conflicting readings":"Waiting for a sample";
+            desc=focused!=null&&focused.ReadingNote!=null&&(dispute||focused.Dispute==SourceDispute.None)?focused.ReadingNote:item.Special?
                 "Waiting for fresh Longshot renderer counters.":"Keep the game in focus for about 40 seconds. FrameDeck checks automatically.";
         }else if(!pending&&!measured&&!item.Review&&helper){
-            text="LSFG status";desc=(latest.Message??"Waiting for the helper.")+"  Generated frames unconfirmed.";
+            text="LSFG status";desc=latest;
         }
         if(advice!=null){
             // For a blocked launch preserve the actual diagnostic verbatim.
@@ -834,7 +1050,8 @@ partial class Deck {
         }
         else if(!item.Special&&!item.Held&&!pending&&!recent&&!measured&&!collecting&&!queued&&!helper&&item.Configured){
             text=item.Title;
-            desc=RouteFor(item.Summary)==Coverage.External?"External optical flow. Capture and output are unknown until checked in motion.":"Saved settings only. No current output measurement.";
+            desc=item.Summary.ProfileOnly?item.Summary.ProfileCheck:
+              RouteFor(item.Summary)==Coverage.External?"External optical flow. Capture and output are unknown until checked in motion.":"Saved settings only. No current output measurement.";
         }
         if(item.Summary!=null&&item.Summary.Finding==SetupFinding.Unverified&&advice==null&&!item.Held&&
             !pending&&!recent&&!collecting&&!measured&&!queued&&!helper&&!item.Configured)
@@ -848,12 +1065,16 @@ partial class Deck {
         Gap(box,6);
         var note=Put(box,Txt(desc,13,Muted));note.ToolTip=desc;note.MaxHeight=shortHome?54:87;note.TextTrimming=TextTrimming.CharacterEllipsis;
         Gap(box,8);
-        bool prior=advice==null&&!launcherOnly&&!pending&&!item.Review&&journal.Runs.Any(x=>x.GameKey==item.Key);
+        var latestRun=advice==null&&!launcherOnly&&!pending&&!item.Review?
+            journal.Runs.FirstOrDefault(x=>x.GameKey==item.Key):null;
+        bool prior=latestRun!=null;
+        bool canCompare=prior&&latestRun.Eligible&&journal.Previous(latestRun)!=null;
         bool progress=recent&&!launcherOnly&&!pending&&!item.Review&&(item.Special||UsableEncore(item.Game));
         bool held=item.Held;
-        string link=held?"Refresh setup":queued?"Watch queue":prior?"Compare sessions":progress?"Session status":
+        string link=held?"Refresh setup":queued?"Watch queue":canCompare?"Compare sessions":prior?"View sessions":progress?"Session status":
             item.Special?"Launcher details":measured?"Performance":advice!=null?item.Game.RecompListing?"View launchers":item.Game.Deferred?"Manage libraries":item.Review&&advice.Action!=item.Title?advice.Action:"Review setup":"View details";
         var go=Put(box,Btn(link+"  ›",null,()=>{
+            if(!activeFeature())return;
             if(held)RefreshPlaySetup();
             else if(queued)OpenHealthGroup(QueueGroup,item.Game);
             else if(prior||progress)OpenResults(item.Key);
@@ -864,7 +1085,7 @@ partial class Deck {
         },false,true));
         if(advice!=null){go.ToolTip=advice.Help;AutomationProperties.SetHelpText(go,advice.Help);}
         if(held||queued)AutomationProperties.SetName(go,link+" for "+item.Name);
-        else if(prior)AutomationProperties.SetName(go,"Compare sessions for "+item.Name);
+        else if(prior)AutomationProperties.SetName(go,link+" for "+item.Name);
         else if(progress)AutomationProperties.SetName(go,"Session status for "+item.Name);
         go.Foreground=Purple;go.MinHeight=24;go.Padding=new Thickness(0);go.HorizontalAlignment=HorizontalAlignment.Left;
         return item.Special&&!pending&&!measured&&!collecting&&!launcherOnly&&!item.Held?note:null;
@@ -900,11 +1121,86 @@ partial class Deck {
     internal static int ShelfColumns(double width,bool dense){
         return Math.Max(1,Math.Min(dense?5:4,(int)(width/(dense?258:310))));
     }
+    // In-memory navigation only. Never transfer a launch check, timing or
+    // setup authority from the originating view to the newly drawn game.
+    sealed class PlayVisit {
+        internal readonly string Key,Build,Origin;
+        readonly SessionTarget target;
+        string query,store,spotlight;
+        int group,order,offset;
+        bool folded;
+        internal PlayVisit(Game game,bool sessions){
+            target=new SessionTarget(game);
+            Key=target.Key;Build=target.Build;
+            Origin=sessions?"Sessions":"Library";
+        }
+        internal void Bookmark(Deck deck){
+            query=deck.homeQuery;store=deck.homeStore;group=deck.homeGroup;
+            order=deck.homeOrder;offset=deck.homeOffset;
+            folded=deck.gridOnly;spotlight=deck.featured;
+        }
+        internal bool Current(Deck deck,Game game){
+            return deck.inventoryLoaded&&target.Issue(deck.games,game)==null&&SetupResult.Include(game);
+        }
+        internal int Locate(Deck deck,List<PlayItem> matches){
+            int n=matches.FindIndex(x=>x.Key==Key);
+            if(n<0)return -1;
+            var item=matches[n];
+            return item.Build==Build&&item.Row!=null&&item.Row.Matches(item.Game,deck.steamWatch)&&
+                Current(deck,item.Game)?n:-1;
+        }
+        internal void Restore(Deck deck){
+            deck.homeQuery=query;deck.homeStore=store;deck.homeGroup=group;deck.homeOrder=order;
+            deck.homeOffset=offset;deck.gridOnly=folded;deck.featured=spotlight;
+        }
+    }
+    PlayVisit visit;
+    void EndVisit(){
+        if(visit==null)return;
+        visit.Restore(this);
+        visit=null;
+    }
+    void RestorePlayResults(){
+        if(visit==null||page!=PlayPage||resultsOpen||busy||checkingLaunch||diskStopped)return;
+        EndVisit();
+        PlayHome();
+        Get<ScrollViewer>("globalPage").ScrollToTop();
+        if(homeSearch!=null){homeSearch.Focus();homeSearch.CaretIndex=homeSearch.Text.Length;}
+    }
+    Button AddShowInPlay(Panel parent,Game game,bool sessions,Func<bool> attached){
+        if(game==null||game.Install==null||!SetupResult.Include(game)||
+            !CanOpenSessionSetup(games,game,PlayShelf.Key(game),game.Install.Key))return null;
+        // Capture identity at render. Take the navigation bookmark at click,
+        // since a persistent Library panel may outlive several Play searches.
+        var identity=new PlayVisit(game,sessions);
+        const string changedInstall="This installation changed or is no longer unique. Rescan with F5 and select it again.";
+        var button=Put(parent,Btn("Show in Play",null,delegate{
+            if(busy||diskStopped||checkingLaunch||!attached())return;
+            if(!identity.Current(this,game)){
+                Notify(changedInstall);
+                return;
+            }
+            if(Get<TextBlock>("notice").Text==changedInstall)Notify("");
+            EndVisit();
+            identity.Bookmark(this);
+            visit=identity;
+            homeQuery="";homeStore=null;homeGroup=homeOffset=0;
+            featured=visit.Key;gridOnly=false;
+            Navigate(PlayPage);
+        },false,true,"Find this installation in Play without launching it"));
+        button.MinHeight=sessions?30:40;
+        button.Margin=sessions?new Thickness(8,0,0,0):new Thickness(0,2,9,2);
+        if(sessions)button.Padding=new Thickness(10,4,10,4);
+        AutomationProperties.SetName(button,"Show in Play");
+        AutomationProperties.SetHelpText(button,"Find "+game.CardName+" in Play without launching. Use Back to results to restore your Play filters.");
+        return button;
+    }
     void PlayHome(){PlayHome(null);}
     void PlayHome(Func<bool> interacting){
-        globalBody.Children.Clear();refreshHome=null;homeSearch=null;playApps=null;
+        RetirePlayArt();
+        globalBody.Children.Clear();refreshHome=null;homeSearch=null;historySearch=null;resetHistory=null;playApps=null;
         fourHomeSummary=null;
-        playReadings=null;playReadingUntil=default(DateTime);
+        playReadings=null;playReadingWindow=null;
         paintScan=null;
         if(busy&&activeScan!=null){DrawScan(activeScan);return;}
         // The first paint precedes Shown. Never build the first-run welcome
@@ -960,7 +1256,7 @@ partial class Deck {
         }
         LoadShelf();if(diskStopped)return;
         shortHome=view.ActualHeight>0&&view.ActualHeight<685;
-        if(resultsOpen){DrawResults();return;}
+        if(resultsOpen){DrawResults(interacting);return;}
         if(!homePreview&&!preparedPlay){ReadApps(false);ProbeLongshot();}
         var scroller=Get<ScrollViewer>("globalPage");
         var statusBar=Stack(true);
@@ -977,6 +1273,7 @@ partial class Deck {
         Button menu=null;
         menu=Put(tools,Btn("","\uE712",()=>{
             ActionsMenu(menu,new[]{
+                Entry("Last launch timing",ShowLastTiming),
                 Entry("Manage libraries",ChooseDrives),
                 Entry(LightMode()?"Prepare Play when idle at sign-in":"Load Play on first open at sign-in",TogglePreparation),
                 Entry("Clear recent games",()=>ClearPlay(false)),
@@ -993,19 +1290,34 @@ partial class Deck {
             }
         }
         Put(globalBody,Pair(statusBar,tools));Gap(globalBody,shortHome?6:12);
+        PreferenceWarning();
         var searchRow=Put(globalBody,new DockPanel{Margin=new Thickness(0,0,0,shortHome?8:14)});
         var coverageArea=Stack();
-        var updateCoverage=CoverageBar(coverageArea,OpenCoverage,false);
-        var toggle=Btn("Coverage","\uE9D2",()=>{
-            expandPlayCoverage=!expandPlayCoverage;
-            ShowPart(coverageArea,expandPlayCoverage);
-        },false,true);
-        toggle.ToolTip="See saved routes, manual choices and unverified setups.";
-        tools.Children.Insert(1,toggle);
-        ShowPart(coverageArea,expandPlayCoverage);
-        var caption=Put(coverageArea,Txt("",13,Muted));
-        caption.Margin=new Thickness(0,6,0,shortHome?6:12);
+        ShowPart(coverageArea,false);
         var updateLaunches=LaunchChecks(globalBody);
+        // A temporary cross-view visit is separate from the user's filters.
+        var requested=visit;
+        FrameworkElement trail=null;
+        TextBlock context=null;
+        if(requested!=null){
+            context=OneLine("",13,Purple,true);
+            var restore=Btn("Back to results","\uE72B",delegate{
+                if(requested==visit&&page==PlayPage&&!resultsOpen&&globalBody.IsAncestorOf(context))
+                    RestorePlayResults();
+            },false,true,"Restore the previous Play search, filters, page and spotlight");
+            restore.Padding=new Thickness(9,4,9,4);
+            restore.MinHeight=30;
+            AutomationProperties.SetAcceleratorKey(restore,"Esc");
+            AutomationProperties.SetHelpText(restore,(string)restore.ToolTip);
+            trail=Put(globalBody,Pair(context,restore));
+            trail.Margin=new Thickness(0,0,0,6);
+        }
+        Action browseHere=delegate{
+            if(requested==null||requested!=visit)return;
+            visit=null;
+            featured=null;
+            ShowPart(trail,false);
+        };
         var spotlight=Put(globalBody,Stack());spotlight.Margin=new Thickness(0,0,0,shortHome?4:14);
         Put(globalBody,coverageArea);
         var apps=playApps=Put(globalBody,new WrapPanel());
@@ -1079,8 +1391,37 @@ partial class Deck {
         // A menu can outlive its Play view. Check ownership before changing
         // the shared filters, not just before redrawing their controls.
         Func<bool> activeBrowse=()=>input==homeSearch&&page==PlayPage&&!resultsOpen&&!diskStopped&&!busy&&!checkingLaunch;
+        // Keep the closed panel off the initial rendering path. Reuse its controls
+        // after the first expansion, binding the latest complete Play snapshot.
+        Action<IEnumerable<SetupResult>> updateCoverage=null;
+        Button toggle=null;
+        Action renderCoverage=delegate{
+            AutomationProperties.SetItemStatus(toggle,expandPlayCoverage?"Expanded":"Collapsed");
+            ShowPart(coverageArea,expandPlayCoverage);
+            if(!expandPlayCoverage||items==null)return;
+            if(updateCoverage==null){
+                var caption=Txt("",13,Muted);
+                updateCoverage=CoverageBar(coverageArea,route=>{
+                    if(activeBrowse()&&expandPlayCoverage&&coverageArea.Visibility==Visibility.Visible)
+                        OpenCoverage(route);
+                },false,caption);
+                Put(coverageArea,caption);
+                caption.Margin=new Thickness(0,6,0,shortHome?6:12);
+            }
+            updateCoverage(items.Where(x=>!x.Special).Select(x=>x.Summary));
+        };
+        toggle=Btn("Coverage","\uE9D2",()=>{
+            if(!activeBrowse())return;
+            expandPlayCoverage=!expandPlayCoverage;
+            renderCoverage();
+        },false,true);
+        toggle.ToolTip="See saved routes, manual choices and unverified setups.";
+        AutomationProperties.SetName(toggle,"Coverage");
+        AutomationProperties.SetHelpText(toggle,(string)toggle.ToolTip);
+        tools.Children.Insert(1,toggle);
         Action<string,int> browseChanged=(platform,sort)=>{
             if(!activeBrowse())return;
+            browseHere();
             homeStore=platform;homeOrder=sort;
             homeOffset=0;featured=null;draw();scroller.ScrollToTop();input.Focus();
         };
@@ -1108,6 +1449,9 @@ partial class Deck {
             denseHome=!denseHome;PlayHome();homeSearch.Focus();homeSearch.CaretIndex=homeSearch.Text.Length;
         },false,false,denseHome?"Switch to game covers":"Switch to compact game list"));
         density.Margin=new Thickness(0,0,6,0);
+        PlayItem current=null,longshot=null;
+        PlayCover banner=null;
+        Action<PlayItem> show=null;
         Button fold=null;
         Action updateFold=()=>{
             fold.Content=Glyph(gridOnly?"\uE70D":"\uE70E",15,gridOnly?Purple:White);
@@ -1117,7 +1461,9 @@ partial class Deck {
         };
         fold=Put(browse,Btn("",null,()=>{
             if(busy||checkingLaunch||page!=PlayPage||homeSearch!=input)return;
-            gridOnly=!gridOnly;updateFold();scroller.ScrollToTop();
+            gridOnly=!gridOnly;
+            show(current);
+            scroller.ScrollToTop();
         }));
         fold.MinWidth=36;updateFold();
         DockPanel.SetDock(browse,System.Windows.Controls.Dock.Right);Put(searchRow,browse);Put(searchRow,field);
@@ -1127,6 +1473,7 @@ partial class Deck {
         bool outside=false,duplicates=false;
         Action<bool> showAll=reset=>{
             if(!activeBrowse()||!reset&&!outside)return;
+            browseHere();
             homeGroup=homeOffset=0;homeStore=null;featured=null;
             // Clear raises TextChanged synchronously, which draws the unfiltered page.
             if(reset&&input.Text.Length!=0)input.Clear();else draw();
@@ -1158,16 +1505,31 @@ partial class Deck {
         Gap(globalBody,12);Put(globalBody,Pair(range,pager));Gap(globalBody,10);
         var buttons=new List<Button>();
         var tiles=new List<PlayTile>();
+        Action<int> showEmpty=appMatches=>{
+            bool noResults=!outside&&tiles.Count==0&&appMatches==0;
+            empty.Child=noResults?emptyCopy:null;
+            ShowPart(empty,noResults);
+            ShowPart(appHint,!outside&&tiles.Count==0&&appMatches>0);
+        };
         var names=new[]{"All","Pinned","Recent","Play once","Review","Direct play","Next steps"};
-        PlayItem current=null,longshot=null;
         TextBlock longshotNote=null;
-        PlayCover banner=null;
+        retirePlayArt=delegate{
+            foreach(var tile in tiles)tile.Cover.Retire();
+            if(banner!=null)banner.Retire();
+        };
+        observePlayArt=begin=>{
+            var slots=tiles.Where(tile=>tile.Item.Game!=null).Select(tile=>tile.Cover).ToList();
+            if(!gridOnly&&banner!=null&&current!=null&&current.Game!=null)slots.Add(banner);
+            var pageArt=begin(slots.Count);
+            long at=System.Diagnostics.Stopwatch.GetTimestamp();
+            foreach(var slot in slots)slot.Observe(pageArt,at);
+        };
         string oldSample=null;
         Func<string> sampleStamp=delegate{
-            var helper=current==null||current.Special?null:Latest(current.Game);
-            return timeline.Revision+"|"+(current!=null&&journal.Runs.Any(r=>r.GameKey==current.Key))+"|"+
+            var helper=RecentScalingDetail(current);
+            return timeline.Revision+"|"+journal.Revision+"|"+
                 (current!=null&&Playing(current.Key,current.Build))+"|"+
-                (helper!=null&&DateTime.UtcNow-helper.Seen<TimeSpan.FromSeconds(12)?helper.Message??"pending":"");
+                (helper??"");
         };
         Func<PlayItem> foregroundItem=()=>homeStore==null&&homeOrder==0&&homeGroup==0&&homeQuery==""&&homeOffset==0&&played!=null&&!played.Closed?
             items.FirstOrDefault(x=>x.Key==played.Key&&(x.Special||played.Fits(x.Game))):null;
@@ -1199,6 +1561,7 @@ partial class Deck {
                 !(step<0?back:forward).IsEnabled)return;
             int slot=tiles.FindIndex(t=>t.Frame.IsKeyboardFocusWithin);
             bool paging=pageTools.IsKeyboardFocusWithin||pager.IsKeyboardFocusWithin;
+            browseHere();
             homeOffset+=step*PlayBatch;
             draw();
             // Stay in the same grid position, but never transfer focus to a
@@ -1224,22 +1587,42 @@ partial class Deck {
         Func<PlayItem,bool> heldSetup=null;
         for(int i=0;i<names.Length;i++){
             int tab=i;
-            var b=Put(filters,Btn(names[i],null,()=>{if(!activeBrowse())return;homeGroup=tab;homeOffset=0;draw();}));
+            var b=Put(filters,Btn(names[i],null,()=>{if(!activeBrowse())return;browseHere();homeGroup=tab;homeOffset=0;draw();}));
             b.Style=(Style)view.Resources["PageLink"];b.FontSize=13;
             b.Padding=new Thickness(10,5,10,5);b.MinHeight=36;b.Margin=new Thickness(0,0,3,0);buttons.Add(b);
         }
-        Action<PlayItem> show=item=>{
+        show=item=>{
+            if(banner!=null)banner.Retire();
             current=item;spotlight.Children.Clear();
-            banner=null;longshotNote=item==null?null:FeatureGame(spotlight,item,out banner);
+            banner=null;
+            longshotNote=gridOnly||item==null?null:FeatureGame(spotlight,item,out banner);
             oldSample=sampleStamp();updateFold();
         };
         var matches=new PlayFilter();
         string displayedStore=null;int displayedOrder=-1;
-        buttons[6].ToolTip="Includes actionable setup reviews, first launches and unavailable installs. One step per game.";
+        bool readingsPending=false,hadDispute=false;
+        Action refreshFindings=delegate{
+            if(!hadDispute&&!timeline.HasActive)return;
+            var now=DateTime.UtcNow;
+            hadDispute=false;
+            foreach(var row in items){
+                bool issue=DisputedOutput(row,now)!=null;
+                hadDispute|=issue;
+                if(row.ReadingIssue==issue)continue;
+                row.ReadingIssue=issue;
+                readingsPending=true;
+            }
+            if(readingsPending){
+                matches=new PlayFilter();
+                oldSample=null;
+            }
+        };
+        buttons[6].ToolTip="Includes current generator conflicts, setup reviews, first launches and unavailable installs. One step per game.";
         AutomationProperties.SetHelpText(buttons[6],(string)buttons[6].ToolTip);
         draw=delegate{
             if(page!=PlayPage||items==null)return;
             bool paging=pageTools.IsKeyboardFocusWithin||pager.IsKeyboardFocusWithin;
+            readingsPending=false;
             var results=matches.Find(items,homeQuery,homeGroup,homeStore,homeOrder);
             if(displayedOrder<0||displayedStore!=homeStore){
                 displayedStore=homeStore;
@@ -1264,6 +1647,16 @@ partial class Deck {
                 buttons[n].BorderBrush=selected?Purple:ClearBrush;buttons[n].Foreground=selected?Purple:Muted;
                 AutomationProperties.SetItemStatus(buttons[n],selected?"Selected":"");
             }
+            bool visiting=requested!=null&&visit==requested;
+            int index=visiting?requested.Locate(this,results):-1;
+            if(visiting){
+                if(index>=0)homeOffset=index/PlayBatch*PlayBatch;
+                context.Text=index<0?"Installation changed or unavailable. Rescan with F5.":
+                    "From "+requested.Origin+"   ·   "+results[index].ActionName;
+                context.ToolTip=context.Text;
+                context.Foreground=index<0?Amber:Purple;
+                AutomationProperties.SetName(context,context.Text);
+            }
             homeOffset=Math.Max(0,Math.Min(homeOffset,Math.Max(0,(results.Count-1)/PlayBatch*PlayBatch)));
             var visible=results.Skip(homeOffset).Take(PlayBatch).ToList();
             var nextTiles=new List<PlayTile>();
@@ -1271,11 +1664,11 @@ partial class Deck {
                 // Paging can reveal a setup that changed during a held refresh.
                 item.Held=heldSetup!=null&&heldSetup(item);
                 var tile=tiles.FirstOrDefault(t=>t.Fits(item));
-                if(tile==null)tile=PlayCard(item,picked=>{if(homeSearch!=input||busy||checkingLaunch)return;gridOnly=false;featured=picked.Key;show(picked);scroller.ScrollToTop();});
+                if(tile==null)tile=PlayCard(item,picked=>{if(homeSearch!=input||busy||checkingLaunch)return;browseHere();gridOnly=false;featured=picked.Key;show(picked);scroller.ScrollToTop();});
                 else{tiles.Remove(tile);tile.Item=item;}
                 nextTiles.Add(tile);
             }
-            foreach(var retired in tiles)cards.Children.Remove(retired.Frame);
+            foreach(var retired in tiles){ retired.Cover.Retire(); cards.Children.Remove(retired.Frame); }
             tiles=nextTiles;
             for(int i=0;i<tiles.Count;i++){
                 var frame=tiles[i].Frame;
@@ -1285,21 +1678,19 @@ partial class Deck {
                     cards.Children.Insert(i,frame);
                 }
                 tiles[i].Update();
-                if(!tiles[i].Item.Held)tiles[i].Cover.Refresh(DateTime.UtcNow,readCover);
+                if(!tiles[i].Item.Held)tiles[i].Cover.Refresh(DateTime.UtcNow);
             }
             var pick=featured==null?null:visible.FirstOrDefault(x=>x.Key==featured);
-            var nextPick=pick??foregroundItem()??visible.FirstOrDefault();
+            var nextPick=visiting?(index<0?null:results[index]):pick??foregroundItem()??visible.FirstOrDefault();
             // Reuse the focused spotlight only while the actual row object and
             // session evidence are unchanged. Rebinding creates fresh objects.
             if(current!=nextPick||current==null||current.Held||oldSample!=sampleStamp())show(nextPick);
+            GameArt.PrimeVisible();
             // Keep empty-state commands out of the logical and automation
             // trees while games are present, including after recent reorders.
-            bool noResults=!outside&&visible.Count==0&&appMatches==0;
             emptyTitle.Text=homeGroup==6&&homeQuery==""?"No next steps":"No games here";
             emptyHint.Text=homeGroup==6&&homeQuery==""?"No current findings require an action. Output can still be unverified.":"Try another filter or clear the search. Use the star to pin games.";
-            empty.Child=noResults?emptyCopy:null;
-            ShowPart(empty,noResults);
-            ShowPart(appHint,!outside&&visible.Count==0&&appMatches>0);
+            showEmpty(appMatches);
             range.Text=results.Count==0?"":results.Count==1?"1 game":(homeOffset+1)+"–"+(homeOffset+visible.Count)+" of "+results.Count+" games";
             back.IsEnabled=previous.IsEnabled=homeOffset>0;
             forward.IsEnabled=next.IsEnabled=homeOffset+PlayBatch<results.Count;
@@ -1312,6 +1703,7 @@ partial class Deck {
         };
         input.TextChanged+=delegate{
             if(input!=homeSearch||page!=PlayPage||resultsOpen)return;
+            browseHere();
             homeQuery=input.Text;homeOffset=0;featured=null;draw();
         };
         input.PreviewKeyDown+=delegate(object sender,KeyEventArgs e){
@@ -1349,6 +1741,8 @@ partial class Deck {
         Hardware gpu=null;
         var known=new List<PlayRow>();
         List<Game> source=null;
+        var original=new List<PlayItem>();
+        bool pickerPending=false;
         if(interacting==null)interacting=()=>cards.IsMouseOver||cards.IsKeyboardFocusWithin||
             spotlight.IsMouseOver||spotlight.IsKeyboardFocusWithin;
         // Use the existing tray batch. Never poll a renderer or infer a rate
@@ -1365,15 +1759,15 @@ partial class Deck {
             string details;
             RendererMonitor.PlayTone tone;
             string line=RendererMonitor.PlaySummary(reports,now,out details,out tone);
-            playReadingUntil=line==""?default(DateTime):now.AddSeconds(12);
+            if(line=="")playReadingWindow=null;
             recentOutput.Foreground=tone==RendererMonitor.PlayTone.Neutral?Muted:tone==RendererMonitor.PlayTone.Shortfall?Amber:Green;
             recentOutput.Text=line;recentOutput.ToolTip=line==""?null:details;
             AutomationProperties.SetName(recentOutput,details);
             placeOutput();
         };
         Func<PlayItem,bool> stale=item=>item.CanLaunch&&(source!=games||gpu==null||!gpu.SameAdapter(Hardware.Current)||
-            (item.Special?ready!=shotReady||openGame!=shotOpen||changeQueued!=shotQueued:
-                !item.Row.Matches(item.Game,steamWatch)||!games.Contains(item.Game)));
+            (item.Special?!shotAvailable||ready!=shotReady||openGame!=shotOpen||changeQueued!=shotQueued:
+                !item.TargetMatches(launcherApps)||!item.Row.Matches(item.Game,steamWatch)||!games.Contains(item.Game)));
         refreshHome=delegate{
             if(page!=PlayPage||busy||diskStopped||checkingLaunch||finder!=null||items!=null&&openMenu!=null&&openMenu.IsOpen)return;
             placeOutput();
@@ -1412,8 +1806,9 @@ partial class Deck {
                     addApp(name,()=>ShowPortableSection(name),"View "+name,false);
                 expandApps=Put(apps,Btn("All apps",null,()=>{expanded=!expanded;filterApps(new Terms(homeQuery));},false,true));
                 expandApps.Padding=new Thickness(8,5,8,5);
-                filterApps(new Terms(homeQuery));
-                source=null;
+                int appMatches=filterApps(new Terms(homeQuery));
+                if(!first&&tiles.Count==0)showEmpty(appMatches);
+                pickerPending=true;
             }
             // Counter text can change on every launcher poll. Leave the card
             // grid, keyboard targets, artwork and any measured sample intact.
@@ -1422,10 +1817,13 @@ partial class Deck {
                 if(longshotNote!=null){longshotNote.Text=shotStatus;longshotNote.ToolTip=shotStatus;}
             }
             string foreground=played==null||played.Closed?null:played.Key+"|"+played.Run;
-            bool follow=featured==null&&homeStore==null&&homeOrder==0&&homeGroup==0&&homeQuery==""&&homeOffset==0&&oldForeground!=foreground;
-            bool changed=source!=games||ready!=shotReady||openGame!=shotOpen||changeQueued!=shotQueued||rev!=shelf.Revision||
+            bool follow=visit==null&&featured==null&&homeStore==null&&homeOrder==0&&homeGroup==0&&homeQuery==""&&homeOffset==0&&oldForeground!=foreground;
+            bool changed=source!=games||(longshot!=null)!=shotAvailable||ready!=shotReady||openGame!=shotOpen||changeQueued!=shotQueued||rev!=shelf.Revision||
                 gpu==null||!gpu.SameAdapter(Hardware.Current)||known.Count!=games.Count;
             for(int i=0;!changed&&i<games.Count;i++)changed=!known[i].Matches(games[i],steamWatch);
+            if(!changed&&pickerPending)pickerPending=original.Any(item=>!item.TargetMatches(launcherApps));
+            bool pickerOnly=!changed&&pickerPending;
+            changed|=pickerOnly;
             // Keep targets in place under the pointer or keyboard. Don't let
             // that delay withdrawing a launch that needs a new assessment.
             bool hold=!first&&!refreshRequested&&interacting();
@@ -1434,12 +1832,18 @@ partial class Deck {
             foreach(var tile in tiles){
                 tile.Item.Held=hold&&changed&&stale(tile.Item);
                 tile.Update();
-                if(!changed)tile.Cover.Refresh(DateTime.UtcNow,readCover);
+                if(!changed&&!tile.Item.Held)tile.Cover.Refresh(DateTime.UtcNow);
             }
             if(current!=null)current.Held=hold&&changed&&stale(current);
-            if(!changed&&banner!=null)banner.Refresh(DateTime.UtcNow,readCover);
+            if(!changed&&!gridOnly&&banner!=null&&current!=null&&!current.Held)banner.Refresh(DateTime.UtcNow);
+            if(!changed||hold)refreshFindings();
             bool sampleChanged=current!=null&&oldSample!=sampleStamp();
             if(hold){
+                // Keep pointer and keyboard targets in place. Counts must still follow live evidence.
+                if(readingsPending){
+                    matches.Find(items,homeQuery,homeGroup,homeStore,homeOrder);
+                    buttons[6].Content="Next steps   "+matches.Actions;
+                }
                 if(sampleChanged||current!=null&&current.Held!=wasHeld){
                     var active=spotlight.IsKeyboardFocusWithin?Keyboard.FocusedElement as Button:null;
                     string saved=active==null?null:AutomationProperties.GetName(active);
@@ -1450,11 +1854,10 @@ partial class Deck {
             }
             if(changed){
                 rev=shelf.Revision;source=games;ready=shotReady;openGame=shotOpen;changeQueued=shotQueued;gpu=Hardware.Current;
-                items=HomeItems(known);
-                var routes=items.Where(x=>!x.Special).Select(x=>x.Summary).ToList();
-                updateCoverage(routes);
-                caption.Text=routes.Count==0?"No game setups to inspect. Choose Manage libraries in the Play menu.":
-                    routes.Count(x=>RouteFor(x)!=Coverage.Unknown)+" of "+routes.Count+" games have a saved setup   ·   Manual choices overlap. Verify output in play.";
+                items=pickerOnly?RebindPickers(original):HomeItems(known,original);
+                refreshFindings();
+                pickerPending=false;
+                renderCoverage();
                 longshot=items.FirstOrDefault(x=>x.Special);
                 int attention=items.Count(x=>x.Review&&!x.Special);
                 int queued=items.Count(x=>x.Queue!="");
@@ -1466,7 +1869,8 @@ partial class Deck {
                 AutomationProperties.SetName(status,"Setup health, "+attention+" to review, "+queued+" queued");
                 AutomationProperties.SetHelpText(status,(string)status.ToolTip);
                 draw();
-            }else if(follow)show(foregroundItem()??items.FirstOrDefault());
+            }else if(readingsPending)draw();
+            else if(follow)show(foregroundItem()??items.FirstOrDefault());
             else if(sampleChanged||wasHeld)show(current);
             oldForeground=foreground;
         };

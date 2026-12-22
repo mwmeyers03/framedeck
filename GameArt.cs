@@ -16,31 +16,77 @@ using System.Xml.Linq;
 // A scan owns its own queue. Only the UI dispatcher touches the queue and cache.
 // A single worker reads at a time, with the currently selected banner first.
 static partial class GameArt {
-    sealed class Job {
-        internal Game Game;
-        internal bool Hero,Small;
-        internal Action<ImageSource> Ready;
-        internal ImageSource Image;
-        internal DateTime RetryAfter;
-        internal bool Cancelled;
+    // Detach only the retired card. A shared Library request keeps its
+    // normal callback and may still require the same decode.
+    internal sealed class CoverRequest {
+        volatile Action<ImageSource,bool> receive;
+        internal readonly long Requested=System.Diagnostics.Stopwatch.GetTimestamp();
+        internal long Started,Loaded;
+        internal bool Cached;
+        internal void CompleteRead(ImageSource image,bool attempted,long start,long end) {
+            if(!Active)return;
+            if(attempted){Started=start;Loaded=end;}
+            Finish(image,attempted);
+        }
+        internal CoverRequest(Action<ImageSource,bool> done){receive=done;}
+        internal bool Active {get{return receive!=null;}}
+        internal void Retire(){receive=null;}
+        internal void Finish(ImageSource image,bool attempted){
+            var callback=receive;receive=null;
+            if(callback!=null)callback(image,attempted);
+        }
+    }
+    internal class Binding {
+        internal readonly Game Game;
+        readonly SteamInstall install;
+        readonly string build,manifest,installId,infoId,storeBuild,storeExe;
+        readonly bool ambiguous;
         // A refresh may reuse a Game instance for a different installation or image.
         readonly string app,root,library,renderer,store,entry,portrait,banner;
         readonly bool deferred,incomplete,blocked;
-        internal Job(Game game,bool hero,bool small){
-            Game=game;Hero=hero;Small=small;
+        internal Binding(Game game){
+            Game=game;install=game.Install;ambiguous=game.Ambiguous;
+            infoId=game.Info==null?null:game.Info.Id;
+            if(install!=null){build=install.Build;manifest=install.FileName;installId=install.Id;}
             app=game.AppId;root=game.Root;library=game.SteamBase;renderer=game.Exe;
             deferred=game.Deferred;incomplete=game.Incomplete;blocked=game.Blocked;
             var launcher=game.Launcher;
             if(launcher!=null){
                 store=launcher.Store;entry=launcher.Id;portrait=launcher.EpicCover;banner=launcher.EpicImage;
+                storeBuild=launcher.Build;storeExe=launcher.Exe;
             }
         }
         internal bool Current(){
             var launcher=Game.Launcher;
-            return app==Game.AppId&&root==Game.Root&&library==Game.SteamBase&&renderer==Game.Exe&&
+            return Game.Ambiguous==ambiguous&&install==Game.Install&&infoId==(Game.Info==null?null:Game.Info.Id)&&
+                (install==null||build==install.Build&&manifest==install.FileName&&installId==install.Id)&&
+                (launcher==null||storeBuild==launcher.Build&&storeExe==launcher.Exe)&&
+                app==Game.AppId&&root==Game.Root&&library==Game.SteamBase&&renderer==Game.Exe&&
                 deferred==Game.Deferred&&incomplete==Game.Incomplete&&blocked==Game.Blocked&&
                 (launcher==null?store==null&&entry==null:
                     store==launcher.Store&&entry==launcher.Id&&portrait==launcher.EpicCover&&banner==launcher.EpicImage);
+        }
+    }
+    sealed class Job:Binding {
+        internal bool Hero,Small;
+        internal long Started,Loaded;
+        internal Action<ImageSource> Ready;
+        internal ImageSource Image;
+        internal DateTime RetryAfter;
+        internal volatile bool Cancelled;
+        internal volatile bool Ordinary;
+        // The UI publishes an immutable snapshot so a queued read can skip retired slots.
+        volatile CoverRequest[] cards;
+        internal Job(Game game,bool hero,bool small):base(game){Hero=hero;Small=small;}
+        internal void Attach(CoverRequest request){
+            if(request==null){Ordinary=true;return;}
+            cards=cards==null?new[]{request}:cards.Where(x=>x.Active).Concat(new[]{request}).ToArray();
+        }
+        internal bool Visible {get{var snapshot=cards;return snapshot!=null&&snapshot.Any(x=>x.Active);}}
+        internal bool Wanted {get{return Ordinary||Visible;}}
+        internal void FinishCards(bool attempted){
+            var listeners=cards;cards=null;
+            if(listeners!=null)foreach(var slot in listeners)slot.CompleteRead(attempted?Image:null,attempted,Started,Loaded);
         }
         internal bool Matches(Game game,bool hero,bool small){
             return !Cancelled&&Game==game&&Hero==hero&&Small==small&&Current();
@@ -51,13 +97,24 @@ static partial class GameArt {
         internal readonly LinkedList<Job> Waiting=new LinkedList<Job>();
         internal readonly List<Job> Cache=new List<Job>();
         internal Sources Files;
-        internal Job Active;
+        internal Job Active,Ahead;
+        internal bool Primed;
+        internal System.Threading.Tasks.Task Worker;
+#if FRAMEDECK_TEST
+        internal Action<Game> ReadComplete;
+#endif
         internal Action Halt;
     }
     static Batch batch;
     internal static void Stop(){
-        if(batch!=null)batch.Files.Stopped=true;
-        batch=null;
+        var old=batch;batch=null;
+        if(old==null)return;
+        old.Files.Stopped=true;
+        if(!old.UI.CheckAccess())return;
+        if(old.Active!=null)old.Active.FinishCards(false);
+        if(old.Ahead!=null)old.Ahead.FinishCards(false);
+        foreach(var job in old.Waiting)job.FinishCards(false);
+        old.Waiting.Clear();
     }
     internal static void Configure(IEnumerable<string> drives,Action halt){
         Stop();
@@ -78,30 +135,50 @@ static partial class GameArt {
     internal static void Invalidate(Game game){
         if(batch==null)return;
         batch.Cache.RemoveAll(x=>x.Game==game);
-        if(batch.Active!=null&&batch.Active.Game==game)batch.Active.Cancelled=true;
+        if(batch.Active!=null&&batch.Active.Game==game){
+            batch.Active.Cancelled=true;batch.Active.FinishCards(false);
+        }
+        if(batch.Ahead!=null&&batch.Ahead.Game==game){
+            batch.Ahead.Cancelled=true;batch.Ahead.FinishCards(false);
+        }
+        foreach(var stale in batch.Waiting.Where(x=>x.Game==game).ToArray()){
+            batch.Waiting.Remove(stale);stale.FinishCards(false);
+        }
         game.RefreshArtwork();
     }
     internal static ImageSource ReadForPlay(Game g,bool hero,Action<ImageSource> ready){
         return Read(g,hero,ready,true);
     }
-    internal static ImageSource Read(Game g,bool hero,Action<ImageSource> ready=null,bool retained=false,bool small=false){
+    internal static ImageSource Read(Game g,bool hero,Action<ImageSource> ready=null,bool retained=false,bool small=false,CoverRequest card=null){
         var b=batch;
-        if(b==null||b.Files.Stopped||!b.UI.CheckAccess()||!b.Files.Allowed(g))return null;
+        if(b==null||b.Files.Stopped||!b.UI.CheckAccess()||!b.Files.Allowed(g)){
+            if(card!=null)card.Finish(null,false);
+            return null;
+        }
         var match=b.Cache.FirstOrDefault(x=>x.Matches(g,hero,small));
         if(match!=null){
             b.Cache.Remove(match);
-            if(match.Image!=null||match.RetryAfter>DateTime.UtcNow){b.Cache.Add(match);return match.Image;}
+            if(match.Image!=null||match.RetryAfter>DateTime.UtcNow){
+                b.Cache.Add(match);
+                if(card!=null){card.Cached=true;card.Finish(match.Image,true);}
+                return match.Image;
+            }
         }
         var job=b.Active;
+        if(job==null||!job.Matches(g,hero,small))job=b.Ahead;
         if(job==null||!job.Matches(g,hero,small))job=b.Waiting.FirstOrDefault(x=>x.Matches(g,hero,small));
         if(job==null){
             job=new Job(g,hero,small);
-            if(b.Waiting.Count>=256)b.Waiting.RemoveLast();
-            if(hero&&!small)b.Waiting.AddFirst(job);else b.Waiting.AddLast(job);
-        }else if(hero&&!small&&job!=b.Active){
+            if(b.Waiting.Count>=256){
+                var dropped=b.Waiting.Last.Value;
+                b.Waiting.RemoveLast();dropped.FinishCards(false);
+            }
+            if(card!=null||hero&&!small)b.Waiting.AddFirst(job);else b.Waiting.AddLast(job);
+        }else if((card!=null||hero&&!small)&&job!=b.Active&&job!=b.Ahead){
             b.Waiting.Remove(job);b.Waiting.AddFirst(job);
         }
         // A retained Play cover may retry while a slow read is still queued.
+        job.Attach(card);
         if(ready!=null){
             if(retained)job.Ready-=ready;
             job.Ready+=ready;
@@ -109,29 +186,78 @@ static partial class GameArt {
         Next(b);
         return null;
     }
+#if FRAMEDECK_TEST
+    internal static bool WorkerFinished(){return batch.Worker.Wait(5000);}
+    internal static void OnLocalRead(Action<Game> completed){batch.ReadComplete=completed;}
+#endif
+    // The dispatcher still owns both slots. Prime only after Play has chosen the
+    // visible cards and banner, so hidden Library requests never gain priority.
+    internal static void PrimeVisible(){
+        var b=batch;
+        if(b==null||!b.UI.CheckAccess()||b.Files.Stopped||b.Active==null)return;
+        b.Primed=true;
+        FillVisible(b);
+    }
+    static void FillVisible(Batch b){
+        if(!b.Primed||b.Ahead!=null||b.Files.Stopped)return;
+        Trim(b);
+        if(b.Waiting.Count==0||!b.Waiting.First.Value.Visible){b.Primed=false;return;}
+        b.Ahead=b.Waiting.First.Value;b.Waiting.RemoveFirst();
+        Schedule(b,b.Ahead);
+    }
+    static void Trim(Batch b){
+        while(b.Waiting.Count!=0&&!b.Waiting.First.Value.Wanted)b.Waiting.RemoveFirst();
+    }
     static void Next(Batch b){
-        if(b!=batch||b.Active!=null||b.Waiting.Count==0||b.Files.Stopped)return;
-        var job=b.Active=b.Waiting.First.Value;b.Waiting.RemoveFirst();
-        ThreadPool.QueueUserWorkItem(delegate{
-            try{if(job.Current())job.Image=b.Files.Load(job.Game,job.Hero,job.Small);}
-            catch(Exception ex){if(Game.DiskFault(ex))b.Files.Stopped=true;}
-            if(b.UI.HasShutdownStarted)return;
-            b.UI.BeginInvoke(DispatcherPriority.Background,new Action(delegate{
-                if(b!=batch)return;
-                if(b.Files.Stopped){Stop();if(b.Halt!=null)b.Halt();return;}
-                b.Active=null;
-                if(job.Cancelled||!job.Current()||!b.Files.Allowed(job.Game)){Next(b);return;}
-                // A newly installed game can precede Steam's artwork download.
-                // Retry misses on a later binding without rescanning the library.
-                if(job.Image==null)job.RetryAfter=DateTime.UtcNow.AddSeconds(20);
-                if(b.Cache.Count(x=>x.Hero==job.Hero&&x.Small==job.Small)>=(job.Small?30:job.Hero?5:112))
-                    b.Cache.Remove(b.Cache.First(x=>x.Hero==job.Hero&&x.Small==job.Small));
-                b.Cache.Add(job);
-                var callback=job.Ready;job.Ready=null;
-                Next(b);
-                if(job.Image!=null&&callback!=null&&b.Files.Allowed(job.Game))callback(job.Image);
-            }));
-        });
+        if(b!=batch||b.Files.Stopped)return;
+        if(b.Active==null){
+            Trim(b);
+            if(b.Waiting.Count==0){b.Primed=false;return;}
+            b.Active=b.Waiting.First.Value;b.Waiting.RemoveFirst();
+            Schedule(b,b.Active);
+        }
+        FillVisible(b);
+    }
+    static void Schedule(Batch b,Job job){
+        // One reader per scan. Post results in order without waiting for the
+        // dispatcher to paint the first result before reading the second.
+        var prior=b.Worker;
+        if(prior==null||prior.IsCompleted)
+            b.Worker=System.Threading.Tasks.Task.Run(()=>LoadJob(b,job));
+        else b.Worker=prior.ContinueWith(done=>LoadJob(b,job),System.Threading.Tasks.TaskScheduler.Default);
+    }
+    static void LoadJob(Batch b,Job job){
+        bool skipped=!job.Wanted;
+        job.Started=System.Diagnostics.Stopwatch.GetTimestamp();
+        try{if(!skipped&&!job.Cancelled&&!b.Files.Stopped&&job.Current())job.Image=b.Files.Load(job.Game,job.Hero,job.Small);}
+        catch(Exception ex){if(Game.DiskFault(ex))b.Files.Stopped=true;}
+        job.Loaded=System.Diagnostics.Stopwatch.GetTimestamp();
+#if FRAMEDECK_TEST
+        if(!skipped&&b.ReadComplete!=null)b.ReadComplete(job.Game);
+#endif
+        if(b.UI.HasShutdownStarted)return;
+        b.UI.BeginInvoke(DispatcherPriority.Background,new Action(delegate{
+            if(b!=batch)return;
+            if(b.Files.Stopped){Stop();if(b.Halt!=null)b.Halt();return;}
+            b.Active=b.Ahead;b.Ahead=null;
+            if(skipped){
+                // An ordinary request or a fresh card may have joined since retirement.
+                if(!job.Cancelled&&job.Wanted&&job.Current())b.Waiting.AddFirst(job);
+                else job.FinishCards(false);
+                Next(b);return;
+            }
+            if(job.Cancelled||!job.Current()||!b.Files.Allowed(job.Game)){job.FinishCards(false);Next(b);return;}
+            // A newly installed game can precede Steam's artwork download.
+            // Retry misses on a later binding without rescanning the library.
+            if(job.Image==null)job.RetryAfter=DateTime.UtcNow.AddSeconds(20);
+            if(b.Cache.Count(x=>x.Hero==job.Hero&&x.Small==job.Small)>=(job.Small?30:job.Hero?5:112))
+                b.Cache.Remove(b.Cache.First(x=>x.Hero==job.Hero&&x.Small==job.Small));
+            b.Cache.Add(job);
+            var callback=job.Ready;job.Ready=null;
+            Next(b);
+            job.FinishCards(true);
+            if(job.Image!=null&&callback!=null&&b.Files.Allowed(job.Game))callback(job.Image);
+        }));
     }
 
     internal sealed partial class Sources {

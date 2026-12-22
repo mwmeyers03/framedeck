@@ -79,6 +79,63 @@ static class SharedScalingTests {
         }
         Console.WriteLine("PASS fallback dry run, disabled and moved rules, schema, competing files and renderer changes");
     }
+    internal static void Rewrite(string exe,Action check){
+        string identity=SettingsSweep.Identity(exe);
+        var time=File.GetLastWriteTimeUtc(exe);
+        var before=File.ReadAllBytes(exe);
+        var after=(byte[])before.Clone();
+        after[after.Length-1]^=1;
+        try{
+            File.WriteAllBytes(exe,after);
+            File.SetLastWriteTimeUtc(exe,time);
+            Check(identity==SettingsSweep.Identity(exe),"exercise a metadata-preserving rewrite");
+            check();
+            Check(after.SequenceEqual(File.ReadAllBytes(exe)),"renderer bytes left alone");
+        }finally{
+            File.WriteAllBytes(exe,before);
+            File.SetLastWriteTimeUtc(exe,time);
+        }
+    }
+    static void ReceiptChecks(string path){
+        var bytes=new byte[768*1024+3];
+        bytes[0]=37;
+        File.WriteAllBytes(path,bytes);
+        string identity=SettingsSweep.Identity(path);
+        using(var receipt=new RendererReceipt(path,identity,true)){
+            Rejected(()=>receipt.Require(),"interactive write before preview");
+            Rejected(()=>receipt.Read(true,null),"approval without baseline");
+            int progress=-1;
+            bool cancelled=false;
+            try{receipt.Read(false,x=>{if(x>0)throw new OperationCanceledException();});}
+            catch(OperationCanceledException){cancelled=true;}
+            Check(cancelled&&!receipt.Held,"cancelled preview releases renderer");
+            Rejected(()=>receipt.Read(true,null),"cancelled baseline");
+            using(File.Open(path,FileMode.Open,FileAccess.Write,FileShare.None)){}
+            receipt.Read(false,x=>{Check(progress<=x&&x<=100,"progress bounds");progress=x;});
+            Check(progress==100&&!receipt.Held,"preview complete and unlocked");
+            Rejected(()=>receipt.Require(),"preview cannot authorize a write");
+            Rewrite(path,delegate{
+                Rejected(()=>receipt.Read(true,x=>{}),"rewritten before save");
+                Rejected(()=>receipt.Read(false,x=>{}),"undo must not reset baseline");
+                Check(!receipt.Held,"mismatch unlocked");
+            });
+            bool stopped=false;
+            try{receipt.Read(true,x=>{if(x==100)throw new OperationCanceledException();});}
+            catch(OperationCanceledException){stopped=true;}
+            Check(stopped&&!receipt.Held,"approval cancelled after last bytes");
+            receipt.Read(true,null);
+            Check(receipt.Held,"manual and automatic hash agree");
+            using(receipt.Require())Rejected(()=>{using(File.OpenWrite(path)){}}, "writer during confirmed operation");
+        }
+        using(File.Open(path,FileMode.Open,FileAccess.Write,FileShare.None)){}
+        using(var receipt=new RendererReceipt(path,identity,false)){
+            File.Move(path,path+".first");
+            File.WriteAllBytes(path,bytes);
+            File.SetLastWriteTimeUtc(path,File.GetLastWriteTimeUtc(path+".first"));
+            Rejected(()=>receipt.Read(true,null),"equal-byte replacement at same path");
+        }
+        Console.WriteLine("PASS manual executable check cancellation, progress, no approval bypass, write exclusion and replacement");
+    }
     static void ReviewEdits(string home,Game first,Game second,string original,string[] paths){
         string folder=Directory.CreateDirectory(Path.Combine(home,"review")).FullName;
         string path=Path.Combine(folder,"settings.xml"),marker=Path.Combine(folder,"skip-"+first.AppId+".txt");
@@ -88,13 +145,36 @@ static class SharedScalingTests {
         string exe=paths[0];
         AutoInstall.SaveManual(folder,first,ls,exe,false,delegate{});
         var prior=File.ReadAllBytes(marker);
+        ReceiptChecks(Path.Combine(folder,"review-fixture.bin"));
         var edit=new ScalingReview(folder,first,ls,exe,144,true,0);
         Check(edit.TargetOnly&&edit.Description.Contains("Shared (2 paths)")&&edit.Description.Contains("Individual")&&
             baseline.SequenceEqual(File.ReadAllBytes(path)),"exact split preview");
+        var originalMarker=SettingsSweep.Identity(marker);
+        var originalProfile=SettingsSweep.Identity(path);
+        try{
+            Lossless.FixtureHelperOpen=true;
+            Rejected(edit.BeforeChange,"helper opened while reviewing");
+            Check(originalMarker==SettingsSweep.Identity(marker)&&originalProfile==SettingsSweep.Identity(path),"no busy preparation writes");
+        }finally{Lossless.FixtureHelperOpen=false;}
+        Rewrite(exe,delegate{
+            Rejected(edit.BeforeChange,"earlier same-stamp renderer edit");
+            Check(baseline.SequenceEqual(File.ReadAllBytes(path))&&prior.SequenceEqual(File.ReadAllBytes(marker)),"no changes at preview conflict");
+        });
         File.WriteAllText(marker,"external choice");
         Rejected(edit.BeforeChange,"preference replaced during dialog");
         File.WriteAllBytes(marker,prior);
         edit.BeforeChange();ls.EditSelected(first,exe,144);
+        originalMarker=SettingsSweep.Identity(marker);
+        try{
+            Lossless.FixtureHelperOpen=true;
+            Rejected(edit.Commit,"helper opened after confirmation");
+            Check(originalMarker==SettingsSweep.Identity(marker)&&originalProfile==SettingsSweep.Identity(path)&&baseline.SequenceEqual(File.ReadAllBytes(path))&&
+                prior.SequenceEqual(File.ReadAllBytes(marker)),"helper leave settings and manual choice alone");
+        }finally{Lossless.FixtureHelperOpen=false;}
+        Rewrite(exe,delegate{
+            Rejected(edit.Commit,"same-stamp change after confirmation");
+            Check(baseline.SequenceEqual(File.ReadAllBytes(path))&&prior.SequenceEqual(File.ReadAllBytes(marker)),"no choice write on executable mismatch");
+        });
         File.WriteAllText(marker,"new hold");
         Rejected(edit.Commit,"hold changed before commit");
         Check(File.ReadAllText(marker)=="new hold"&&baseline.SequenceEqual(File.ReadAllBytes(path)),"preserve newer hold");
@@ -102,7 +182,11 @@ static class SharedScalingTests {
         ls.Interleave=(name,revert)=>File.WriteAllText(marker,"mid-write hold");
         Rejected(edit.Commit,"preference changed inside commit");
         Check(File.ReadAllText(marker)=="mid-write hold"&&baseline.SequenceEqual(File.ReadAllBytes(path)),"newer preference wins under lock");
-        ls.Interleave=null;
+        bool lockedAtSave=false,lockedAtUndo=false;
+        ls.Interleave=(name,revert)=>{
+            Rejected(()=>{using(File.OpenWrite(exe)){}}, "write to bound renderer inside profile transaction");
+            if(revert)lockedAtUndo=true;else lockedAtSave=true;
+        };
         File.WriteAllBytes(marker,prior);edit.Commit();
         var saved=File.ReadAllBytes(path);
         for(int bits=0;bits<32;bits++){
@@ -113,6 +197,22 @@ static class SharedScalingTests {
         Check(DiagnosticRules.Recovery.Resolve(true,true,null,false,true)=="UNKNOWN"&&
             DiagnosticRules.Recovery.Resolve(true,true,false,null,true)=="UNKNOWN"&&
             ls.ReviewRecovery(true)=="BUSY"&&edit.UndoIssue()==null,"review only with complete undo evidence");
+        var savedProfile=SettingsSweep.Identity(path);
+        string savedChoice=SettingsSweep.Identity(marker);
+        try{
+            Lossless.FixtureHelperOpen=true;
+            Check(edit.UndoIssue()!=null,"block undo preview while helper is busy");
+            Rejected(edit.Undo,"helper opened before undo");
+            Check(ls.Saved&&savedProfile==SettingsSweep.Identity(path)&&savedChoice==SettingsSweep.Identity(marker),
+                "refused undo preserves choice, profile and receipt");
+        }finally{Lossless.FixtureHelperOpen=false;}
+        Console.WriteLine("PASS helper launch before preparation, preference staging and undo leaves both files in place");
+        Rewrite(exe,delegate{
+            Rejected(edit.Undo,"same-stamp change before undo");
+            Check(saved.SequenceEqual(File.ReadAllBytes(path))&&prior.SequenceEqual(File.ReadAllBytes(marker))&&ls.Saved,
+                "preserve current profile and undo receipt on renderer drift");
+        });
+        Console.WriteLine("PASS unchanged file ID and timestamp with different bytes blocks preview, commit and undo");
         var altered=(byte[])saved.Clone();altered[altered.Length-1]^=1;
         DateTime stamp=File.GetLastWriteTimeUtc(path);
         File.WriteAllBytes(path,altered);File.SetLastWriteTimeUtc(path,stamp);
@@ -135,7 +235,13 @@ static class SharedScalingTests {
         File.WriteAllText(conflict,"late");
         try{Rejected(edit.Undo,"undo with competing generator");}finally{File.Delete(conflict);}
         Check(saved.SequenceEqual(File.ReadAllBytes(path)),"failed undo preserves saved profile");
+        using(File.Open(exe,FileMode.Open,FileAccess.Write,FileShare.ReadWrite|FileShare.Delete))
+            Rejected(edit.Undo,"existing renderer writer at undo");
+        Check(ls.Saved&&saved.SequenceEqual(File.ReadAllBytes(path)),"retain retry after renderer contention");
         edit.Undo();
+        Check(lockedAtSave&&lockedAtUndo,"manual review held renderer at save and undo");
+        using(File.Open(exe,FileMode.Open,FileAccess.Write,FileShare.None)){}
+        Console.WriteLine("PASS Reviewed profile pins the renderer for both save and undo, with retry on contention");
         Check(baseline.SequenceEqual(File.ReadAllBytes(path))&&prior.SequenceEqual(File.ReadAllBytes(marker)),"restore exact profile");
         Rejected(edit.Undo,"undo twice");
         Check(edit.UndoIssue()!=null,"spent receipt is not previewed");

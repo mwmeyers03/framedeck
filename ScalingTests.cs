@@ -54,6 +54,44 @@ static class ScalingTests {
         try{ls.EditSelected(g,file,240);throw new Exception("Late conflicting mod");}catch(IOException){}
         File.Delete(late);
         ls.EditSelected(g,file,240);
+        // Use a disposable XML copy. No helper process or live settings.
+        var isolated=Path.Combine(home,"helper-contention.xml");
+        File.WriteAllBytes(isolated,before);
+        var pending=new Lossless(isolated);
+        pending.EditSelected(g,file,240);
+        try{
+            Lossless.FixtureHelperOpen=true;
+            try{Lossless.RequireProfileIdle();throw new Exception("open helper ignored");}
+            catch(IOException ex){Check(ex.Message.Contains("tray"),"actionable helper hold");}
+            try{pending.Save();throw new Exception("edited with helper running");}
+            catch(IOException ex){Check(ex.Message.Contains("tray"),"save respects helper");}
+            Check(File.ReadAllBytes(isolated).SequenceEqual(before),"existing session untouched");
+            Lossless.FixtureHelperOpen=false;
+            bool rechecked=false;
+            try{
+                pending.Save(delegate{rechecked=true;Lossless.FixtureHelperOpen=true;});
+                throw new Exception("helper opened at commit");
+            }catch(IOException ex){Check(rechecked&&ex.Message.Contains("tray"),"late helper refused");}
+            Check(File.ReadAllBytes(isolated).SequenceEqual(before),"late start preserved profile");
+            Lossless.FixtureHelperOpen=false;
+            pending.Save();
+            Check(new Lossless(isolated).OwnedTarget(g)==240,"retry after helper exit");
+            var applied=File.ReadAllBytes(isolated);
+            Lossless.FixtureHelperOpen=true;
+            try{pending.RevertLastSave();throw new Exception("undo while helper running");}
+            catch(IOException ex){Check(ex.Message.Contains("tray"),"undo respects helper");}
+            Lossless.FixtureHelperOpen=false;
+            rechecked=false;
+            try{
+                pending.RevertLastSave(delegate{rechecked=true;Lossless.FixtureHelperOpen=true;});
+                throw new Exception("helper opened during undo");
+            }catch(IOException ex){Check(rechecked&&ex.Message.Contains("tray"),"late helper at undo");}
+            Check(pending.Saved&&File.ReadAllBytes(isolated).SequenceEqual(applied),"preserved undo receipt");
+            Lossless.FixtureHelperOpen=false;
+            pending.RevertLastSave();
+            Check(!pending.Saved&&File.ReadAllBytes(isolated).SequenceEqual(before),"exact undo after exit");
+        }finally{Lossless.FixtureHelperOpen=false;}
+        Console.WriteLine("PASS Helper already open, appeared at save or undo, retry and exact recovery after idle");
         string root=Directory.CreateDirectory(Path.Combine(home,"Second")).FullName;
         string next=Path.Combine(root,Path.GetFileName(file));
         File.Copy(file,next);
@@ -63,7 +101,16 @@ static class ScalingTests {
         Check(ls.OwnedTarget(second)==240&&ls.OwnedPath(second)==next,"same filename in separate titles");
         var standalone=new Lossless(settings);
         standalone.EditSelected(g,file,240);standalone.EditSelected(second,next,240);
+        var guarded=new Lossless(settings);
+        guarded.EditSelected(g,file,240);guarded.EditSelected(second,next,240);
+        var priorRule=guarded.RuleSnapshot(second);
+        Check(priorRule!=null&&!guarded.IsShared(g)&&!guarded.IsShared(second),"two standalone rules before grouping");
         g.AutoScaleScope=second.AutoScaleScope=true;second.BrowseOnly=false;
+        second.StopAutomaticSetup(new IOException(RendererReceipt.Changed));
+        Check(guarded.GroupIdentical(new[]{g,second},240)==1&&guarded.IsShared(g)&&
+            !guarded.IsShared(second)&&guarded.RuleSnapshot(second)==priorRule,"hold excluded from later profile grouping");
+        second.SetupBlocked=Game.SetupBlock.None;
+        Console.WriteLine("PASS Failed automatic changes stay out of shared grouping without blocking other games");
         Check(standalone.GroupIdentical(new[]{g,second},240)==2,"combine matching legacy profiles");
         string sharedFile=Path.Combine(home,"combined.xml");
         File.WriteAllBytes(sharedFile,standalone.SerializeSettings());
@@ -171,15 +218,25 @@ static class ScalingTests {
         Check(ScalingApp.StartupRequest(home,false,false)==ScalingApp.Launch.None&&
             ScalingApp.StartupRequest(home,false,true)==ScalingApp.Launch.Manual&&
             ScalingApp.StartupRequest(home,true,true)==ScalingApp.Launch.None,"only an explicit click bypasses quiet startup");
+        var eventTrace=new LaunchTrace();
+        var waiting=new ScalingSession();
+        try{
+            Lossless.FixtureHelperOpen=true;
+            ScalingApp.StartMatched(home,null,exe,null,false,null,()=>waiting.Dispatch(eventTrace,true));
+            Check(!waiting.Consumed&&!eventTrace.Has("Helper requested"),"existing process must not fabricate dispatch");
+        }finally{Lossless.FixtureHelperOpen=false;}
+        waiting.Dispatch(eventTrace,true);
+        Check(waiting.Consumed&&eventTrace.Has("Helper requested"),"request recorded at dispatch");
+        Console.WriteLine("PASS Existing helper cannot consume a launch or fabricate a request event");
         Directory.CreateDirectory(Path.GetDirectoryName(exe));
         File.WriteAllText(exe,"fixture only");
         var identity=SettingsSweep.Identity(exe);
-        var restart=Router.Session.RestartPlan(exe,identity,true,entry,ScalingApp.QuietOnly(home));
-        Check(restart.Arguments=="-StartMinimized"&&!restart.UseShellExecute&&
-            restart.WindowStyle==System.Diagnostics.ProcessWindowStyle.Minimized,"quiet maintenance restart");
-        try{Router.Session.RestartPlan(exe,identity,false,null,true);throw new Exception("unverified automatic restart");}catch(IOException){}
+        var launch=ScalingApp.VerifiedMinimized(exe,identity,entry);
+        Check(launch.Arguments=="-StartMinimized"&&!launch.UseShellExecute&&
+            launch.WindowStyle==System.Diagnostics.ProcessWindowStyle.Minimized,"verified minimized dispatch");
+        try{ScalingApp.VerifiedMinimized(exe,identity,null);throw new Exception("unverified dispatch");}catch(IOException){}
         File.AppendAllText(exe," changed");
-        try{Router.Session.RestartPlan(exe,identity,true,entry,true);throw new Exception("changed helper");}catch(IOException){}
+        try{ScalingApp.VerifiedMinimized(exe,identity,entry);throw new Exception("changed helper");}catch(IOException){}
         AdaptiveCoverage.Set(home,true);
         Check(!ScalingApp.AtStartup(home,false),"profile consent never requests startup");
         ScalingApp.Set(home,true);
@@ -229,6 +286,69 @@ static class ScalingTests {
         Check(!s.Due(now.AddDays(1))&&s.Message.Contains("stay closed"),"manual close respected");
         Console.WriteLine("PASS minimized helper command, independent startup, stale paths, strict fallback hold and manual close");
     }
+    static void ExpectScalingHold(ScalingTarget target,Game game,string why){
+        try{target.RequireDispatch(game.Scaling);}
+        catch(IOException){return;}
+        throw new Exception("Expected scaling hold for "+why);
+    }
+    static void DispatchChecks(Game g,string file,string marker){
+        var previousGpu=Hardware.Current;
+        try{
+            Hardware.Current=Hardware.Classify("NVIDIA GeForce RTX 3080");
+            Func<ScalingTarget> prepare=()=>{
+                var target=new ScalingTarget(g,g.Scaling,true);
+                try{
+                    Check(new Lossless(file).MatchesHint(g,g.Scaling,target),"worker accepted saved hint");
+                    target.Verified();
+                    return target;
+                }catch{target.Dispose();throw;}
+            };
+            using(var unverified=new ScalingTarget(g,g.Scaling,true))ExpectScalingHold(unverified,g,"unchecked target");
+            using(var target=prepare()){
+                target.RequireDispatch(g.Scaling);
+                ExpectScalingHold(target,g,"consumed proof");
+            }
+            using(var target=prepare()){
+                File.WriteAllText(marker,"late");
+                try{ExpectScalingHold(target,g,"late generator file");}
+                finally{File.Delete(marker);}
+            }
+            using(var target=prepare()){
+                g.OtherGenerator=true;
+                try{ExpectScalingHold(target,g,"another generator");}
+                finally{g.OtherGenerator=false;}
+            }
+            using(var target=prepare()){
+                g.FGState=FgSetting.Saved;
+                try{ExpectScalingHold(target,g,"saved frame generation");}
+                finally{g.FGState=FgSetting.Unchecked;}
+            }
+            using(var target=prepare()){
+                g.Info.DuplicateRecord=true;
+                try{ExpectScalingHold(target,g,"duplicate identity");}
+                finally{g.Info.DuplicateRecord=false;}
+            }
+            var closed=prepare();closed.Dispose();
+            ExpectScalingHold(closed,g,"disposed store check");
+            var foreign=OtherStores.Map(new LauncherEntry{Store="Shortcut",Id="test",Root=g.Root,Name="Test"});
+            var other=new Game{AppId=foreign.Id,Install=foreign,Root=g.Root};
+            using(var target=new ScalingTarget(other,g.Scaling,true)){
+                bool held=false;
+                try{target.Current();}catch(IOException e){held=e.Message.Contains("saved hint");}
+                Check(held,"unscoped hint should not fall back to global discovery");
+            }
+        }finally{Hardware.Current=previousGpu;}
+        Console.WriteLine("PASS Helper dispatch checks proof, duplicate identity, other generators, launcher scope and late files");
+    }
+    internal static XDocument DispatchProfile(Game entry,string exe) {
+            var profile=new XElement("Profile",new XElement("Title","FrameDeck "+entry.AppId+" - "+entry.Name),
+                new XElement("Path",exe),new XElement("FrameGeneration","LSFG3"),new XElement("LSFG3Mode1","ADAPTIVE"),
+                new XElement("LSFG3Target","240"),new XElement("AutoScale",true));
+            var defaults=new XElement("Profile",new XElement("AutoScale",false));
+            var list=new XElement("GameProfiles",defaults,profile);
+            var doc=new XDocument(new XElement("Settings",list));
+        return doc;
+    }
     internal static void Run(){
         var now=DateTime.UtcNow;
         var session=new ScalingSession();
@@ -273,12 +393,10 @@ static class ScalingTests {
             g.Info.Tags.Add(2);g.Info.LaunchFiles.Add("Future.exe");
             g.Inspect(true);
             string file=Path.Combine(home,"settings.xml");
-            var profile=new XElement("Profile",new XElement("Title","FrameDeck "+entry.Id+" - "+entry.Name),
-                new XElement("Path",exe),new XElement("FrameGeneration","LSFG3"),new XElement("LSFG3Mode1","ADAPTIVE"),
-                new XElement("LSFG3Target","240"),new XElement("AutoScale",true));
-            var defaults=new XElement("Profile",new XElement("AutoScale",false));
-            var list=new XElement("GameProfiles",defaults,profile);
-            var doc=new XDocument(new XElement("Settings",list));
+        var doc=DispatchProfile(g,exe);
+        var list=doc.Root.Element("GameProfiles");
+        var defaults=list.Elements("Profile").First();
+        var profile=list.Elements("Profile").Last();
             Func<bool> ready=delegate{doc.Save(file);g.ReadProfile(new Lossless(file));return g.Scaling!=null&&g.Scaling.Ready;};
             Check(ready()&&g.Exe==null&&g.Scaling.File==exe&&g.Scaling.Target==240,"Steam manifest without learned EXE");
             var rule=new RuleAudit(g);
@@ -304,6 +422,14 @@ static class ScalingTests {
             g.Install=null;g.QueuedForScaling=queued;g.AutoScaleScope=true;
             g.Inspect(true);g.ReadProfile(new Lossless(file));
             Check(g.Scaling.ExternalOnly&&!g.Scaling.Ready&&!g.CanSelectExternal&&Compare.AppHint(new[]{g},"Future.exe")==g,"queued game can reuse saved Auto Scale only");
+            using(var pending=new ScalingTarget(g,g.Scaling,true)){
+                Check(new Lossless(file).MatchesHint(g,g.Scaling,pending),"queued selection verified");
+                pending.Verified();
+                Check(new Lossless(file).MatchesHint(g,g.Scaling),"unchanged queued update");
+                DiscoveryTests.Manifest(manifest,"16");
+                Check(!new Lossless(file).MatchesHint(g,g.Scaling),"queue transition needs a new hint");
+                ExpectScalingHold(pending,g,"queue changed during dispatch");
+            }
             g.Install=entry;g.QueuedForScaling=null;g.AutoScaleScope=false;
             DiscoveryTests.Manifest(manifest,"16");g.Inspect(true);Check(ready(),"ready after update");
             Console.WriteLine("PASS queued Steam update reuses existing external profile without authorizing changes");
@@ -328,6 +454,22 @@ static class ScalingTests {
             Check(!new Lossless(file).MatchesHint(g,g.Scaling),"reject stale target even without timestamp comparison");
             profile.SetElementValue("LSFG3Target","240");doc.Save(file);
             Check(new Lossless(file).MatchesHint(g,g.Scaling),"target restored");
+            var lateMod=Path.Combine(root,"optiscaler.ini");
+            File.WriteAllText(lateMod,"external");
+            Check(!new Lossless(file).MatchesHint(g,g.Scaling),"late generator invalidates renderer hint");
+            File.Delete(lateMod);
+            g.FGState=FgSetting.Saved;
+            Check(!new Lossless(file).MatchesHint(g,g.Scaling),"saved game FG blocks external hint");
+            g.FGState=FgSetting.Unchecked;
+            var stamp=File.GetLastWriteTimeUtc(exe);
+            File.Move(exe,exe+".prior");
+            try{
+                File.Copy(exe+".prior",exe);File.SetLastWriteTimeUtc(exe,stamp);
+                Check(!new Lossless(file).MatchesHint(g,g.Scaling),"same-time replacement invalidates renderer hint");
+            }finally{File.Delete(exe);File.Move(exe+".prior",exe);}
+            Check(new Lossless(file).MatchesHint(g,g.Scaling),"verified original renderer recovered");
+            DispatchChecks(g,file,lateMod);
+            Console.WriteLine("PASS Saved hints recheck queued state, concurrent generator and exact renderer file identity");
             Console.WriteLine("PASS fresh LSFG renderer hints reject changed targets without granting renderer proof");
             g.AutoScaleScope=false;
             g.Info.LaunchFiles[0]="Future.exe";

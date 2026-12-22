@@ -14,6 +14,14 @@ sealed class PostPlayGate {
     string locked,unreadable;
     int timingRetries;
     DateTime inventoryDue;
+    DateTime reviewedContent;
+    internal bool ReviewContent(string stamp,DateTime now) {
+        if(played || String.IsNullOrEmpty(stamp) || accepted!=stamp || pending!=null ||
+            reviewedContent==default(DateTime))return false;
+        if(now>=reviewedContent && now-reviewedContent<TimeSpan.FromSeconds(30))return false;
+        reviewedContent=now;
+        return true;
+    }
     // Only this page's selected game. Check names infrequently, then include
     // new files in BOTH stability samples until the full reader accepts them.
     // Arrays are replaced, never mutated, so a discarded Copy is harmless.
@@ -68,6 +76,7 @@ sealed class PostPlayGate {
             if(++timingRetries<=2){Failed(now);return;}
         }
         Complete(stamp);
+        reviewedContent=now;
     }
     internal bool Stable(string before,string after,bool started){
         if(!started&&before==after)return true;
@@ -199,8 +208,7 @@ sealed class PostPlay {
         cancel.ThrowIfCancellationRequested();
         if(verified){
             Verify(g);
-            if(result.Setting!=null&&!result.Setting.Same(GameFrameSettings.Capture(g)))
-                throw new IOException("Settings changed during refresh.");
+            if(result.Setting!=null)result.Setting.RequireSnapshot(GameFrameSettings.Capture(g));
         }
         return result;
     }
@@ -210,7 +218,20 @@ sealed class PostPlay {
         running=active();
         string stamp=running&&!force?"":Fingerprint(g,prior,timing,notice,gate,!force);
         token.ThrowIfCancellationRequested();
-        if(!gate.Due(stamp,running,force,DateTime.UtcNow))return null;
+        var now=DateTime.UtcNow;
+        if(!gate.Due(stamp,running,force,now)) {
+            // Metadata is a fast change hint. While the selected session is on
+            // screen, occasionally verify the parsed preference even if timestamps
+            // and file length stayed fixed. Skip the timing logs on a match.
+            if(running || prior==null || !gate.ReviewContent(stamp,now))return null;
+            token.ThrowIfCancellationRequested();
+            Verify(g);
+            var current=GameFrameSettings.Capture(g);
+            token.ThrowIfCancellationRequested();
+            running=active();
+            if(running){gate.Stable(stamp,stamp,true);return null;}
+            if(current.SameSnapshot(prior))return null;
+        }
         var data=Read(g,full,timing,true,token,!force&&gate.RetrySettingsOnly(stamp));
         token.ThrowIfCancellationRequested();
         if(running)return data; // Explicit live snapshot, still due after exit.
@@ -248,7 +269,7 @@ partial class Deck {
             var watch=steamWatch;
             long pass=0;
             var notice=watch==null||!automatic?null:watch.Notice(key,out pass);
-            if(notice==WatchNotice.BuildChanged){
+            if(WatchNotice.Invalidates(notice)){
                 if(!changedBuild){changedBuild=true;gate=new PostPlayGate();show(new PostPlay{Warning=notice.Detail});waiting(false);}
                 finished=request;return;
             }
@@ -271,7 +292,7 @@ partial class Deck {
                     if(IsDisposed||Disposing)return;
                     if(error!=null&&Game.DiskFault(error)){HaltMonitoring();return;}
                     if(!current()||prior!=g.Preference||watch!=steamWatch||request!=reading)return;
-                    if(watch!=null&&automatic&&watch.Notice(key)==WatchNotice.BuildChanged)return;
+                    if(watch!=null&&automatic&&WatchNotice.Invalidates(watch.Notice(key)))return;
                     finished=reading;gate=next;
                     due=DateTime.UtcNow.AddSeconds(error==null?4:12);
                     if(error!=null)data=new PostPlay{Warning=automatic?
@@ -279,7 +300,7 @@ partial class Deck {
                         "Couldn’t verify the session files. Check the installation and refresh."};
                     if(data!=null){
                         if(data.Setting!=null){
-                            if(!data.Setting.Same(prior)){
+                            if(!data.Setting.SameSnapshot(prior)){
                                 g.ShowPreference(data.Setting);
                                 PreferenceUpdated(g);
                             }

@@ -89,13 +89,59 @@ static class DiagnosticRules {
 // First sightings belong to one retained launch. Never infer helper ownership,
 // live capture or generated frames from process presence or a window class.
 sealed class LaunchEvidence {
-    internal readonly string Launch,Helper;
-    internal readonly bool Exited,Uncertain;
-    internal LaunchEvidence(string[] events,bool bound){
+    internal enum OpticalStep { Unknown, Requested, Process, Surface, Failed, Exited }
+    internal readonly OpticalStep Step;
+    internal bool Exited{get{return Step==OpticalStep.Exited;}}
+    internal const int HelperVersion=1;
+    // Evidence is historical. No step grants permission to launch or establishes capture.
+    static OpticalStep ReadHelper(string[] events,int renderer,int focus,int version){
+        if(version!=HelperVersion||focus<=renderer)return OpticalStep.Unknown;
+        int request=Array.IndexOf(events,"Helper requested");
+        int process=Array.IndexOf(events,"Helper process present");
+        int surface=Array.IndexOf(events,"Scaling window observed");
+        int error=Array.IndexOf(events,"Helper start failed");
+        int exit=Array.IndexOf(events,"Helper exited during startup");
+        if(exit>=0)return request>focus&&exit>request?OpticalStep.Exited:OpticalStep.Unknown;
+        if(error>=0&&(request<=focus||error<=request))return OpticalStep.Unknown;
+        if(process>=0&&process<=focus||surface>=0&&(process<=focus||surface<=process))return OpticalStep.Unknown;
+        switch(DiagnosticRules.Helper.Resolve(request>focus,process>focus,surface>focus,error>focus,true)){
+            case "REQUEST":return OpticalStep.Requested;
+            case "PROCESS":return OpticalStep.Process;
+            case "SURFACE":return OpticalStep.Surface;
+            case "FAILED":return OpticalStep.Failed;
+            default:return OpticalStep.Unknown;
+        }
+    }
+    internal string Helper{get{
+        switch(Step){
+            case OpticalStep.Requested:return "REQUEST";
+            case OpticalStep.Process:return "PROCESS";
+            case OpticalStep.Surface:return "SURFACE";
+            case OpticalStep.Failed:return "FAILED";
+            default:return "UNKNOWN";
+        }
+    }}
+    internal string OpticalNext{get{
+        if(Mismatch!=null)return Mismatch.Next;
+        if(Uncertain)return "Check the running executable in Game setup and reopen Output check. Launch observation is uncertain.";
+        switch(Step){
+            case OpticalStep.Exited:return "Check the startup message before opening Lossless Scaling again.";
+            case OpticalStep.Failed:return "Check the helper startup error before retrying.";
+            case OpticalStep.Requested:return "Check the tray for Lossless Scaling. A start request cannot confirm capture.";
+            case OpticalStep.Process:return "Check Auto Scale for this executable. A running helper cannot confirm capture.";
+            case OpticalStep.Surface:return "Compare both overlay counters during motion with one generator enabled. A window cannot verify generated FPS.";
+            default:return null;
+        }
+    }}
+    internal readonly string Launch;
+    internal readonly bool Uncertain;
+    internal readonly LaunchMismatch Mismatch;
+    internal LaunchEvidence(string[] events,bool bound,int helperVersion=HelperVersion){
+        Mismatch=LaunchMismatch.Find(events);
         int sent=Array.IndexOf(events,"Store dispatch");
         int returned=Array.IndexOf(events,"Store returned");
         int renderer=Array.IndexOf(events,"Renderer detected");
-        bool failed=Array.IndexOf(events,"Observation unavailable")>=0||
+        bool failed=Mismatch!=null||Array.IndexOf(events,"Observation unavailable")>=0||
             Array.IndexOf(events,"Process observation unavailable")>=0||
             Array.IndexOf(events,"Process ended or changed")>=0;
         bool dispatched=sent>=0&&returned>sent;
@@ -105,23 +151,11 @@ sealed class LaunchEvidence {
         int focus=Array.IndexOf(events,"Game in foreground");
         Launch=DiagnosticRules.Launch.Resolve(dispatched,attached,window>renderer&&attached,
             focus>renderer&&attached,Uncertain);
-        Helper="UNKNOWN";
-        if(!attached)return;
-        int request=Array.IndexOf(events,"Helper requested");
-        int process=Array.IndexOf(events,"Helper process present");
-        int surface=Array.IndexOf(events,"Scaling window observed");
-        int error=Array.IndexOf(events,"Helper start failed");
-        Exited=Array.IndexOf(events,"Helper exited during startup")>renderer;
-        if(Exited)return;
-        // A failure marker may also mean preflight failed. Only attribute it
-        // to a request seen earlier on this renderer.
-        if(error>=0&&(request<=renderer||error<=request))return;
-        if(surface>=0&&(process<=renderer||surface<=process))return;
-        Helper=DiagnosticRules.Helper.Resolve(request>renderer,process>renderer,surface>renderer,
-            error>renderer,true);
+        Step=attached?ReadHelper(events,renderer,focus,helperVersion):OpticalStep.Unknown;
     }
     internal string Stage {
         get {
+            if(Mismatch!=null)return Mismatch.Reason;
             switch(Launch){
                 case "FOCUSED":return "foreground window observed";
                 case "WINDOW":return "window observed";
@@ -134,11 +168,11 @@ sealed class LaunchEvidence {
     internal string HelperSummary {
         get {
             if(Exited)return "The helper exited during startup. Review its startup message before retrying.";
-            switch(Helper){
-                case "FAILED":return "A startup error followed the helper request. An exit was not confirmed.";
-                case "SURFACE":return "A scaling window was seen. Capture and generated FPS remain unknown.";
-                case "PROCESS":return "The helper was present. It may already have been running. Capture is unknown.";
-                case "REQUEST":return "The helper was requested. Startup and capture are unconfirmed.";
+            switch(Step){
+                case OpticalStep.Failed:return "A startup error followed the helper request. An exit was not confirmed.";
+                case OpticalStep.Surface:return "A scaling window was seen. Capture and generated FPS remain unknown.";
+                case OpticalStep.Process:return "The helper was present. It may already have been running. Capture is unknown.";
+                case OpticalStep.Requested:return "The helper was requested. Startup and capture are unconfirmed.";
                 default:return "";
             }
         }
@@ -146,11 +180,11 @@ sealed class LaunchEvidence {
     internal string HelperStatus {
         get {
             if(Exited)return "exit observed during startup";
-            switch(Helper){
-                case "FAILED":return "startup error after request";
-                case "REQUEST":return "start requested";
-                case "PROCESS":return "process observed";
-                case "SURFACE":return "scaling window observed";
+            switch(Step){
+                case OpticalStep.Failed:return "startup error after request";
+                case OpticalStep.Requested:return "start requested";
+                case OpticalStep.Process:return "process observed";
+                case OpticalStep.Surface:return "scaling window observed";
                 default:return "unknown";
             }
         }
@@ -191,52 +225,91 @@ sealed class CheckReport {
     internal readonly string Text;
     internal CheckReport(bool duplicate,bool incomplete,bool cached,bool hold,bool pending,
         bool saved,Selection selected,string timing,LaunchEvidence launch,bool conflict=false,
-        bool? sameWindow=null,bool manual=false,bool? playing=null,bool settingsConflict=false){
-        bool evidence=timing=="CURRENT"&&!duplicate&&!incomplete&&!cached&&!hold;
+        bool? sameWindow=null,bool manual=false,bool? playing=null,bool settingsConflict=false,EnhancementEvidence? paths=null,SourceDispute dispute=SourceDispute.None,OutputSample reviewed=null){
+        bool disputed=dispute!=SourceDispute.None&&!duplicate&&!incomplete&&!cached;
+            bool evidence=!disputed&&timing=="CURRENT"&&!duplicate&&!incomplete&&!cached&&!hold;
+        // Share only the fixed numeric fields of the exact reviewed Encore sample.
+        // No raw timing, filenames, identifiers, user text or inferred frame counts.
+        var ci=System.Globalization.CultureInfo.InvariantCulture;
+        if(reviewed!=null){
+            var now=DateTime.UtcNow;
+            evidence=evidence&&!pending&&saved&&!conflict&&!settingsConflict&&selected==Selection.Enhancement&&
+                reviewed.ValidReadings&&reviewed.End<=now&&!reviewed.Expired(now);
+            if(!evidence&&timing=="CURRENT")timing="UNKNOWN";
+            sameWindow=reviewed.SameWindow;
+        }
+        bool show=evidence&&reviewed!=null;
         bool? proof=evidence?(bool?)true:null;
         string id=DiagnosticRules.Identity.Resolve(proof,duplicate,proof,proof,proof);
         string install=id=="AMBIGUOUS"?"conflicting records":cached?"cached listing only":
             incomplete?"scan incomplete":id=="IDENTIFIED"?"matched for this check":"not verified";
         string setup=conflict?"possible generator overlap":hold?"on hold":pending?"waiting for checks":saved?"saved":"needs review";
-        string path=selected==Selection.External?"external optical-flow fallback":
+        string path=selected==Selection.External?
+        paths.HasValue&&paths.Value.Optical==EnhancementSignal.Saved?
+        "external optical-flow fallback (rule linked, in-game FG unverified)":"external optical-flow fallback (profile only)":
             selected==Selection.Native?"native NVIDIA DLSS FG requested":
             selected==Selection.Fallback?"optical-flow fallback requested":
             selected==Selection.InGame?"in-game option":selected==Selection.Enhancement?"enhancement profile":"unknown";
         string observation=launch==null?"unknown":launch.Stage;
         string helper=launch==null?"unknown":launch.HelperStatus;
-        string state=evidence?"matched sample at preview":timing=="EXPIRED"?"expired":
+        string state=disputed?"conflicting readings":evidence?"matched sample at preview":timing=="EXPIRED"?"expired":
             timing=="UNMATCHED"?"sample replaced":"no verified sample";
         string next=duplicate?"Resolve duplicate records and rescan.":cached||incomplete?"Check library access and refresh.":
             conflict?"Check both settings. Use one generator.":
             hold?"Review the hold before changing setup.":pending?"Wait for checks to finish.":!saved?"Review game setup.":
+            launch!=null&&launch.Mismatch!=null?launch.Mismatch.Next:
             launch!=null&&launch.Exited?"Review why the scaling helper exited.":
             launch!=null&&launch.Helper=="FAILED"?"Check the helper startup error.":
+            launch!=null&&(selected==Selection.External||selected==Selection.Fallback)&&launch.OpticalNext!=null?launch.OpticalNext:
             timing=="EXPIRED"||timing=="UNMATCHED"?"Reopen the check for fresh timing.":
             evidence&&sameWindow!=true?"Play in focus for 40 s. Reopen this check.":
-            evidence?"Compare matched game and output counters.":"Check in-game output with one generator.";
+            show?reviewed.NextCheck:evidence?"Compare matched game and output counters.":"Check in-game output with one generator.";
+            if(disputed)next=SessionSource.Explain(dispute);
         string advice=MeasurementEvidence.EditAdvice(manual,playing,proof,conflict||settingsConflict,false);
+        bool labels=paths.HasValue&&paths.Value.HasDetails&&!duplicate&&!incomplete&&!cached&&!hold&&!pending;
         Text=Align(new[]{
-            "FrameDeck diagnostic snapshot v2",
+            "FrameDeck diagnostic snapshot v3",
             "Install match    "+install,
             "Setup    "+setup,
             advice==null?null:"Editing    "+advice,
-            "Selected route    "+(saved&&!duplicate&&!incomplete&&!cached&&!hold?path:"unknown"),
+            "Selected route    "+(saved&&!pending&&!duplicate&&!incomplete&&!cached&&!hold?path:"unknown"),
+            labels?"NVIDIA DLSS FG    "+paths.Value.NativeLabel:null,
+            labels?"Optical flow (LSFG)    "+paths.Value.OpticalLabel:null,
             "Last launch    "+observation,
             "Scaling helper    "+helper,
             "Timing    "+state,
             evidence?"Rates    "+MeasurementEvidence.Windows(sameWindow):null,
+            show?"Source    Encore software timing at preview":null,
+            show?"Rendered average    "+reviewed.Base.ToString("F1",ci)+" FPS":null,
+            show?"Presentation median    "+reviewed.Presented.ToString("F1",ci)+" FPS":null,
+            show?"Rendered P99    "+reviewed.Tail.ToString("F1",ci)+" ms":null,
+            show?"Intervals >= 50 ms    "+reviewed.Hitches.ToString(ci):null,
+            show?"Software batches    "+reviewed.Batches.ToString(ci):null,
+            show?"Display output    unknown":null,
             "Generated FPS    unknown ("+MeasurementEvidence.MissingCounter()+")",
             "Input latency    unknown ("+MeasurementEvidence.MissingLatency()+")",
             "Next    "+next
         });
+    }
+    internal CheckReport(SessionComparison pair){
+        if(pair==null||!pair.Current)throw new InvalidOperationException("Session comparison expired.");
+        var lines=new System.Collections.Generic.List<string>{
+            "FrameDeck · Session comparison",pair.Context,
+            "Baseline · "+pair.Baseline,"Selected · "+pair.Selected,"",
+            "Metric            Baseline     Selected     Change"
+        };
+        foreach(var m in pair.Metrics)
+            lines.Add(m.Name.PadRight(18)+m.Before.PadRight(13)+m.After.PadRight(13)+m.Delta);
+        lines.Add("");lines.Add(pair.Next);lines.Add(pair.Limits.Replace("\n","\r\n"));
+        Text=String.Join("\r\n",lines.ToArray());
     }
     internal CheckReport(PerformanceRun run,DateTime now){
         var ci=System.Globalization.CultureInfo.InvariantCulture;
         var quality=run==null?SessionQuality.Invalid:run.Quality(now);
         bool valid=quality!=SessionQuality.Invalid;
         bool usable=quality==SessionQuality.Ready;
-        string stage=!valid?"invalid or future sample":quality==SessionQuality.Conflict?"conflicting counters":
-            quality==SessionQuality.Changed?"setup changed":!usable?"short observation":"matched historical readings";
+        string stage=!valid?"invalid or future sample":quality==SessionQuality.Conflict?(run.Counter?"conflicting counters":"conflicting timing sources"):
+            quality==SessionQuality.Changed?"setup changed or readings disagreed":!usable?"short observation":"session summary ready";
         var lines=new System.Collections.Generic.List<string>();
         lines.Add("FrameDeck session snapshot v1");
         lines.Add("Evidence    "+stage);
@@ -248,12 +321,13 @@ sealed class CheckReport {
             lines.Add("Mean game rate    "+run.Base.ToString("F1",ci)+" FPS");
             lines.Add((run.Counter?"Mean renderer rate    ":"Mean of presentation medians    ")+run.Output.ToString("F1",ci)+" FPS");
             if(!run.Counter)lines.Add("Mean window P99    "+run.Tail.ToString("F1",ci)+" ms");
+            if(!run.Counter)lines.Add("Windows    "+run.Windows.History);
         }
         lines.Add("Generated FPS, display output and latency    unknown");
         lines.Add("Generation    "+MeasurementEvidence.MissingCounter());
         lines.Add("Latency    "+MeasurementEvidence.MissingLatency());
         lines.Add("Next    "+(!valid?"Check the clock and collect new samples.":
-            quality==SessionQuality.Changed||quality==SessionQuality.Conflict?"Repeat with one unchanged setup.":
+            quality==SessionQuality.Conflict?run.ConflictAdvice:quality==SessionQuality.Changed?"Repeat with one unchanged setup.":
             !usable?"Collect three readings spanning at least one minute.":"Compare the same scene on another run."));
         Text=Align(lines.ToArray());
     }
@@ -284,7 +358,21 @@ sealed class CheckReport {
 }
 
 sealed class ReportPreview:FlowDialog {
-    internal ReportPreview(CheckReport report):base("Report preview","Local text file  /  No upload",610,570){
+    readonly Func<bool> verify;
+    readonly System.Windows.Controls.Button save;
+    bool expired;
+    internal bool Recheck(){
+        if(expired)return false;
+        if(verify==null||verify())return true;
+        expired=true;save.IsEnabled=false;
+        Body.Children.Clear();
+        Add(Card("Session changed"),TextLine("Go back and open Export again to preview the latest reading."));
+        Viewport.ScrollToTop();
+        return false;
+    }
+    internal ReportPreview(CheckReport report,Func<bool> current=null,bool watchSession=false):base("Report preview","Local text file  /  No upload",610,570){
+        if(watchSession&&current==null)throw new ArgumentNullException("current");
+        verify=watchSession?current:null;
         var card=Card("Exactly what will be saved");
         var body=Add(card,TextLine(report.Text,14,Bright));
         body.FontFamily=new System.Windows.Media.FontFamily("Consolas");
@@ -292,11 +380,15 @@ sealed class ReportPreview:FlowDialog {
         Space(card,12);
         Add(card,TextLine("Snapshot only. No title, paths, IDs, timestamps or raw logs. Choose a new file on a local drive.",13,Muted));
         var back=ActionButton(Footer,"Back",Close);
-        ActionButton(Footer,"Save text…",delegate{
+        save=ActionButton(Footer,"Save text…",delegate{
+            if(!Recheck())return;
+            if(!watchSession&&current!=null&&!current()){Close();return;}
             using(var picker=new Forms.SaveFileDialog{Title="Save a new local report",FileName="FrameDeck-report.txt",
                 Filter="Text file (*.txt)|*.txt",DefaultExt="txt",RestoreDirectory=true,
                 AddExtension=true,OverwritePrompt=false,DereferenceLinks=false}){
                 if(picker.ShowDialog(this)!=Forms.DialogResult.OK)return;
+                if(!Recheck())return;
+                if(!watchSession&&current!=null&&!current()){Close();return;}
                 try{report.SaveNew(picker.FileName);}
                 catch(Exception){
                     Notice(this,"Could not save report","Use a new file name in a writable local folder. Existing files are never replaced. A failed write can leave an incomplete file.");
@@ -307,5 +399,11 @@ sealed class ReportPreview:FlowDialog {
             }
         },true);
         Shown+=delegate{back.Focus();};
+        if(watchSession){
+            var clock=new Forms.Timer{Interval=750};
+            clock.Tick+=delegate{if(!Recheck())clock.Stop();};
+            Shown+=delegate{if(Recheck())clock.Start();};
+            Disposed+=delegate{clock.Dispose();};
+        }
     }
 }

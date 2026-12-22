@@ -7,6 +7,52 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml;
 
+// One short-lived inventory. Missing paths are normal, access errors are not.
+// Check ancestors before descending, including on a missing final component.
+internal sealed class SettingsPathProbe {
+    [System.Runtime.InteropServices.DllImport("kernel32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode,
+        ExactSpelling=true,SetLastError=true)]
+    static extern uint GetFileAttributesW(string path);
+    readonly HashSet<string> directories=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    internal static bool Accept(uint value,int error,bool folder,bool root) {
+        if(value==UInt32.MaxValue) {
+            if(!root && (error==2 || error==3))return false;
+            throw new IOException("Could not verify a graphics settings location. Check access and reconnect missing drives. Windows error "+error+".",
+                unchecked((int)0x80070000)|error);
+        }
+        var flags=(FileAttributes)value;
+        if((flags&(FileAttributes.Offline|FileAttributes.ReparsePoint))!=0 ||
+            ((flags&FileAttributes.Directory)!=0)!=folder)
+            throw new IOException("A graphics settings location is linked, offline or the wrong type. Check the folder and rescan with F5.");
+        return true;
+    }
+    static bool Attribute(string path,bool folder,bool root) {
+        uint flags=GetFileAttributesW(path);
+        int error=flags==UInt32.MaxValue?System.Runtime.InteropServices.Marshal.GetLastWin32Error():0;
+        return Accept(flags,error,folder,root);
+    }
+    static string Local(string path) {
+        if(String.IsNullOrEmpty(path) || path.Length<3 || path[1]!=':' || path[2]!=Path.DirectorySeparatorChar ||
+            path.Length>=260 || !String.Equals(Path.GetFullPath(path),path,StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Cannot verify the graphics settings path. Check its location and rescan with F5.");
+        return path;
+    }
+    bool Walk(string path) {
+        if(directories.Contains(path))return true;
+        string parent=Path.GetDirectoryName(path);
+        if(parent!=null && !Walk(parent))return false;
+        if(!Attribute(path,true,parent==null))return false;
+        directories.Add(path);
+        return true;
+    }
+    internal bool Folder(string path) { return Walk(Local(path)); }
+    internal bool FilePresent(string path) {
+        string parent=Path.GetDirectoryName(Local(path));
+        if(parent==null)throw new IOException("Expected a graphics settings file, not a drive.");
+        return Walk(parent) && Attribute(path,false,false);
+    }
+}
+
 // Write only user preferences. Project defaults are read-only evidence.
 static partial class GraphicsSwitch {
     const string DisabledSR="DLSS is explicitly disabled. Upscaling choice preserved.";
@@ -44,8 +90,9 @@ static partial class GraphicsSwitch {
                 foreach(string name in titles)yield return Path.Combine(parent,name);
     }
     static IEnumerable<string> Folders(Game g){
+        var paths=new SettingsPathProbe();
         foreach(string root in Roots(g).Distinct(StringComparer.OrdinalIgnoreCase)){
-            if(!Directory.Exists(root))continue;
+            if(!paths.Folder(root))continue;
             Game.CheckPath(root);
             foreach(string sub in subfolders)yield return Path.Combine(root,sub);
         }
@@ -71,8 +118,9 @@ static partial class GraphicsSwitch {
     }
     internal static IEnumerable<string> Files(IEnumerable<string> folders,int budget=Int32.MaxValue,Action<string> visit=null){
         int count=0;
+        var paths=new SettingsPathProbe();
         foreach(string dir in folders.Distinct(StringComparer.OrdinalIgnoreCase)){
-            if(!Directory.Exists(dir))continue;
+            if(!paths.Folder(dir))continue;
             Game.CheckPath(dir);
             foreach(string file in Directory.EnumerateFiles(dir)){
                 if(--budget<0)throw new ProbeLimit();
@@ -283,6 +331,35 @@ static partial class GraphicsSwitch {
         if(prior==null||prior.Key!=entry.Key||prior.Section!=entry.Section||prior.Enabled||prior.On!=entry.Before||prior.Problem!="")
             throw new IOException("Graphics backup no longer matches. Manual edits preserved.");
         return prior.Before;
+    }
+    // A preview describes the same token or addition the writer will restore.
+    // Paths and text are local inputs only. The receipt never goes in a report.
+    internal static string RestoreDetail(MatchFile entry,string id,out string receipt){
+        if(!CanRestore(entry,id))throw new IOException("No matching FrameDeck edit remains. Settings preserved.");
+        string file=Backup(entry,id);
+        bool bom;
+        if(Read(entry.Path,out bom)!=entry.Text)throw new IOException("Settings changed. Review undo again.");
+        string target=TrialOutput.Digest(entry.Path,SettingsSweep.Identity(entry.Path),entry.Text,bom.ToString(),
+            entry.Section,entry.Key,entry.Before,entry.ReaderIssue,String.Join("\n",entry.Inputs??new string[0]));
+        string label=entry.Key+"   "+entry.Before+" → ";
+        if(!Added(entry,id)){
+            string text=Read(file,out bom);
+            receipt=TrialOutput.Digest(target,file,SettingsSweep.Identity(file),text,bom.ToString());
+            return label+PreviousToken(entry,text);
+        }
+        bool create=Game.Exists(file+".created");
+        string backup=AddedBackup(entry,id,create);
+        string record=file+(Game.Exists(file+".pending")?".pending":".receipt");
+        string original=Read(backup,out bom);
+        bool mark;
+        string proof=Read(record,out mark);
+        if(proof!=Binding(entry,id,create,original,bom,proof))throw new IOException("The saved receipt changed. Review undo again.");
+        string after=BeforeAddition(entry,create,original);
+        receipt=TrialOutput.Digest(target,backup,SettingsSweep.Identity(backup),original,bom.ToString(),
+            record,SettingsSweep.Identity(record),proof,mark.ToString(),after);
+        return label+"remove the added override"+
+            (create&&after==""?"\nMove the empty FrameDeck-created file aside.":"")+
+            "\nThe game will choose its default. Check the result in game before using another generator.";
     }
     internal static bool Write(MatchFile entry,string id,bool restore,Action recheck){
         if(entry.Key==null||entry.Problem!=""||entry.Enabled!=restore||!restore&&entry.ReaderIssue!="")return false;

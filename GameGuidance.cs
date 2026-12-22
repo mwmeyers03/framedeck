@@ -17,6 +17,10 @@ partial class Deck {
     static GameGuidance Guidance(SetupResult row,bool pending=false){
         if(row==null)return null;
         var g=row.Game;
+        if(row.Finding==SetupFinding.StoreConflict)return new GameGuidance(1,"Check launcher folders",row.Detail,
+            "Play and automatic setup are on hold.","Conflicting registrations","Check store registrations");
+        if(row.Finding==SetupFinding.StoreChanged)return new GameGuidance(1,"Rescan library",row.Detail,
+            "Play is paused until the installation is verified again.","Registration mismatch","Store registration changed");
         if(g==null||g.BrowseOnly||g.Desktop||row.Finding==SetupFinding.Stale||row.Finding==SetupFinding.Pending)return null;
         if(g.RecompListing&&g.Deferred)return new GameGuidance(2,"Review location",
             "The launcher lists a shared or unmanaged folder.",
@@ -26,6 +30,8 @@ partial class Deck {
         if(g.Ambiguous&&g.Info!=null&&g.Info.DuplicateRecord)
             return new GameGuidance(1,"Check Steam library","Steam lists more than one launch record for this game.",
                 "Wait for Steam to finish updating, then rescan. Automatic changes are on hold.","Conflicting records","Steam records conflict");
+        if(g.Gap!=null&&!g.Ambiguous)
+            return new GameGuidance(1,g.Gap.Action,g.Gap.Reason,g.Gap.Next,"Incomplete scan",g.Gap.Title);
         if(g.Ambiguous||g.Incomplete||g.ReviewLaunch||g.RecompCrash||g.RecompListing)
             return new GameGuidance(1,g.Ambiguous?"Identify install":"Review game files",
                 g.Ambiguous?"The game path is ambiguous.":g.Incomplete?"The scan could not read every file.":row.Detail,
@@ -33,9 +39,24 @@ partial class Deck {
         if(row.Finding==SetupFinding.Conflict)
             return new GameGuidance(1,"Choose one generator",row.Detail,
                 "Review both paths to avoid stacking generators. Active output is unknown.","Settings conflict");
+        if(g.Scaling!=null&&g.Scaling.AutomaticRisk)
+            return new GameGuidance(1,"Review Auto Scale",row.Detail,
+                "Direct launch is on hold. Check the default and game profiles, then press F5.","Automatic rule needs review");
+        if(row.Finding==SetupFinding.RecoveryHeld)
+            return new GameGuidance(1,"Review Game setup",row.Detail,
+                "Check for another generator before restoring a rule. Active output is unknown.","Restore held","Switch interrupted");
         // Avoid asking to overturn a choice, duplicate an active repair or
         // sell verification of a saved profile as a performance improvement.
         if(g.ManualStatus!=""||g.TuningPaused||g.FGEditsPaused||g.FGState==FgSetting.Preserved||pending)return null;
+        if(row.Finding==SetupFinding.AutomaticHold)
+            return g.SetupBlocked==Game.SetupBlock.LargeFile?
+                new GameGuidance(2,"Review manually",row.Detail,
+                    "Open Game setup to review the executable. Output remains unknown.","Last setup check","Manual review needed"):
+                new GameGuidance(1,"Rescan library",row.Detail,
+                    "Let any update finish, then press F5 before changing settings.","Last setup check","Executable changed");
+        if(row.Finding==SetupFinding.ProfileDeferred)
+            return new GameGuidance(2,"Rescan after exit",row.Detail,
+                "When you finish playing, exit Lossless Scaling from the tray and press F5.","Last check","Helper was open");
         if(row.Finding==SetupFinding.Unreadable)
             return new GameGuidance(2,"Check file access",row.Detail,"Close the game and retry before changing settings.","Read failed","Settings unreadable");
         if(row.Finding==SetupFinding.CheckInGame)
@@ -63,7 +84,7 @@ partial class Deck {
         if(g.SavedChoice==ScalingChoice.PreferGame&&g.Scaling==null)return "In-game controls  ·  Manual";
         if(row.Group!=SetupGroup.Configured)return row.Title;
         switch(RouteFor(row)){
-            case Coverage.External:return "LSFG  ·  Optical flow";
+            case Coverage.External:return row.ProfileOnly?"LSFG profile only":"LSFG  ·  Optical flow";
             case Coverage.Encore:return "Encore  ·  FG saved";
             case Coverage.InGame:return g.Recomp?"Built-in FG selected":"Native DLSS FG saved";
             default:return row.Title;

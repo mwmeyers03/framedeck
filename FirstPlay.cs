@@ -20,16 +20,18 @@ partial class Deck {
     void FinishFirstPlay(){
         var first=firstPlay;
         if(first==null)return;
+        long transfer=System.Diagnostics.Stopwatch.GetTimestamp();
         bool focus=first.ContainsFocus;
         int at=first.Query.SelectionStart,length=first.Query.SelectionLength;
         homeQuery=first.Query.Text;
         firstPlay=null;
-        InitializeStudio();
+        InitializeStudio(first.Progress);
         BusyState(true);
         Controls.Remove(first);first.Dispose();
         if(focus&&homeSearch!=null&&Visible&&Form.ActiveForm==this){
             homeSearch.Focus();homeSearch.Select(Math.Min(at,homeQuery.Length),length);
         }
+        first.Progress.InterfaceHandoff(transfer,System.Diagnostics.Stopwatch.GetTimestamp());
     }
     sealed class FirstPlay : Panel {
         static GraphicsPath Round(Rectangle box,int radius){
@@ -42,6 +44,7 @@ partial class Deck {
             path.CloseFigure();return path;
         }
         sealed class OfferButton : Button {
+            internal string FilterLabel;
             bool hot;
             protected override void OnMouseEnter(EventArgs e){hot=true;Invalidate();base.OnMouseEnter(e);}
             protected override void OnMouseLeave(EventArgs e){hot=false;Invalidate();base.OnMouseLeave(e);}
@@ -57,13 +60,34 @@ partial class Deck {
                 var flags=TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|
                     TextFormatFlags.NoPrefix|TextFormatFlags.EndEllipsis;
                 TextRenderer.DrawText(g,Text,Font,new Rectangle(15,5,Width-30,Height/2),Color.White,flags);
-                TextRenderer.DrawText(g,"▶   Check & play",Parent.Font,new Rectangle(15,Height/2-3,Width-30,Height/2-4),accent,flags);
+                TextRenderer.DrawText(g,FilterLabel??"▶   Check & play",Parent.Font,new Rectangle(15,Height/2-3,Width-30,Height/2-4),FilterLabel==null?accent:Dim,flags);
             }
         }
         readonly Deck owner;
         readonly ScanRun scan;
+        internal ScanRun Progress { get { return scan; } }
+        readonly TitleFilter filter=new TitleFilter();
+        bool queued;
+        internal int Indexed { get { return filter.Count; } }
+        int suggestionCount;
+        internal void ObserveControls() {
+            queued=false;
+            if(IsDisposed||owner.firstPlay!=this||!owner.PlayWindowReady()||!Query.CanFocus||Query.ReadOnly)return;
+            bool offer=owner.busy&&owner.activeScan==scan&&offered!=null&&scan.Read().Choices==offered&&
+                buttons.Any(b=>b.CanFocus&&b.Tag is ScanRun.StartTitle&&offered.Contains((ScanRun.StartTitle)b.Tag));
+            bool filterReady=suggestionCount>0&&CurrentFilters(scan.Read())&&
+                filters.Any(b=>b!=null&&b.CanFocus&&b.Enabled);
+            scan.ControlsReady(System.Diagnostics.Stopwatch.GetTimestamp(),offer,filterReady);
+        }
         readonly Timer tick=new Timer{Interval=32};
         readonly Button[] buttons=new Button[6];
+        // A title filter never becomes a launch button. In particular a click
+        // started on cached text cannot finish on a newly arrived Steam offer.
+        readonly OfferButton[] filters=new OfferButton[6];
+        bool canFilter,previous;
+        internal Button FirstResult {
+            get {return buttons[0].Enabled?buttons[0]:filters[0]!=null&&filters[0].Enabled?filters[0]:null;}
+        }
         readonly Button cancel=new Button();
         readonly Label activity=new Label(),hint=new Label(),title=new Label(),brand=new Label();
         internal readonly TextBox Query=new TextBox();
@@ -92,7 +116,8 @@ partial class Deck {
             Query.KeyDown+=delegate(object o,KeyEventArgs e){
                 if(e.KeyCode==Keys.Down||e.KeyCode==Keys.Enter){
                     e.SuppressKeyPress=true;
-                    if(buttons[0].Enabled)buttons[0].Focus();
+                    var result=FirstResult;
+                    if(result!=null)result.Focus();
                 }else if(e.KeyCode==Keys.Escape){Query.Clear();e.SuppressKeyPress=true;}
             };
             for(int n=0;n<buttons.Length;n++){
@@ -133,11 +158,15 @@ partial class Deck {
                 if(owner.firstPlay!=this)return;
             }
             UpdateOffers(false);
+            if(!queued&&IsHandleCreated&&scan.NeedsObservation(offered!=null&&Count>0,suggestionCount>0)) {
+                queued=true;
+                BeginInvoke(new Action(ObserveControls));
+            }
             if(!started||owner.checkingLaunch||MouseButtons!=MouseButtons.None)return;
             // Keep keyboard and pointer input on one target. Normal Play
             // takes over promptly once the scan closes or input settles.
             if(owner.busy&&!owner.diskStopped&&
-                (age.ElapsedMilliseconds<650||quiet.ElapsedMilliseconds<300||buttons.Any(b=>b.Focused)))return;
+                (age.ElapsedMilliseconds<650||quiet.ElapsedMilliseconds<300||buttons.Any(b=>b.Focused)||filters.Any(b=>b!=null&&b.Focused)))return;
             owner.FinishFirstPlay();
         }
         internal void Checking(bool checking){
@@ -150,23 +179,91 @@ partial class Deck {
             message=String.IsNullOrEmpty(value)?null:value;
             activity.Text=message??"";
         }
+        bool CanFilter(ScanRun.Status status){
+            return owner.firstPlay==this&&!owner.diskStopped&&!owner.checkingLaunch&&!status.PreviewFailed&&
+                (owner.activeScan==scan||(owner.activeScan==null&&owner.startupCatalog!=null&&owner.startupCatalog.Progress==scan));
+        }
+
+        bool CurrentFilters(ScanRun.Status status){
+            return canFilter&&CanFilter(status)&&status.Names==names&&status.Cached==cache&&
+                status.Previous==previous&&status.Choices==offered;
+        }
+
+        internal void FilterTitle(Button b){
+            if(IsDisposed||b==null||!b.Enabled||!filters.Any(slot=>slot==b)||b.Text.Length==0||b.Text.Length>Query.MaxLength)return;
+            if(!CurrentFilters(scan.Read()))return;
+            string text=b.Text;
+            Query.Focus();
+            Query.Text=text;
+            Query.Select(text.Length,0);
+            quiet.Restart();
+        }
+
+        void FilterSlot(int slot,string name,bool cached){
+            var b=filters[slot];
+            if(b==null){
+                if(name==null)return;
+                b=filters[slot]=new OfferButton{FlatStyle=FlatStyle.Flat,Font=medium,Cursor=Cursors.Hand,
+                    UseMnemonic=false,TabIndex=slot+1,Visible=false,Enabled=false};
+                b.Click+=delegate{FilterTitle(b);};
+                b.GotFocus+=delegate{quiet.Restart();};
+                b.Bounds=buttons[slot].Bounds;
+                Controls.Add(b);
+            }
+            string label=cached?"Cached · filter only":"Found · filter only";
+            if(name==null&&!b.Enabled)return;
+            if(name!=null&&b.Enabled&&b.Text==name&&b.FilterLabel==label)return;
+            if(b.Capture)b.Capture=false;
+            if(b.Focused)Query.Focus();
+            b.FilterLabel=label;
+            b.Text=name??"";
+            b.AccessibleName=name==null?"":(cached?"Filter cached title ":"Filter incoming title ")+name;
+            b.AccessibleDescription="Search only. Wait for a fresh check to play.";
+            b.Enabled=b.Visible=name!=null;
+            b.Invalidate();
+        }
+
+        int ShowFilters(ScanRun.StartTitle[] live,string[] found,Terms terms){
+            int slot=live.Length;
+            if(slot==buttons.Length)return 0;
+            if(canFilter&&(found.Length!=0||cache.Length!=0)){
+                var used=new System.Collections.Generic.HashSet<string>(live.Select(g=>g.Name),StringComparer.CurrentCultureIgnoreCase);
+                for(int source=0;source<2&&slot<buttons.Length;source++){
+                    bool cached=source==1;
+                    foreach(var name in cached?cache:found){
+                        if(String.IsNullOrWhiteSpace(name)||name.Length>Query.MaxLength||used.Contains(name)||name.Any(Char.IsControl)||
+                            (cached&&terms.Raw.Length!=0&&!filter.Matches(name,terms)))continue;
+                        used.Add(name);
+                        FilterSlot(slot++,name,cached||previous);
+                        if(slot==buttons.Length)break;
+                    }
+                }
+            }
+            for(int i=slot;i<buttons.Length;i++)FilterSlot(i,null,false);
+            return slot-live.Length;
+        }
+
         internal void UpdateOffers(bool force){
             var status=scan.Read();
             bool enabled=owner.busy&&!owner.checkingLaunch&&!owner.diskStopped&&owner.activeScan==scan;
             if(message==null)
                 activity.Text=status.Stage+"    ·    "+status.Elapsed+(status.Total>0?"    ·    "+status.Done+" / "+status.Total:"");
-            if(!force&&names==status.Names&&cache==status.Cached&&offered==status.Choices&&ready==enabled)return;
-            var prior=offered;
+            bool searchable=CanFilter(status);
+            if(!force&&names==status.Names&&cache==status.Cached&&offered==status.Choices&&ready==enabled&&searchable==canFilter&&previous==status.Previous)return;
             names=status.Names;cache=status.Cached;offered=status.Choices;ready=enabled;
-            if(prior!=offered&&buttons.Any(b=>b.Focused))Query.Focus();
+            canFilter=searchable;previous=status.Previous;
             var terms=new Terms(Query.Text);
-            var titles=names.Length>0?names:cache;
-            var found=terms.Raw.Length==0?titles:titles.Where(n=>new SearchKey(n).Matches(terms)).ToArray();
+            var titles=names;
+            var found=terms.Raw.Length==0?titles:titles.Where(n=>filter.Matches(n,terms)).ToArray();
             var rows=enabled&&offered!=null&&names.Length>0?EarlyChoices(offered,found,terms,owner.shelf):new ScanRun.StartTitle[0];
-            if(buttons.Any(b=>b.Capture))foreach(var b in buttons)b.Capture=false;
+            // Keep focus and mouse capture only for the same offer in the same slot.
             for(int i=0;i<buttons.Length;i++){
                 var b=buttons[i];
                 var pick=i<rows.Length?rows[i]:null;
+                if(pick!=null&&filters[i]!=null&&filters[i].Enabled)FilterSlot(i,null,false);
+                if(b.Tag==pick&&pick!=null)continue;
+                if(b.Capture)b.Capture=false;
+                if(b.Focused)Query.Focus();
                 b.Tag=pick;
                 if(pick!=null){
                     b.Text=pick.Name;
@@ -174,10 +271,16 @@ partial class Deck {
                 }
                 b.Enabled=b.Visible=pick!=null;
             }
-            if(owner.checkingLaunch){hint.Text="Rechecking this installation and its settings. Esc cancels.";return;}
+            suggestionCount=ShowFilters(rows,found,terms);
+            if(owner.checkingLaunch){
+                hint.Text=owner.launchCheck.Cancelled?"Cancelled. Keep searching while the check stops.":
+                    "Rechecking this installation and its settings. Esc cancels.";
+                return;
+            }
             hint.Text=rows.Length>0?"Steam    /    Check & play     ·     ↓ selects a result     ·     More stores are loading":
-                found.Length>0?(names.Length==0?"Cached names only    /    Waiting for a fresh check":"Checking titles")+"    ·    "+String.Join("   /   ",found.Take(3)):
-                Query.Text.Length==0?"Search games now    ·    Checking the library":"No matches yet    ·    Other stores may still be loading";
+                suggestionCount>0?"↓ selects a title    ·    Filter only until the installation is checked":
+                status.PreviewFailed?"Early results unavailable    ·    Waiting for the library":
+                Query.Text.Length==0?"Search games now    ·    Checking the library":"No matches yet    ·    More stores may still load";
         }
         internal void Choose(Button b){
             var pick=b.Tag as ScanRun.StartTitle;
@@ -185,10 +288,31 @@ partial class Deck {
                 !offered.Contains(pick)||!buttons.Contains(b))return;
             owner.StartSelected(scan,pick);
         }
+        // Directional navigation follows the three columns, including rows
+        // that mix fresh Steam checks and labels from other stores.
+        internal Control MoveResult(Button current,Keys key){
+            if(current==null||!current.Enabled)return null;
+            int slot=Array.IndexOf(buttons,current);
+            if(slot<0)slot=Array.FindIndex(filters,b=>b==current);
+            if(slot<0)return null;
+            if(key==Keys.Up&&slot<3)return Query;
+            int next=key==Keys.Up?slot-3:key==Keys.Down?slot+3:
+                key==Keys.Left?slot-1:key==Keys.Right?slot+1:slot;
+            if(next<0||next>=buttons.Length)return current;
+            if(buttons[next].Enabled)return buttons[next];
+            if(filters[next]!=null&&filters[next].Enabled)return filters[next];
+            return current;
+        }
+
         protected override bool ProcessCmdKey(ref Message msg,Keys key){
             if(key==Keys.Escape&&owner.checkingLaunch){owner.CancelLaunch();return true;}
             if(key==(Keys.Control|Keys.F)||key==Keys.Escape){
                 Query.Focus();Query.SelectAll();if(key==Keys.Escape)Query.Clear();return true;
+            }
+            if(key==Keys.Left||key==Keys.Right||key==Keys.Up||key==Keys.Down){
+                var focused=buttons.FirstOrDefault(b=>b.Focused)??filters.FirstOrDefault(b=>b!=null&&b.Focused);
+                var next=MoveResult(focused,key);
+                if(next!=null){next.Focus();return true;}
             }
             return base.ProcessCmdKey(ref msg,key);
         }
@@ -205,8 +329,10 @@ partial class Deck {
             y+=unit*2+12;
             hint.SetBounds(left,y,width,unit+6);y+=unit+16;
             int col=(width-24)/3;
-            for(int i=0;i<buttons.Length;i++)
+            for(int i=0;i<buttons.Length;i++){
                 buttons[i].SetBounds(left+i%3*(col+12),y+i/3*(unit*3+12),col,unit*3);
+                if(filters[i]!=null)filters[i].Bounds=buttons[i].Bounds;
+            }
             y+=unit*6+24;
             activity.SetBounds(left,y,width-148,unit+12);cancel.Location=new Point(left+width-135,y);
         }
@@ -224,6 +350,25 @@ partial class Deck {
             if(disposing){tick.Dispose();heading.Dispose();medium.Dispose();}
             base.Dispose(disposing);
         }
+    }
+    // Only text normalization survives a query change. Never cache launch eligibility.
+    sealed class TitleFilter {
+        readonly System.Collections.Generic.Dictionary<string,SearchKey> keys=
+            new System.Collections.Generic.Dictionary<string,SearchKey>(StringComparer.Ordinal);
+        internal int Count { get { return keys.Count; } }
+        internal bool Matches(string name,Terms terms) {
+            SearchKey key;
+            if(!keys.TryGetValue(name,out key))keys[name]=key=new SearchKey(name);
+            return key.Matches(terms);
+        }
+    }
+    bool PlayWindowReady() {
+        return !IsDisposed&&!Disposing&&IsHandleCreated&&Visible&&Enabled&&WindowState!=FormWindowState.Minimized&&
+            page==PlayPage&&!checkingLaunch&&!diskStopped;
+    }
+    bool SearchReady(System.Windows.Controls.TextBox field) {
+        return PlayWindowReady()&&field!=null&&field==homeSearch&&field.IsVisible&&field.IsEnabled&&
+            !field.IsReadOnly&&field.Focusable&&field.IsHitTestVisible;
     }
     static ScanRun.StartTitle[] EarlyChoices(ScanRun.StartTitle[] choices,System.Collections.Generic.IEnumerable<string> names,Terms terms,PlayShelf shelf){
         var matching=new System.Collections.Generic.HashSet<string>(names,StringComparer.Ordinal);

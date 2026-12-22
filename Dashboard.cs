@@ -85,15 +85,17 @@ sealed class SessionChart {
         int worst=(int)Math.Ceiling(sorted.Length/100.0);
         if(scene!=null&&(prev-total<scene.FromMs-200||Math.Abs(prev-scene.ToMs)>150||frames.Any(x=>x.Factor!=scene.Factor)))return null;
         var chart=new SessionChart{Worst=sorted[0],Hitches=sorted.Count(x=>x>=50),Min=frames.Min(x=>x.Factor),Max=frames.Max(x=>x.Factor),Real=1000*frames.Count/total,Estimated=1000*frames.Sum(x=>x.Factor)/total,Tail=sorted[worst-1],Low=1000/sorted.Take(worst).Average()};
-        chart.firstFrameStart=prev-total;
+        var clock=new SessionHistory.FrameClock();
         chart.lastFrameEnd=prev;
         double elapsed=0;int count=0,rendered=0;
         foreach(var pair in frames){
+            if(!clock.Accept(pair,false))return null;
             elapsed+=pair.Ms;count+=pair.Factor;rendered++;
             if(elapsed<490)continue;
             chart.Values.Add(count*1000/elapsed);chart.Rendered.Add(rendered*1000/elapsed);
             count=rendered=0;elapsed=0;
         }
+        chart.firstFrameStart=clock.Start;
         return chart;
     }
 }
@@ -142,7 +144,7 @@ partial class Deck {
     StackPanel below,heroSlot;
     Game profile;
     Action updatePage;
-    TextBlock statusBadge;
+
     bool isLive;
     static Brush Gradient(string a,string b){return new LinearGradientBrush(((SolidColorBrush)InkBrush(a)).Color,((SolidColorBrush)InkBrush(b)).Color,0);}
     static Border Chip(string text,Brush foreground,Brush bg=null){
@@ -169,6 +171,7 @@ partial class Deck {
         refreshInstallationHeader=null;
         updatePicker=null;playButton=null;pickerNote=null;
         var g=Selected;
+        if(historyVisit!=null&&historyVisit.Game!=g)EndHistoryVisit();
         if(profile!=g||reset)Get<ScrollViewer>("sheet").ScrollToTop();
         if(profile!=g)CancelReads(g);
         profile=g;body.Children.Clear();updatePage=null;refreshLog=null;
@@ -255,6 +258,11 @@ partial class Deck {
             setup.Margin=new Thickness(0,2,9,2);setup.MinHeight=40;
             actions.Margin=new Thickness(0,compact?7:17,0,0);
         }
+        if(!busy&&(section==0||section==SetupTab)){
+            AddSessionLink(actions,g);
+            AddShowInPlay(actions,g,false,()=>page==0&&Selected==g&&profile==g&&
+                heroSlot!=null&&heroSlot.IsAncestorOf(actions));
+        }
         if(section==SetupTab){
             var tabs=TabStrip(heroSlot);
             PageLink(Put(tabs,Btn("Overview","\uE80F",()=>ChooseGameTab(0))),false);
@@ -272,6 +280,7 @@ partial class Deck {
             if(!g.HasEncore&&RuntimeSet.Active(g))Put(actions,Btn("Restore originals",null,()=>RestoreRuntime(false),true));
             else if(benchmark.Enabled&&Package.Managed(g))Put(actions,Btn("Recover trial",null,()=>RunBenchmark(null,null),true));
         }
+        AttachHistoryReturn();
         // Reserve the strongest color for the launch action, even when setup is also available.
         if(GamePlay.Route(g)!=null||LaunchPadApps.Picker(g)!=null){
             foreach(Button action in actions.Children.Cast<Button>().Skip(1)){
@@ -352,7 +361,7 @@ partial class Deck {
         updatePage=delegate{
             if(Selected!=g||g.Scaling==null)return;
             var link=g.Scaling;
-            var last=Latest(g);
+            var prior=Latest(g);
             var file=System.IO.Path.GetFileName(link.File);
             line.Text=(link.Target==0?"SAVED PROFILE":(link.Shared?"SHARED   /   ":"ADAPTIVE   /   ")+link.Target+" FPS TARGET")+(file==null?"":"     ·     "+file);
             line.ToolTip=link.File;
@@ -360,16 +369,18 @@ partial class Deck {
             if(choice==ScalingChoice.PreferExternal)line.Text+="   ·   KEEP LSFG";
             Game helper;
             string exe=HelperFile(games,out helper);
-            bool running=HelperRunning(exe);
+            var presence=ProbeHelper(exe);
             string issue;
             try{issue=StartupIssue(g,exe==null?null:helper,choice);}
             catch(Exception ex){
                 if(Game.DiskFault(ex))HaltMonitoring();
                 issue="Couldn’t verify automatic startup. Check Game watch and the saved profile.";
             }
-            bool recent=last!=null&&(DateTime.UtcNow-last.Seen).TotalSeconds<6;
-            var status=ScalingStatus.Describe(link,issue,running,recent?last:null,DateTime.UtcNow);
-            state.Foreground=status.Warning?Amber:running?Green:White;
+            var now=DateTime.UtcNow;
+            var recent=RecentScaling(g,now);
+            if(recent!=null&&now-recent.Seen>=TimeSpan.FromSeconds(6))recent=null;
+            var status=ScalingStatus.Dashboard(link,issue,presence,recent,prior!=null&&prior.Consumed,now);
+            state.Foreground=status.Warning?Amber:presence==HelperPresence.Present?Green:White;
             state.Text=status.Title;hint.Text=status.Detail;
         };
         updatePage();
@@ -531,6 +542,54 @@ partial class Deck {
             ShowPart(range,true);ShowPart(graph,true);ShowPart(empty,false);
         }
     }
+    // A multiplied frame-time estimate is never used as an observed presentation rate.
+    Action<TimingPreview,bool,bool,string> RatePanel(StackPanel performance,bool expanded){
+        var hitches=Txt("",12,Muted);
+        var statusBadge=Txt("",12,Green,true);
+        Put(performance,Pair(Heading("Frame rate","\uE9D9"),statusBadge));Gap(performance,16);
+        var metrics=Put(performance,Columns());
+        var first=Put(metrics,Stack());var last=Put(metrics,Stack());Grid.SetColumn(last,1);
+        var real=Put(first,Txt("—",30,White,true)); Put(first,Txt("Rendered FPS",13,Muted));
+        var batch=Put(last,Txt("—",30,Purple,true)); Put(last,Txt("Presentation FPS",13,Muted));
+        batch.ToolTip="Median across software presentation batches in the rendering interval.";
+        Gap(performance,15);
+        var plot=Put(performance,new Grid{Height=expanded?111:83,ClipToBounds=true});
+        Gap(performance,9);
+        var trace=new TimingPlot(plot,expanded);
+        var graphNote=Put(performance,Txt("Reading local timing…",12,Muted));
+        var lows=Txt("",13);var tail=Txt("",13);
+        if(expanded){Divider(performance,15);Put(performance,Pair(lows,tail));Gap(performance,8);Put(performance,hitches);}
+        Gap(performance,8);
+        var limits=Put(performance,Txt("Generated FPS and display output unknown.",12,Muted));
+        return delegate(TimingPreview snapshot,bool live,bool held,string issue){
+            var chart=snapshot==null?null:snapshot.Chart;
+            bool render=chart!=null&&chart.Real>0&&chart.Real<=2000&&chart.Tail>0&&chart.Tail<=2000;
+            bool csv=chart!=null&&snapshot.CsvOnly;
+            var scene=render&&live&&issue==null&&!csv?snapshot.Scene:null;
+            var windows=scene==null?default(RateWindows):RateWindows.Read(snapshot);
+            bool paired=scene!=null&&windows.Paired;
+            string at=scene==null?"":scene.End.ToLocalTime().ToString("HH:mm:ss");
+            statusBadge.Text=snapshot==null?"Unavailable":csv?"CSV only":issue!=null?"Unverified":
+                !live?"Last session":held?"Last focused":paired?"Same interval":"Sampling";
+            statusBadge.Foreground=paired&&!held?Green:Amber;
+            ShowPart(metrics,render);
+            real.Text=render?chart.Real.ToString("F1"):"—";
+            batch.Text=paired?scene.BatchFps.ToString("F1"):"—";
+            AutomationProperties.SetName(real,render?"Rendered "+real.Text+" FPS":"Rendered rate unavailable");
+            AutomationProperties.SetName(batch,paired?"Software presentation median "+batch.Text+" FPS":"Presentation rate unknown");
+            trace.Update(render?chart:null,0,live,true);
+            graphNote.Text=!render?(snapshot==null?"Timing unavailable.":issue??"Waiting for render timing."):
+                csv?"Rendered only · launch unverified":issue!=null?"Rendered only · check the setup below":
+                !live?"Rendered only · last session":scene==null?"Waiting for a focused sample.":
+                paired?"Rendered trace · matching interval at "+at:
+                windows.Same==false?"Different windows · retry in focus":"Window match unknown · retry in focus";
+            limits.Text=(paired?"Software median. ":"")+"Generated FPS and display output unknown.";
+            if(render){
+                    hitches.Text=chart.Hitches+" rendered intervals ≥ 50 ms   ·   Slowest "+chart.Worst.ToString("F1")+" ms";
+                    lows.Text=chart.Low.ToString("F1")+" FPS   ·   1% low";tail.Text=chart.Tail.ToString("F1")+" ms   ·   P99 frame time";
+            }else hitches.Text=lows.Text=tail.Text="";
+        };
+    }
     void Overview(Game g,bool expanded){
         string cfg=Neural.Settings(g),mode=Clean(Encore.Mode(g));
         string request=Neural.Setting(cfg,"dlssSrPreset","game").ToUpperInvariant();
@@ -541,7 +600,7 @@ partial class Deck {
         var evidence=Stack();var sampleLabel=Txt("",12,Muted);
         var verdict=Txt("",17,White,true);var metering=Txt("",13,Green,true);
         var load=Txt("",13,Muted);var adviceLine=Txt("",13,White);
-        var hitches=Txt("",12,Muted);
+
         if(expanded){
             Put(below,Box(evidence,18));Gap(below,14);
             Put(evidence,Pair(verdict,sampleLabel));Gap(evidence,9);Put(evidence,metering);
@@ -549,20 +608,7 @@ partial class Deck {
         }
         Put(below,cards);Put(cards,a);Grid.SetColumn(b,1);Put(cards,b);
         a.Margin=new Thickness(0,0,8,0);b.Margin=new Thickness(8,0,0,0);
-        statusBadge=Txt("",12,Green,true);
-        Put(performance,Pair(Heading("Frame rate","\uE9D9"),statusBadge));Gap(performance,16);
-        var metrics=Put(performance,Columns());
-        var first=Put(metrics,Stack());var last=Put(metrics,Stack());Grid.SetColumn(last,1);
-        var estimate=Put(first,Txt("—",32,Purple,true));var estimateLabel=Put(first,Txt("Estimated FPS",13,Muted));
-        var real=Put(last,Txt("—",32,White,true));Put(last,Txt("Rendered FPS",13,Muted));
-        Gap(performance,15);
-        var plot=Put(performance,new Grid{Height=expanded?111:83,ClipToBounds=true});
-        Gap(performance,9);
-        var trace=new TimingPlot(plot,expanded);
-        var graphNote=Put(performance,Txt("Reading local timing…",12,Muted));
-        var lows=Txt("",13);var tail=Txt("",13);
-        if(expanded){Divider(performance,15);Put(performance,Pair(lows,tail));Gap(performance,8);Put(performance,hitches);
-            Gap(performance,8);Put(performance,Txt("The dashed line marks your target when in range. FPS estimates use software timing before display.",12,Muted));}
+        var paintRates=RatePanel(performance,expanded);
         Put(right,Heading("Game profile","\uE713"));Gap(right,19);
         var fg=Fact(right,"Frame generation","Encore");Divider(right);
         var sr=Fact(right,"DLSS model",request);Divider(right);
@@ -603,10 +649,8 @@ partial class Deck {
             if(snapshot==null){
                 // Keep the Play guard during a write, but retire the previous launch's metrics.
                 due=DateTime.UtcNow.AddSeconds(8);
-                statusBadge.Text="Timing unavailable";statusBadge.Foreground=Amber;
-                ShowPart(metrics,false);trace.Update(null,0,isLive);
-                graphNote.Text="Waiting for matching timing files. Retrying…";
-                hitches.Text=lows.Text=tail.Text=sampleLabel.Text=metering.Text=load.Text=adviceLine.Text="";
+                paintRates(null,isLive,false,null);
+                sampleLabel.Text=metering.Text=load.Text=adviceLine.Text="";
                 load.ToolTip=note.ToolTip=null;
                 verdict.Text=heading.Text="Waiting for session data";
                 note.Text="FrameDeck will retry automatically.";
@@ -615,13 +659,12 @@ partial class Deck {
                 return;
             }
             var live=snapshot.State;isLive=snapshot.Running;
-            var chart=snapshot.Chart;var scene=snapshot.Scene;
-            var checkedAt=DateTime.UtcNow;
+            var scene=snapshot.Scene;
             bool heldSample;
-            bool unverified=chart!=null&&snapshot.CsvOnly;
-            string waiting=snapshot.DashboardIssue(checkedAt,out heldSample);
-            bool renderOnly=waiting!=null&&chart!=null;
-            if(waiting!=null)scene=null;
+            string waiting=snapshot.DashboardIssue(DateTime.UtcNow,out heldSample);
+            bool overlap=EnhancementEvidence.Overlapping(g);
+            if(overlap)waiting=EnhancementEvidence.ResolveOverlap;
+            if(waiting!=null||snapshot.CsvOnly)scene=null;
             if(playButton!=null&&paintedLive!=isLive){
                 paintedLive=isLive;
                 playButton.IsEnabled=!isLive&&!busy&&!diskStopped;
@@ -650,22 +693,10 @@ partial class Deck {
                 adviceLine.Text=scene==null?"Requires Encore GPU telemetry and fresh Reflex timings.":scene.Advice(g.AppId);
                 ShowPart(metering,scene!=null);
             }
-            statusBadge.Text=unverified?"CSV only":heldSample?"Last focused":waiting!=null?"Sampling":isLive?"●  Live":live==null?"No session":"Last session";
-            statusBadge.Foreground=unverified||heldSample||waiting!=null?Amber:isLive?Green:Subtle;
-            estimateLabel.Text=renderOnly?"Output unconfirmed":chart!=null&&chart.Max==1?"Output FPS (est.)":"Estimated FPS";
-            estimate.Text=chart==null||renderOnly?"—":chart.Estimated.ToString(chart.Max==1?"F1":"F0");real.Text=chart==null?"—":chart.Real.ToString("F1");
-            ShowPart(metrics,chart!=null);trace.Update(chart,unverified?0:snapshot.Target,isLive,renderOnly);
-            if(chart!=null){
-                graphNote.Text=renderOnly?"Rendered FPS only   ·   30 s sample":chart.Mode+"   ·   "+(unverified?"30 s sample · launch unverified":
-                    (scene!=null?"30 s ending "+at:isLive?"Latest 30 seconds":"Previous 30 s sample")+"   ·   "+goal);
-                hitches.Text=chart.Hitches+" rendered intervals ≥ 50 ms   ·   Slowest "+chart.Worst.ToString("F1")+" ms";
-                lows.Text=chart.Low.ToString("F1")+" FPS   ·   1% low";tail.Text=chart.Tail.ToString("F1")+" ms   ·   P99 frame time";
-            }else{
-                graphNote.Text=snapshot.Waiting?"Waiting for timing files from the same launch.":isLive?"Keep the game in focus.":"Monitoring can run in the tray.";hitches.Text=lows.Text=tail.Text="";
-            }
+            paintRates(snapshot,isLive,heldSample,waiting);
             var gen=isLive?live.frameGeneration:null;
-            fg.Text=isLive?live.GenerationLabel():mode;
-            fg.Foreground=gen!=null&&gen.state=="active"&&gen.multiplier>=2&&gen.multiplier<=6?Green:White;
+            fg.Text=overlap?EnhancementEvidence.Overlap:isLive?live.GenerationLabel():mode;
+            fg.Foreground=overlap?Amber:waiting==null&&gen!=null&&gen.state=="active"&&gen.multiplier>=2&&gen.multiplier<=6?Green:White;
             var up=live==null?null:live.superResolution;
             string model=isLive&&up!=null?up.preset:null;
             sr.Text=String.IsNullOrWhiteSpace(model)?request=="GAME"?"Game default":request+" requested":model.ToUpperInvariant();
@@ -677,8 +708,8 @@ partial class Deck {
             note.ToolTip=scene==null?null:"Based on software presentation batches during 30 seconds of focused play. Actual display output can differ.";
             note.Text=!expanded&&scene!=null?scene.Advice(g.AppId):q.Held?"FrameDeck is monitoring only. Your current settings stay in place.":isLive?live.Guidance(g):"Use DirectX 12 and turn on DLSS Frame Generation in the game.";
             if(waiting!=null){
-                heading.Text="Waiting for a sample";note.Text=waiting;
-                if(expanded){load.Text=waiting;adviceLine.Text="";verdict.Text="Collecting timings";}
+                heading.Text=overlap?EnhancementEvidence.Overlap:"Timing needs verification"; note.Text=waiting;
+                if(expanded){ load.Text=waiting; adviceLine.Text=""; verdict.Text=overlap?"Check setup":"Collecting timings"; }
             }
             if(expanded){
                 input.Text=SizeLabel(up==null?null:up.render);
@@ -1438,11 +1469,15 @@ partial class Deck {
         worker.RunWorkerAsync();
     }
     void AcceptRenderers(RendererMonitor.Reading[] readings,bool dashboard,bool currentPanel,TimeSpan age){
-        bool delayed=age>TimeSpan.FromSeconds(2);
+        var now=DateTime.UtcNow;
         for(int i=0;i<readings.Length;i++){
             var sample=readings[i];
             if(sample==null)continue;
+            var window=new RendererMonitor.DisplayWindow(now,age,sample.SourceAt);
+            bool delayed=window.Expired(now);
             if(dashboard){
+                reportWindows[i]=delayed || String.IsNullOrEmpty(sample.Session)?null:window;
+                if(reportWindows[i]!=null)TrackReadings();
                 string report=delayed?"Waiting for a newer sample…":Clean(sample.Report);
                 if(i==RendererMonitor.Portable){
                     if(fourReading!=null)fourReading.Text=report;
@@ -1700,7 +1735,8 @@ partial class Deck {
         };
         worker.RunWorkerAsync();
     }
-    void OpenApp(KeyValuePair<string,string> item,Game game=null,HealthEntry entry=null,GameOffer offer=null){
+    void OpenApp(KeyValuePair<string,string> item,Game game=null,HealthEntry entry=null,GameOffer offer=null,LaunchTrace trace=null){
+        if(game!=null&&trace==null)trace=LaunchTrace.BeginCheck();
         if(DateTime.UtcNow-lastLaunch<TimeSpan.FromSeconds(2)||diskStopped||busy||checkingLaunch)return;
         if(fourRepairing&&(item.Key=="Lichii"||item.Key==LaunchPadApps.HomeMenu||item.Key=="Eden")){
             Notify("Wait for Lichii 4× to finish checking both copies.");return;
@@ -1717,8 +1753,13 @@ partial class Deck {
         int generation=appGeneration;
         var scope=drives.ToArray();
         var worker=new System.ComponentModel.BackgroundWorker();
-        worker.DoWork+=delegate(object sender,System.ComponentModel.DoWorkEventArgs e){e.Result=LaunchPadApps.Find(item.Key,scope);};
+        worker.DoWork+=delegate(object sender,System.ComponentModel.DoWorkEventArgs e){
+            if(trace!=null)trace.Mark("Worker started");
+            e.Result=LaunchPadApps.Find(item.Key,scope,true,request.Checkpoint);
+            if(trace!=null)trace.Mark("Worker finished");
+        };
         worker.RunWorkerCompleted+=delegate(object sender,System.ComponentModel.RunWorkerCompletedEventArgs e){
+            if(trace!=null)trace.Mark("UI resumed");
             worker.Dispose();
             bool allowed=FinishLaunch(request);
             if(IsDisposed||Disposing)return;
@@ -1727,13 +1768,15 @@ partial class Deck {
             try{
                 if(e.Error!=null)throw new IOException("Could not verify the shortcut. Check the launcher installation.");
                 if(entry!=null&&LaunchHeld(entry.Row.Key,entry.Row.Build))return;
+                if(trace!=null)trace.Mark("Final check");
                 if(!AppScope(generation,scope)||!LaunchPadApps.Matches(item,launcherApps))
                     throw new IOException("Launcher or library selection changed. Review the refreshed shortcuts.");
                 if(entry!=null?!entry.Ready(this,game,false):
                     game!=null&&!offer.Ready(this,game,false,manual)){
                     Notify("Setup changed. Review "+game.Name+" before opening the launcher.");return;
                 }
-                LaunchPadApps.Open(item,(Dictionary<string,string>)e.Result);
+                LaunchPadApps.Open(item,(Dictionary<string,string>)e.Result,trace);
+                if(trace!=null)RememberHandoff(trace);
                 lastLaunch=DateTime.UtcNow;
                 Notify(game==null?"Opening "+item.Key+"…":"Choose "+game.Name+" in "+item.Key+".");
             }catch(Exception ex){
@@ -1741,6 +1784,7 @@ partial class Deck {
                 else{Notify(ex.Message);appsLoaded=false;ReadApps(true);}
             }
         };
+        if(trace!=null)trace.Mark("Worker queued");
         worker.RunWorkerAsync();
     }
     internal static string LauncherName(string store){
@@ -2136,6 +2180,7 @@ partial class Deck {
     void LauncherPage(){
         launcherAnchor=null;
         launcherGeneration++;
+        Array.Clear(reportWindows,0,reportWindows.Length);
         streamPanel=null;
         fourTrend=fourReading=fourSetup=fourUpdates=fourUpdateStatus=fourRecap=null;
         fourChart=null;chartRevision=-1;

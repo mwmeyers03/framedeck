@@ -49,10 +49,9 @@ static partial class GraphicsSwitch {
     static MatchFile Declaration(Game g,string[] files,MatchFile saved=null){
         MatchFile selected=null;
         bool disabled=false;
+        var paths=new SettingsPathProbe();
         foreach(string source in IniSources(g,files)){
-            try{File.GetAttributes(source);}
-            catch(FileNotFoundException){continue;}
-            catch(DirectoryNotFoundException){continue;}
+            if(!paths.FilePresent(source))continue;
             bool bom;
             string text=Read(source,out bom,true),issue;
             string name=Path.GetFileName(source);

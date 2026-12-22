@@ -146,7 +146,58 @@ sealed class SessionHistory {
         }
     }
     struct Point {public double Time,Gpu,Sim,Util;public int Factor;}
-    struct Batch {public double Time,Mean;public int Factor;}
+    // An accepted row can be within 1 ms of its predecessor while the whole
+    // sequence drifts. Anchor to an observed timestamp, never the sum alone.
+    internal struct FrameClock {
+        internal double Start {get;private set;}
+        double elapsed;
+        public bool Accept(Frame frame,bool restart){
+            if(restart||elapsed==0){
+                Start=frame.Time-frame.Ms;
+                elapsed=0;
+            }
+            elapsed+=frame.Ms;
+            return Math.Abs(frame.Time-Start-elapsed)<=1.0;
+        }
+        internal bool Full {get{return elapsed>=30000;}}
+    }
+
+    internal struct Batch {
+        internal DateTime At;
+        internal double Mean;
+        internal int Factor;
+        internal bool MayGenerate;
+        internal double Rate {get{return 1000/Mean;}}
+        static double Field(string row,string key,bool multiplier=false){
+            int i=row.IndexOf(key,StringComparison.Ordinal);
+            if(i<0||row.IndexOf(key,i+key.Length,StringComparison.Ordinal)>=0)return -1;
+            int from=i+key.Length,end=row.IndexOf(' ',from);
+            if(end<0)end=row.Length;
+            if(multiplier&&end>from&&row[end-1]=='x')end--;
+            return DecimalField(row,from,end);
+        }
+        internal static bool TryRead(string row,DateTime at,out Batch batch){
+            double value=Field(row," factor=",true);
+            int multiplier=SessionHistory.Factor(value);
+            double mean=Field(row," meanMs=");
+            batch=new Batch{At=at,Factor=multiplier,Mean=mean,MayGenerate=value!=1};
+            return multiplier!=0&&mean>=.5&&mean<=500&&Field(row," presents=")==300;
+        }
+        // Duplicate stamps cannot establish additional independent samples.
+        // If two readings disagree at one stamp neither is usable.
+        internal static IEnumerable<Batch> DistinctReadings(List<Batch> rows){
+            rows.Sort((a,b)=>a.At.CompareTo(b.At));
+            for(int i=0;i<rows.Count;){
+                var first=rows[i++];
+                bool conflict=false;
+                while(i<rows.Count&&rows[i].At==first.At){
+                    var other=rows[i++];
+                    if(first.Factor!=other.Factor||first.Mean!=other.Mean)conflict=true;
+                }
+                if(!conflict)yield return first;
+            }
+        }
+    }
     internal struct Frame {public double Time,Ms;public int Factor;}
     // Keep large CSVs in small chunks. Resizing a single list of hundreds of
     // thousands of structs would copy the entire sample with each capacity bump.
@@ -274,10 +325,9 @@ sealed class SessionHistory {
                 double gpu=fresh?Number(line," latency_gpu_ms="):-1,sim=fresh?Number(line," latency_sim_ms="):-1;
                 points.Add(new Point{Time=t,Factor=m,Util=util<=100?util:-1,Gpu=gpu>0&&gpu<=500?gpu:-1,Sim=sim<=500?sim:-1});
             }else if(batch){
-                int m=Factor(Number(line," factor="));double mean=Number(line," meanMs=");
-                if(off!=null&&m!=0)off.GeneratedBatch(t);
-                if(Number(line," presents=")!=300)continue;
-                if(m!=0&&mean>=.5&&mean<=500)batches.Add(new Batch{Time=t,Mean=mean,Factor=m});
+                Batch reading;
+                if(Batch.TryRead(line,stamp,out reading))batches.Add(reading);
+                if(off!=null&&reading.MayGenerate)off.GeneratedBatch(t);
             }else if(timeout)timeouts.Add(t);
         }
         if(!matched||origin<0)throw new IOException(Mismatch);
@@ -285,6 +335,7 @@ sealed class SessionHistory {
         var finalFocus=span;
         var frames=new Frames();var segments=new List<Span>();
         int prev=-1;double last=-1;span=null;
+        var clockCheck=new FrameClock();
         rows=0;
         foreach(string line in csv){
             if((++rows&255)==0)token.ThrowIfCancellationRequested();
@@ -296,6 +347,8 @@ sealed class SessionHistory {
             if(f.Time<=last||index<=prev)throw new IOException(Mismatch);
             double t=origin+f.Time*.001;
             bool gap=span==null||span.Factor!=f.Factor||index!=prev+1||Math.Abs(f.Time-last-f.Ms)>1;
+            if(!clockCheck.Accept(f,gap||clockCheck.Full))
+                throw new IOException("Frame timestamps disagree with elapsed time. Record another focused session.");
             if(off!=null)off.Frame(t,gap,f.Factor==1,f.Ms);
             if(gap){
                 span=new Span(t,f.Factor);segments.Add(span);
@@ -415,10 +468,11 @@ sealed class SessionHistory {
         result.Events=events.Reverse().Select(x=>x.Describe(start,result.LoadMedian)).ToArray();
         result.WorstEvents=worst.Select(x=>x.Describe(start,result.LoadMedian)).ToArray();
         var rates=new List<double>();
-        i=0;batches.Sort((a,b)=>a.Time.CompareTo(b.Time));
-        foreach(var b in batches){
+        i=0;
+        foreach(var b in Batch.DistinctReadings(batches)){
             if((++n&255)==0)token.ThrowIfCancellationRequested();
-            if(Inside(spans,ref i,b.Time-.300*b.Mean,b.Time,b.Factor))rates.Add(1000/b.Mean);
+            double time=(b.At-start).TotalSeconds;
+            if(Inside(spans,ref i,time-.300*b.Mean,time,b.Factor))rates.Add(b.Rate);
         }
         result.Batches=rates.Count;
         if(rates.Count>0){

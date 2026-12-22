@@ -5,6 +5,74 @@ using System.Linq;
 using System.Xml.Linq;
 
 partial class Lossless {
+    // XElement.Element returns only the first occurrence. Audit scalar
+    // fields once, before either grouping or exact-path indexing. A second
+    // Path must remain visible even if the first points to another game.
+    internal const string AmbiguousRule="Lossless Scaling has duplicate or unclear profile fields. Review Auto Scale, the executable filter and frame generation, then press F5.";
+    HashSet<XElement> invalidRules;
+    List<string> uncertainFilters;
+    bool globalUncertainty;
+    void CheckProfileFields(){
+        if(doc.Root.Elements("GameProfiles").Skip(1).Any()){
+            globalUncertainty=true;
+            sharedBlocked=true;
+        }
+        int budget=8192;
+        foreach(var row in profiles.Elements("Profile")){
+            int seen=0;
+            bool invalid=false;
+            foreach(var field in row.Elements()){
+                int bit;
+                switch(field.Name.LocalName){
+                    case "Title":bit=1;break;
+                    case "Path":bit=2;break;
+                    case "AutoScale":
+                        bit=4;
+                        if(!Equal(field.Value,"true")&&!Equal(field.Value,"false"))invalid=true;
+                        break;
+                    case "FrameGeneration":bit=8;break;
+                    case "LSFG3Mode1":bit=16;break;
+                    case "LSFG3Target":bit=32;break;
+                    case "ScalingType":bit=64;break;
+                    case "DrawFps":bit=128;break;
+                    default:continue;
+                }
+                if((seen&bit)!=0||field.HasElements||field.Name.Namespace!=XNamespace.None)invalid=true;
+                seen|=bit;
+            }
+            if(row!=defaults&&Auto(row)&&String.IsNullOrWhiteSpace(Value(row,"Path")))invalid=true;
+            if(!invalid)continue;
+            if(invalidRules==null)invalidRules=new HashSet<XElement>();
+            invalidRules.Add(row);
+            // Explicitly disabled rows cannot authorize a helper or edits.
+            // They also cannot turn an unrelated game's launch into a hold.
+            var flags=row.Elements().Where(x=>x.Name.LocalName=="AutoScale").ToArray();
+            if(flags.Length>0&&flags.All(x=>!x.HasElements&&x.Name.Namespace==XNamespace.None&&Equal(x.Value,"false")))continue;
+            if(row==defaults){globalUncertainty=true;continue;}
+            var filters=row.Elements().Where(x=>x.Name.LocalName=="Path").ToArray();
+            if(filters.Length==0||filters.Any(x=>x.HasElements||String.IsNullOrWhiteSpace(x.Value))){
+                globalUncertainty=true;
+                continue;
+            }
+            if(uncertainFilters==null)uncertainFilters=new List<string>();
+            foreach(var filter in filters){
+                if(uncertainFilters.Count>=32||(budget-=filter.Value.Length)<0){
+                    globalUncertainty=true;
+                    break;
+                }
+                uncertainFilters.Add(filter.Value);
+            }
+        }
+    }
+    bool AmbiguousAuto(Game g){
+        if(globalUncertainty)return true;
+        if(uncertainFilters!=null)foreach(string filter in uncertainFilters)
+            if(MatchFilter(filter,g))return true;
+        return false;
+    }
+    void RequireClearFields(){
+        if(globalUncertainty||invalidRules!=null)throw new IOException(AmbiguousRule);
+    }
     // Only index exact absolute filters. Every free-form filter still
     // participates, as does a matching title even at an obsolete path.
     // Merge by XML order so nested roots and competing rules retain priority.
@@ -44,9 +112,12 @@ partial class Lossless {
     }
     RuleIndex index;
     bool survey;
+    // Set only after a shared rule has expanded successfully. It is never
+    // set for an editable reader, an empty profile list or an uncertain group.
+    internal bool SharedOnly {get;private set;}
     internal bool WouldGroup(IEnumerable<Game> games,int target){
         if(!survey)throw new InvalidOperationException("Grouping preview requires a read-only survey.");
-        return new Lossless(path,initial).GroupIdentical(games,target)>0;
+        return GroupCandidates(games,target).Count!=0;
     }
     internal static Lossless Survey(string file){return Survey(file,ReadSettings(file));}
     static Lossless Survey(string file,byte[] bytes){
@@ -55,6 +126,7 @@ partial class Lossless {
         view.doc.Changing+=delegate{throw new InvalidOperationException("An inspection snapshot cannot be edited.");};
         if(!view.sharedBlocked){
             var rows=view.profiles.Elements("Profile").Skip(1).ToArray();
+            view.SharedOnly=rows.Length!=0&&rows.All(Shared);
             if(rows.Length>=8)view.index=new RuleIndex(rows);
         }
         return view;
@@ -91,11 +163,16 @@ partial class Lossless {
             return true;
         }
         internal void Clear(){last=null;}
+        static bool SameBytes(byte[] first,byte[] second){
+            if(first.Length!=second.Length)return false;
+            for(int i=0;i<first.Length;i++)if(first[i]!=second[i])return false;
+            return true;
+        }
         internal Lossless Read(string file){
             var previous=last;
             last=null;
             var bytes=ReadSettings(file);
-            if(previous!=null&&previous.path==file&&previous.initial.SequenceEqual(bytes))return last=previous;
+            if(previous!=null&&previous.path==file&&SameBytes(previous.initial,bytes))return last=previous;
             var value=Survey(file,bytes);
             if(value.SmallSurvey)
                 last=value;

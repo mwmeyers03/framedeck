@@ -41,14 +41,72 @@ sealed class PlayShelf {
     }
     internal void ClearRecent(){recent.Clear();Revision++;}
     internal void SetRemember(bool enabled){Remember=enabled;if(!enabled)ClearRecent();else Revision++;}
-    static string Location(string home){return Path.Combine(home,"play-shelf-v1.txt");}
+    internal static string Location(string home){return Path.Combine(home,"play-shelf-v1.txt");}
+    const int Page=16384, Seal=64;
+    byte[] original;
+    Compare.FileId identity;
+    string source;
+    internal bool Recovered {get;private set;}
+    internal bool HasSnapshot {get{return original!=null;}}
+    static int change;
+    internal static int Changes {get{return System.Threading.Thread.VolatileRead(ref change);}}
+    static IOException Changed(){
+        return new IOException("Play preferences changed or are unavailable. Reload them before saving.");
+    }
+    static bool Present(string path){
+        try {File.GetAttributes(path);return true;}
+        catch(FileNotFoundException){return false;}
+        catch(DirectoryNotFoundException){return false;}
+    }
+    static byte[] Read(string home,FileStream stream,out Compare.FileId info){
+        Game.CheckPath(home);
+        if(stream.Length>2*Page+Seal||!SteamInstall.Regular(Location(home))||
+            !Compare.GetFileInformationByHandle(stream.SafeFileHandle,out info)||info.links!=1)throw Changed();
+        stream.Position=0;
+        var bytes=new byte[(int)stream.Length];
+        for(int i=0;i<bytes.Length;){
+            int n=stream.Read(bytes,i,bytes.Length-i);
+            if(n==0)throw Changed();
+            i+=n;
+        }
+        return bytes;
+    }
+    static byte[] Hash(byte[] bytes){
+        using(var hash=System.Security.Cryptography.SHA256.Create())return hash.ComputeHash(bytes);
+    }
+    static byte[] Padded(byte[] text){
+        var page=new byte[Page];
+        Buffer.BlockCopy(text,0,page,0,text.Length);
+        return page;
+    }
+    // Old readers reject files larger than one page. Only an intact pending
+    // record matching the prior or new page can supply a recoverable pin list.
+    static byte[] Snapshot(byte[] raw){
+        if(raw.Length<=Page)return raw;
+        if(raw.Length<=Page+Seal)throw Changed();
+        var next=raw.Skip(Page+Seal).ToArray();
+        var before=raw.Skip(Page).Take(32).ToArray();
+        var first=raw.Take(Page).ToArray();
+        if(!Hash(before.Concat(next).ToArray()).SequenceEqual(raw.Skip(Page+32).Take(32))||
+            !Hash(first).SequenceEqual(before)&&!first.SequenceEqual(Padded(next)))throw Changed();
+        return next;
+    }
     internal static PlayShelf Load(string home){
         var shelf=new PlayShelf();
         string path=Location(home);
-        if(!File.Exists(path))return shelf;
+        shelf.source=Path.GetFullPath(path);
+        if(!Present(path))return shelf;
         Game.CheckPath(home);
-        if(!SteamInstall.Regular(path)||new FileInfo(path).Length>16384)throw new IOException("Unexpected Play history file.");
-        var rows=File.ReadAllLines(path);
+        if(!SteamInstall.Regular(path))throw Changed();
+        using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read))
+            shelf.original=Read(home,stream,out shelf.identity);
+        shelf.Recovered=shelf.original.Length>Page;
+        var lines=new List<string>();
+        using(var reader=new StreamReader(new MemoryStream(Snapshot(shelf.original)),new UTF8Encoding(false,true),true)){
+            string row;
+            while((row=reader.ReadLine())!=null)lines.Add(row);
+        }
+        string[] rows=lines.ToArray();
         if(rows.Length<1||rows.Length>161||rows[0]!="on"&&rows[0]!="off")throw new IOException("Unknown Play history format.");
         shelf.Remember=rows[0]=="on";
         foreach(var row in rows.Skip(1)){
@@ -61,24 +119,102 @@ sealed class PlayShelf {
             if(ticks>0&&shelf.Remember)shelf.recent.Add(parts[0],ticks);
         }
         if(shelf.pins.Count>128||shelf.recent.Count>32)throw new IOException("Too many Play history entries.");
+        if(shelf.Recovered)shelf.SetRemember(false);
         return shelf;
     }
+    void CheckHome(string home){
+        if(source!=null&&!String.Equals(source,Path.GetFullPath(Location(home)),StringComparison.OrdinalIgnoreCase))throw Changed();
+        Game.CheckPath(home);
+    }
+    void Validate(string home,FileStream stream){
+        Compare.FileId current;
+        var bytes=Read(home,stream,out current);
+        if(original==null?bytes.Length!=0:!identity.Same(current)||!original.SequenceEqual(bytes))throw Changed();
+    }
+    // Capture the revision on the UI and compare it on the existing probe worker.
+    internal Action Audit(string home){
+        var before=original;
+        var id=identity;
+        return delegate {
+            string path=Location(home);
+            if(before==null){if(Present(path))throw Changed();return;}
+            CheckHome(home);
+            if(!SteamInstall.Regular(path))throw Changed();
+            using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read)){
+                Compare.FileId found;
+                if(!Read(home,stream,out found).SequenceEqual(before)||!id.Same(found))throw Changed();
+            }
+        };
+    }
+    internal FileStream Guard(string home,bool allowHistory){
+        if(Recovered||Remember!=allowHistory)throw Changed();
+        if(original==null)Save(home);
+        CheckHome(home);
+        var stream=new FileStream(Location(home),FileMode.Open,FileAccess.Read,FileShare.Read);
+        try {Validate(home,stream);return stream;}
+        catch {stream.Dispose();throw;}
+    }
+#if FRAMEDECK_TEST
+    internal Action<int> Interruption;
+#endif
+    void Step(int n){
+#if FRAMEDECK_TEST
+        if(Interruption!=null)Interruption(n);
+#endif
+    }
+    static void Write(FileStream stream,long offset,byte[] bytes){
+        stream.Position=offset;
+        stream.Write(bytes,0,bytes.Length);
+        stream.Flush(true);
+    }
+    void Publish(string home,FileStream stream,byte[] next){
+        Write(stream,0,Padded(next));
+        Step(2);
+        Compare.FileId current;
+        var raw=Read(home,stream,out current);
+        if(!Snapshot(raw).SequenceEqual(next)||!raw.Take(Page).SequenceEqual(Padded(next)))throw Changed();
+        stream.SetLength(next.Length);
+        stream.Flush(true);
+        Step(3);
+        if(!Read(home,stream,out identity).SequenceEqual(next))throw Changed();
+        original=next;
+    }
     internal void Save(string home){
-        Directory.CreateDirectory(home);Game.CheckPath(home);
-        string path=Location(home),tmp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+        string path=Location(home);
+        Directory.CreateDirectory(home);
+        CheckHome(home);
+        if(original!=null&&!SteamInstall.Regular(path))throw Changed();
+        if(Recovered&&Remember)throw Changed();
         var rows=new List<string>{Remember?"on":"off"};
         foreach(var id in pins.Union(recent.Keys).OrderBy(x=>x,StringComparer.Ordinal))
             rows.Add(id+" "+(Pinned(id)?"1":"0")+" "+Last(id).ToString(CultureInfo.InvariantCulture));
-        try{
-            using(var stream=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
-            using(var output=new StreamWriter(stream,new UTF8Encoding(false))){
-                foreach(var line in rows)output.WriteLine(line);
-                output.Flush();stream.Flush(true);
+        var next=Encoding.UTF8.GetBytes(String.Join("\r\n",rows)+"\r\n");
+        if(next.Length>Page)throw Changed();
+        using(var stream=new FileStream(path,original==null?FileMode.CreateNew:FileMode.Open,FileAccess.ReadWrite,FileShare.None)){
+            Validate(home,stream);
+            System.Threading.Interlocked.Increment(ref change);
+            byte[] current=original;
+            if(current==null){
+                current=Encoding.UTF8.GetBytes("off\r\n");
+                Write(stream,0,current);
             }
-            if(!File.Exists(path))File.Move(tmp,path);
-            else if(SteamInstall.Regular(path))File.Replace(tmp,path,null);
-            else throw new IOException("Unsafe Play history file.");
-        }finally{if(File.Exists(tmp))File.Delete(tmp);}
+            Step(0);
+            // Pending recovery always writes an off snapshot, even when the
+            // interrupted operation was an opt-in. Never replay that intent.
+            var before=Hash(Recovered?current.Take(Page).ToArray():Padded(current));
+            var intent=before.Concat(Hash(before.Concat(next).ToArray())).Concat(next).ToArray();
+            Write(stream,Page,intent);
+            if(stream.Length!=Page+intent.Length){
+                stream.SetLength(Page+intent.Length);
+                stream.Flush(true);
+            }
+            Step(1);
+            Compare.FileId checkedFile;
+            if(!Snapshot(Read(home,stream,out checkedFile)).SequenceEqual(next))throw Changed();
+            Publish(home,stream,next);
+            source=Path.GetFullPath(path);
+            Recovered=false;
+        }
     }
 }
 
@@ -86,6 +222,11 @@ sealed class PlayShelf {
 // merely open a picker. Never assume a selected game was actually started.
 sealed class PlaySession {
     internal string Key,Run,Build,RendererPath,ReadingNote,CounterNotice;
+    internal SessionOrigin Origin;
+    internal string RendererStamp;
+    internal bool ValidProcess {get{
+        return Pid>0&&Started!=default(DateTime)&&Started<=Seen&&Run==Pid+"-"+Started.Ticks;
+    }}
     internal int Pid;
     internal PerformancePoint Point;
     internal OutputSample Output;
@@ -105,7 +246,8 @@ sealed class PlaySession {
         catch(System.ComponentModel.Win32Exception){return Recent(DateTime.UtcNow);}
     }
     internal bool Fits(Game game){
-        return game!=null&&game.Install!=null&&Key==PlayShelf.Key(game)&&Build==game.Install.Key;
+        return game!=null&&game.Install!=null&&Key==PlayShelf.Key(game)&&Build==game.Install.Key&&
+            (Origin==null||Origin.Matches(game)&&Origin.Accepts(RendererStamp));
     }
     internal static string Renderer(Game g){
         if(g==null)return null;
@@ -114,16 +256,26 @@ sealed class PlaySession {
     }
     internal static bool Observable(Game g){
         var file=Renderer(g);
-        return g!=null&&g.Install!=null&&!g.Deferred&&!g.Incomplete&&!g.Ambiguous&&!g.Desktop&&!g.BrowseOnly&&
-            !g.Blocked&&!g.Info.Protected&&!g.Info.Multiplayer&&!g.Info.NeedsNetwork&&!g.RecompCrash&&
+        return g!=null&&g.Install!=null&&!g.StoreConflict&&!StoreDiscovery.Changed(g)&&!g.Deferred&&!g.Incomplete&&!g.Ambiguous&&!g.Desktop&&!g.BrowseOnly&&
+            g.Info!=null&&!g.Info.DuplicateRecord&&!g.Blocked&&!g.Info.Protected&&!g.Info.Multiplayer&&!g.Info.NeedsNetwork&&!g.RecompCrash&&
             g.QueuedForScaling==null&&!g.RecompListing&&g.AppId!="993090"&&g.AppId!="228980"&&
-            (g.Scaling==null||!g.Scaling.ExternalOnly&&!g.Scaling.NeedsProof)&&!String.IsNullOrEmpty(file)&&!String.IsNullOrEmpty(g.Root)&&g.Install.Id==g.AppId&&
+            (g.Scaling==null||!g.Scaling.ExternalOnly&&!g.Scaling.NeedsProof)&&!String.IsNullOrEmpty(file)&&!String.IsNullOrEmpty(g.Root)&&!String.IsNullOrWhiteSpace(g.AppId)&&g.Install.Id==g.AppId&&
             String.Equals(g.Install.Root,g.Root,StringComparison.OrdinalIgnoreCase)&&
+            (g.Launcher==null||String.Equals(g.Launcher.Root,g.Root,StringComparison.OrdinalIgnoreCase))&&
             file.StartsWith(g.Root.TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase)&&OtherStores.RenderName(file);
+    }
+    internal static bool ClaimsExecutable(Game game,string file){
+        return game!=null&&!String.IsNullOrWhiteSpace(file)&&
+            (String.Equals(game.Exe,file,StringComparison.OrdinalIgnoreCase)||
+             String.Equals(Renderer(game),file,StringComparison.OrdinalIgnoreCase));
     }
     internal static Game Exact(IEnumerable<Game> games,string path){
         var matches=games.Where(g=>String.Equals(Renderer(g),path,StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
-        return matches.Length==1&&Observable(matches[0])?matches[0]:null;
+        if(matches.Length!=1||!Observable(matches[0]))return null;
+        var game=matches[0];
+        if(games.Any(other=>other!=null&&other!=game&&(ClaimsExecutable(other,path)||
+            other.AppId==game.AppId&&String.Equals(other.Root,game.Root,StringComparison.OrdinalIgnoreCase))))return null;
+        return game;
     }
     [DllImport("user32.dll")]static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr hwnd,out int id);
@@ -148,20 +300,24 @@ sealed class PlaySession {
             if(p.HasExited||GetForegroundWindow()!=window||GetWindowThreadProcessId(window,out pid)==0||pid!=p.Id)return null;
             var session=new PlaySession{Pid=p.Id,RendererPath=path,Key=special?PlayShelf.LongshotKey:PlayShelf.Key(game),
                 Run=run,Build=special?null:game.Install.Key,Seen=now,Started=started};
+            if(!special)session.RendererStamp=SettingsSweep.Identity(path);
             if(!scope.Allows(session,now))return null;
             var prior=scope.Previous(session);
             bool same=prior!=null;
             if(same)session.ContinueRun(prior);
             if(special&&(now-session.Checked).TotalSeconds>=5){
                 session.Checked=now;
-                string line="";bool measured=false,available=false;
-                try{line=ls.SessionMeasurement(pid,started.ToFileTimeUtc(),out session.Point,out session.Sampled,out measured,out available);}
+                string line="";bool available=false;RendererFG.CounterReading reading=default(RendererFG.CounterReading);
+                try{line=ls.SessionMeasurement(pid,started.ToFileTimeUtc(),out session.Point,out reading,out available);}
                 catch(Exception ex){if(Game.DiskFault(ex))throw;}
-                session.ApplyCounter(line,measured,available);
+                session.ApplyCounter(line,reading,available);
+            }else if(!special&&session.HoldOverlappingTiming(game)){
+                // Keep the active session, without carrying a prior reading across the conflict.
             }else if(!special&&Deck.UsableEncore(game)&&(now-started).TotalSeconds>=35&&
                 (now-session.Checked).TotalSeconds>=20){
                 // The preview requires matching status and timing files. A stale
                 // PID, CSV-only chart or prior launch can never supply this card.
+                    session.ClearDispute();
                 session.ClearReading();
                 session.ReadingNote="Waiting for matching Encore timing files. Retrying automatically.";
                 try{
@@ -187,8 +343,44 @@ sealed class PlaySession {
                 catch(Exception ex){if(Game.DiskFault(ex))throw;}
                 session.Checked=now;
             }else if(same&&!special)session.ProfileSince=prior.ProfileSince;
+            if(p.HasExited||GetForegroundWindow()!=window||GetWindowThreadProcessId(window,out pid)==0||pid!=p.Id)return null;
+            if(!special&&session.RendererStamp!=SettingsSweep.Identity(path)){
+                scope.FileChanged(session);return null;
+            }
             return session;
         }
+    }
+    internal bool HoldOverlappingTiming(Game game){
+        if(game==null||!game.HasEncore||!EnhancementEvidence.Overlapping(game))return false;
+            ClearDispute();
+        ClearReading();
+        ChangedProfile=true; ReadingNote=EnhancementEvidence.ResolveOverlap;
+        return true;
+    }
+    internal SourceDispute Dispute;
+    internal DateTime DisputedAt;
+        internal string DisputeFiles;
+        void ClearDispute(){
+            Dispute=SourceDispute.None;DisputedAt=default(DateTime);DisputeFiles=null;
+        }
+    void RejectComparison(SourceDispute reason,DateTime at){
+        if(reason==SourceDispute.None||Dispute!=SourceDispute.None||at<Started||at<Sampled)return;
+        Dispute=reason;DisputedAt=at;
+    }
+    internal void ApplyCounter(string line,RendererFG.CounterReading reading,bool available=true){
+            ClearDispute();
+        if(reading.Current&&!reading.Matches(this))reading=default(RendererFG.CounterReading);
+        if(available)RejectComparison(reading.Conflict,reading.Sampled);
+        Sampled=reading.Sampled;
+        ApplyCounter(reading.Current?line:null,reading.Live,available);
+        if(!available)return;
+        if(reading.Conflict!=SourceDispute.None)ReadingNote=SessionSource.Explain(reading.Conflict);
+        if(reading.Live&&Headline!=null){
+            Headline=String.Format(System.Globalization.CultureInfo.InvariantCulture,
+                "{0:0.0} base   ·   {1:0.0} renderer FPS",reading.BaseRate,reading.RendererRate);
+            Detail="Generated FPS unknown. "+Detail;
+        }
+        if(!reading.Comparable)Point=null;
     }
     internal void ApplyCounter(string line,bool measured,bool available=true){
         CounterUnavailable=!available;
@@ -214,6 +406,9 @@ sealed class PlaySession {
         Output=prior.Output;Headline=prior.Headline;Detail=prior.Detail;Sampled=prior.Sampled;Checked=prior.Checked;
         ReadingNote=prior.ReadingNote;CounterNotice=prior.CounterNotice;CounterUnavailable=prior.CounterUnavailable;
         ChangedProfile=prior.ChangedProfile;ObservedProfile=prior.ObservedProfile;
+            if(!IsLongshot&&prior.Run==Run&&prior.Build==Build){
+                Dispute=prior.Dispute;DisputedAt=prior.DisputedAt;DisputeFiles=prior.DisputeFiles;
+            }
     }
     internal void ConfirmProfile(PlaySession prior,DateTime now){
         ObservedProfile=TrialOutput.Digest(Point.Scope,Point.Factor.ToString(),Point.Target.ToString());
@@ -226,13 +421,20 @@ sealed class PlaySession {
         Output=null;Headline=Detail=null;Sampled=default(DateTime);Point=null;
     }
     internal bool Capture(TimingPreview p,int pid,DateTime now,string id,string binding=null){
-        ClearReading();
+            ClearDispute();
+        var priorTime=Sampled;ClearReading();
         ReadingNote="Waiting for timing data from this launch.";
         if(p==null||p.State==null||p.State.process==null||p.State.process.id!=pid||
             Math.Abs((SessionHistory.Start(p.State.process)-Started).TotalSeconds)>2||
             p.Scene!=null&&p.Scene.End<Started)return false;
-        ReadingNote=p.EvidenceIssue(now);
-        if(ReadingNote!=null)return false;
+        SourceDispute dispute;
+        ReadingNote=p.EvidenceIssue(now,false,out dispute);
+        if(ReadingNote!=null){
+            if(!IsLongshot&&dispute!=SourceDispute.None&&p.Scene.End>=priorTime&&p.Scene.End<=now&&
+                PerformanceRun.Id(binding)&&Pid==pid)RejectComparison(dispute,p.Scene.End);
+            if(Dispute!=SourceDispute.None){DisputeFiles=binding;ReadingNote=SessionSource.Explain(Dispute);}
+            return false;
+        }
         var scene=p.Scene;
         Sampled=scene.End;
         Output=new OutputSample(p,binding,Run);
@@ -254,13 +456,16 @@ sealed partial class PlayTimeline {
     internal int Revision;
     static string Token(string id,string build){return id+"|"+build;}
     internal bool Match(PlaySession s,PlayProbe scope,DateTime now){
-        if(!scope.Allows(s,now))return false;
+        Game matched;
+        if(!scope.Allows(s,now,out matched)){RejectChanged(scope);return false;}
+        // Reuse the exact renderer match at UI handoff. Settings can change after sampling.
+        if(!s.IsLongshot)s.HoldOverlappingTiming(matched);
         string token=Token(s.Key,s.Build);
         var item=Request(s.Key);
         if(item!=null&&item.Matches(s,now)){s.Direct=item.Checking;Dismiss(item);}
         active[s.Key]=s;
         PlaySession old;
-        if(!samples.TryGetValue(token,out old)||old.Run!=s.Run||old.Sampled!=s.Sampled||old.Headline!=s.Headline||
+        if(!samples.TryGetValue(token,out old)||old.Run!=s.Run||old.Sampled!=s.Sampled||old.Headline!=s.Headline||old.Dispute!=s.Dispute||
             old.Detail!=s.Detail||old.ReadingNote!=s.ReadingNote||old.CounterUnavailable!=s.CounterUnavailable||old.Closed!=s.Closed)
             Revision++;
         samples[token]=s;
@@ -272,5 +477,5 @@ sealed partial class PlayTimeline {
         return id!=null&&samples.TryGetValue(Token(id,build),out s)?s:null;
     }
     internal void ClearSamples(){samples.Clear();Revision++;}
-    internal void Clear(){samples.Clear();sent.Clear();active.Clear();Change();}
+    internal void Clear(){samples.Clear();sent.Clear();active.Clear();retired=new Dictionary<int,long>();Change();}
 }

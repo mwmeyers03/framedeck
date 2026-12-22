@@ -128,9 +128,11 @@ sealed class Hardware {
             return "Use the game’s own graphics controls. No automatic mod installation. Check the publisher’s rules before using external scaling.";
         if(g!=null&&g.Recomp&&g.RecompMode=="native")return "Keep the game's built-in generation. Leave external generation off.";
         if(Native){
-            string fg=Family==GpuFamily.RTX50?"Prefer native DLSS Frame Generation where supported. For 240 FPS, try 4× from 60 real FPS if available. Check latency and output.":"Prefer native DLSS Frame Generation where supported. For 240 FPS, 2× needs 120 real FPS.";
-            return (g!=null&&!g.FoundFG?"No DLSS-G file detected. Check game options before choosing external scaling.":fg)+
-                (g==null||g.FoundSR?" Start with DLSS Quality if available.":"")+" Avoid stacking generators.";
+            if(g==null)return "Prefer native NVIDIA DLSS Frame Generation in supported games. Use only one generator.";
+            if(!g.FoundFG)return "No DLSS-G file detected. Check game options before choosing external scaling.";
+            return new EnhancementEvidence(g,this).Native==EnhancementSignal.Saved?
+                "Native NVIDIA DLSS FG is saved. Keep external FG off and verify output in motion.":
+                "DLSS-G files alone cannot confirm support. Check Graphics for native NVIDIA DLSS FG before considering an external generator.";
         }
         if(Legacy)return "RTX 30 supports DLSS upscaling. Native DLSS Frame Generation needs RTX 40 or newer. Prefer compatible built-in generation, then one fallback. Keep Encore to eligible offline games.";
         if(Family==GpuFamily.RTX20)return "Use DLSS Super Resolution if available. Check for built-in FSR frame generation before considering external scaling.";

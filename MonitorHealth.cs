@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly:System.Reflection.AssemblyProduct("FrameDeck")]
 [assembly:System.Reflection.AssemblyVersion(Deck.ProductRelease+".0")]
 [assembly:System.Reflection.AssemblyInformationalVersion(Deck.ProductRelease)]
-[assembly:System.Reflection.AssemblyFileVersion("2.5.159.0")]
+[assembly:System.Reflection.AssemblyFileVersion("2.6.165.0")]
 [assembly:System.Reflection.AssemblyDescription(Deck.FileIdentity)]
 
 sealed class MonitorHealth {
@@ -163,10 +163,10 @@ enum UpdateState { Unknown, Window, Busy, Gameplay, Watcher, Candidate }
 
 partial class Deck {
     // The installer compares FileBuildPart, and the watch protocol uses the same integer.
-    internal const int BuildNumber=159;
-    internal const string ProductRelease="2.5.1";
+    internal const int BuildNumber=165;
+    internal const string ProductRelease="2.6.0";
     internal const string ReleaseLabel="FrameDeck "+ProductRelease;
-    internal const string FileIdentity=ReleaseLabel+" · build 159";
+    internal const string FileIdentity=ReleaseLabel+" · build 165";
     internal const string TrayLabel="FrameDeck "+ProductRelease;
     MonitorHealth health=new MonitorHealth();
     IdleRequest idleListener;

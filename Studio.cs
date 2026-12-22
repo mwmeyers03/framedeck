@@ -152,7 +152,11 @@ partial class Deck {
         return launchCheck;
     }
     void CancelLaunch(){
-        if(launchCheck!=null&&launchCheck.Cancel())Notify("Cancelled. Finishing the background check.");
+        if(launchCheck==null||!launchCheck.Cancel())return;
+        // Search can resume immediately. A second launch still has to wait
+        // for the owner of this check to drain and report any disk fault.
+        if(firstPlay!=null)firstPlay.Checking(false);
+        Notify("Cancelled. Waiting for the current read to finish.");
     }
     bool FinishLaunch(LaunchCheck request,ScanRun early=null){
         if(request!=launchCheck||IsDisposed||Disposing)return false;
@@ -161,12 +165,17 @@ partial class Deck {
         else{
             body.IsEnabled=globalBody.IsEnabled=true;
             var cancel=Get<Button>("cancelCheck");
-            if(cancel.IsKeyboardFocused)navigation[page].Focus();
+            if(cancel.IsKeyboardFocused){
+                if(!request.Cancelled||page!=PlayPage||homeSearch==null||!homeSearch.IsVisible||
+                    !homeSearch.Focus())navigation[page].Focus();
+            }
             ShowPart(cancel,false);ShowPart(Get<Button>("dismiss"),true);
         }
         bool allowed=request.Finish(page,page==0?Selected:null,(!busy||early!=null&&early==activeScan)&&!diskStopped&&Enabled&&Visible&&
             WindowState!=Forms.FormWindowState.Minimized&&finder==null&&OwnedForms.Length==0);
-        if(!busy&&!diskStopped)Notify(allowed?"":"Action cancelled.");
+        if(!diskStopped&&(!busy||early!=null&&!allowed))
+            Notify(allowed?"":!request.Cancelled&&request.Expired?
+                "Verification took too long. Check the drive and try Play again.":"Action cancelled.");
         return allowed;
     }
     bool RefreshHardwareIfChanged(Hardware before){
@@ -229,6 +238,11 @@ partial class Deck {
             ReadApps(false);updatePicker();
             return;
         }
+        string hold=EnhancementEvidence.LaunchHold(g);
+        if(hold!=null){
+            Put(actions,Btn("Review FG","\uE946",()=>{ShowGame(g,SetupTab);Notify(hold);},true,false,hold));
+            return;
+        }
         var play=playButton=Put(actions,Btn("Play via "+g.Platform,"\uE768",()=>PlayGame(g),true,false,"Launch through "+g.Platform));
         actions.Margin=new Thickness(0,17,0,0);play.Margin=new Thickness(0,2,9,2);play.Padding=new Thickness(19,9,19,9);play.MinHeight=40;play.FontSize=14;play.IsEnabled=!busy&&!diskStopped;
         AutomationProperties.SetName(play,"Play "+g.Name+" through "+g.Platform);
@@ -275,6 +289,7 @@ partial class Deck {
             if(game!=Game||direct!=(route!=null)||deck.busy||deck.diskStopped||deck.auditToken!=null||deck.steamWatch!=watch||
                 !adapter.SameAdapter(Hardware.Current)||!deck.games.Contains(game)||!row.Matches(game,watch)||
                 failed!=deck.failedChecks.Contains(game))return false;
+            if(direct&&EnhancementEvidence.LaunchHold(game)!=null)return false;
             if(!manual&&(Review||!PlayDispatchAllowed(game,row.Key,row.Build,watch,direct)))return false;
             string path;
             return direct?route==GamePlay.Route(game):picker!=null&&picker==LaunchPadApps.Picker(game)&&
@@ -283,18 +298,22 @@ partial class Deck {
         internal void Choose(Deck deck){
             if(!deck.games.Contains(Game)||deck.busy||deck.diskStopped||deck.checkingLaunch)return;
             if(deck.auditToken!=null){deck.Notify("Finish checking DLSS settings before launching.");return;}
+            var trace=LaunchTrace.BeginCheck();
             if(Review||!Ready(deck,Game,route!=null)){
                 deck.ShowGame(Game,SetupTab);
                 deck.Notify("Review "+Game.Name+" in Game setup before playing.");
                 return;
             }
             deck.ShowGame(Game,0);
-            if(route!=null)deck.PlayGame(Game,null,this);
-            else deck.OpenApp(new KeyValuePair<string,string>(picker,file),Game,null,this);
+            if(route!=null)deck.PlayGame(Game,null,this,trace);
+            else deck.OpenApp(new KeyValuePair<string,string>(picker,file),Game,null,this,trace);
         }
     }
-    void PlayGame(Game g,HealthEntry entry=null,GameOffer offer=null){
+    void PlayGame(Game g,HealthEntry entry=null,GameOffer offer=null,LaunchTrace trace=null){
+        if(trace==null)trace=LaunchTrace.BeginCheck();
         if(busy||checkingLaunch||diskStopped||!games.Contains(g)||DateTime.UtcNow-lastLaunch<TimeSpan.FromSeconds(2))return;
+        string hold=EnhancementEvidence.LaunchHold(g);
+        if(hold!=null){Notify(hold);return;}
         if(entry!=null?!entry.Ready(this,g,true):page!=PlayPage&&(page!=0||g!=Selected))return;
         bool manual=page==0&&offer==null;
         if(entry==null){
@@ -306,18 +325,21 @@ partial class Deck {
         if(LaunchHeld(key,build))return;
         if(!LaunchTicket.SameSelection(g,key,build,renderer,steamWatch)){Notify("Game details changed. Rescan with F5.");return;}
         var scope=drives.ToArray();
-        var trace=new LaunchTrace();trace.Mark("Play check started");
         var request=BeginLaunch("Checking "+g.Platform+"…");
         var previous=Hardware.Current;
         var dispatcher=view.Dispatcher;
+        trace.Mark("Worker queued");
         System.Threading.ThreadPool.QueueUserWorkItem(delegate{
             trace.Mark("Worker started");DispatchProof proof=null;string uri=null;System.Diagnostics.ProcessStartInfo command=null;Exception error=null; StoreTicket ticket=null;
             try{
+                request.Checkpoint();
                 if(g.HasEncore||g.ListedManaged)Hardware.Detect();
-                var stamp=ScalingStamp();
+                request.Checkpoint();
+                var profiles=new LaunchProfiles(launchSurvey);
                 trace.Mark("Preparing store route");
-                command=GamePlay.Prepare(g,scope,out uri,out ticket);
-                proof=new DispatchProof(g,Home,stamp,ticket);trace.Mark("Worker finished");
+                command=GamePlay.Prepare(g,scope,out uri,out ticket,request.Checkpoint);
+                request.Checkpoint();
+                proof=new DispatchProof(g,Home,profiles,ticket);trace.Mark("Worker finished");
             }catch(Exception ex){error=ex;}
             if(dispatcher.HasShutdownStarted){if(ticket!=null)ticket.Dispose();return;}
             var pendingDispatch=dispatcher.BeginInvoke(new Action(delegate{using(ticket){
@@ -334,12 +356,11 @@ partial class Deck {
                     Notify("Setup changed. Review "+g.Name+" before playing.");return;
                 }
                 try{
-                    trace.Mark("Final check");proof.Verify(g,Home);trace.Mark("Store dispatch");
+                    trace.Mark("Final check");proof.Verify(g,Home,command);
                     var sent=DateTime.UtcNow;
-                    using(var client=System.Diagnostics.Process.Start(command)){}
+                    LaunchTrace.CallWindows(trace,false,delegate{using(var client=System.Diagnostics.Process.Start(command)){}});
                     lastLaunch=DateTime.UtcNow;
-                    trace.Mark("Store returned");TrackLaunch(trace,g,sent);
-                    SentToStore(g,sent);
+                    SentToStore(g,sent,null,proof.RendererStamp,trace);
                     Notify("Sent "+g.Name+" to "+g.Platform+".");
                 }catch(Exception ex){
                     if(Game.DiskFault(ex))HaltMonitoring();
@@ -410,14 +431,17 @@ partial class Deck {
         HandleCreated+=delegate{try{int flag=1;DwmSetWindowAttribute(Handle,20,ref flag,4);}catch{}};
         return scale;
     }
-    void InitializeStudio(){
+    void InitializeStudio(ScanRun timing=null){
+        long mark=timing==null?0:System.Diagnostics.Stopwatch.GetTimestamp();
         double scale=windowScale>0?windowScale:ConfigureWindow();
         System.Windows.Media.RenderOptions.ProcessRenderMode=System.Windows.Interop.RenderMode.SoftwareOnly;
         using(var stream=typeof(Deck).Assembly.GetManifestResourceStream("Studio.xaml"))
             view=(Grid)System.Windows.Markup.XamlReader.Load(stream);
+        if(timing!=null)mark=timing.RecordUi("Loading interface layout",mark,System.Diagnostics.Stopwatch.GetTimestamp());
         if(scale<1)view.LayoutTransform=new ScaleTransform(scale,scale);
         var host=StudioSurface.Create(view);
         Controls.Add(host);
+        if(timing!=null)mark=timing.RecordUi("Attaching interface",mark,System.Diagnostics.Stopwatch.GetTimestamp());
         var release=Get<TextBlock>("releaseNumber");
         release.Text="v"+ProductRelease;
         release.ToolTip=FileIdentity+"\n"+Forms.Application.ExecutablePath;
@@ -470,15 +494,17 @@ partial class Deck {
                 ShowPart(row.Children[1],roomy);
                 ((TextBlock)row.Children[0]).Margin=new Thickness(0,0,roomy?8:0,0);
             }
+            ShowPart(((StackPanel)find.Content).Children[0],!roomy);
+            AutomationProperties.SetAcceleratorKey(find,"Ctrl+K");
         };
         sidebar(true);
         view.SizeChanged+=delegate{
             bool roomy=view.ActualWidth>=1160;
             sidebar(roomy);
-            if(page==PlayPage&&inventoryLoaded&&!busy&&!diskStopped&&!checkingLaunch&&
+            if(page==PlayPage&&!resultsOpen&&inventoryLoaded&&!busy&&!diskStopped&&!checkingLaunch&&
                 shortHome!=(view.ActualHeight>0&&view.ActualHeight<685)){
                 view.Dispatcher.BeginInvoke(new Action(delegate{
-                    if(IsDisposed||Disposing||page!=PlayPage||busy||diskStopped||checkingLaunch||
+                    if(resultsOpen||IsDisposed||Disposing||page!=PlayPage||busy||diskStopped||checkingLaunch||
                        shortHome==(view.ActualHeight>0&&view.ActualHeight<685))return;
                     bool focus=homeSearch!=null&&homeSearch.IsKeyboardFocused;
                     PlayHome();
@@ -496,9 +522,12 @@ partial class Deck {
         Get<Button>("cancelCheck").Click+=delegate{CancelLaunch();};
         typing=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromMilliseconds(135)};
         typing.Tick+=delegate{typing.Stop();Filter();};
-        list.SelectionChanged+=delegate{if(page==0)CancelLaunch();if(filling||busy)return;awaitingSelection=false;section=0;RefreshDetails();};
+        view.PreviewMouseDown+=delegate{CancelLibraryFollow();};
+        view.PreviewMouseWheel+=delegate{CancelLibraryFollow();};
+        list.SelectionChanged+=delegate{if(page==0){CancelLibraryFollow();CancelLaunch();}if(filling||busy)return;awaitingSelection=false;section=0;RefreshDetails();};
         search.TextChanged+=delegate{ShowPart(Get<TextBlock>("placeholder"),search.Text.Length==0);ShowPart(Get<TextBlock>("keyHint"),search.Text.Length==0);ScheduleFilter();};
         view.PreviewKeyDown+=delegate(object sender,KeyEventArgs e){
+            CancelLibraryFollow();
             if(checkingLaunch&&e.IsRepeat&&(e.Key==Key.Enter||e.Key==Key.Space)){e.Handled=true;return;}
             if(e.Key==Key.Escape&&checkingLaunch){CancelLaunch();e.Handled=true;return;}
             if(Keyboard.Modifiers==System.Windows.Input.ModifierKeys.Control&&e.Key==Key.K){QuickFind();e.Handled=true;return;}
@@ -506,12 +535,14 @@ partial class Deck {
             if(Keyboard.Modifiers==System.Windows.Input.ModifierKeys.Control&&e.Key>=Key.D1&&e.Key<=Key.D4&&page==0&&!busy&&UsableEncore(Selected)){
                 ChooseGameTab(new[]{0,1,3,2}[(int)e.Key-(int)Key.D1]);
             }else if(Keyboard.Modifiers==System.Windows.Input.ModifierKeys.Control&&e.Key==Key.F){
-                if(page==PlayPage&&homeSearch!=null){homeSearch.Focus();homeSearch.SelectAll();}
+                if(FocusSessionSearch()){e.Handled=true;return;}
+                else if(page==PlayPage&&homeSearch!=null){homeSearch.Focus();homeSearch.SelectAll();}
                 else if(page==HealthPage&&healthSearch!=null){healthSearch.Focus();healthSearch.SelectAll();}
                 else{Navigate(0);search.Focus();search.SelectAll();}
             }
             else if(Keyboard.Modifiers==System.Windows.Input.ModifierKeys.Control&&e.Key==Key.Home)Navigate(PlayPage);
-            else if(e.Key==Key.Escape&&page==PlayPage&&resultsOpen)CloseResults();
+            else if(e.Key==Key.Escape&&page==PlayPage&&resultsOpen){if(!e.IsRepeat&&!ClearHistoryFilter())CloseResults();}
+            else if(e.Key==Key.Escape&&page==PlayPage&&visit!=null)RestorePlayResults();
             else if(e.Key==Key.Escape&&page==PlayPage&&homeSearch!=null&&homeSearch.Text!="")homeSearch.Clear();
             else if(e.Key==Key.Escape&&page==HealthPage&&healthSearch!=null&&healthSearch.Text!="")healthSearch.Clear();
             else if(e.Key==Key.Escape){if(page!=0)Navigate(0);else if(search.Text!=""||filter!=0)ClearSearch();else Section(0);}
@@ -527,13 +558,21 @@ partial class Deck {
             }else return;
             e.Handled=true;
         };
+        if(timing!=null)mark=timing.RecordUi("Preparing navigation",mark,System.Diagnostics.Stopwatch.GetTimestamp());
         Navigate(PlayPage); // The Library builds its filter controls on first navigation.
+        if(timing!=null)timing.RecordUi(busy?"Building early Play":"Building Play",mark,System.Diagnostics.Stopwatch.GetTimestamp());
         if(pendingNotice!=null){Notify(pendingNotice);pendingNotice=null;}
     }
-    void Navigate(int index){
+    void Navigate(int index){NavigateCore(index,false);}
+    void NavigateCore(int index,bool openingHistory){
+        EndHistoryVisit();
+        CancelLibraryFollow();
+        if(index!=PlayPage)EndVisit();
         launcherAnchor=null;
         resultsOpen=false;
-        if(page==PlayPage&&index!=page){refreshHome=null;homeSearch=null;playReadings=null;}
+        historySearch=null;resetHistory=null;historyReturn=null;historyQuery="";historyView=HistoryView.All;
+        reviewTargets.Clear();
+        if(page==PlayPage&&index!=page){RetirePlayArt();refreshHome=null;homeSearch=null;playReadings=null;}
         if(page==HealthPage&&index!=page)StopAudit();
         if(index!=page)CancelLaunch();
         FlushSearch();CloseFind();
@@ -553,7 +592,8 @@ partial class Deck {
         if(index==1)LauncherPage();
         else if(index==2)SettingsPage();
         else if(index==HealthPage)LibraryHealth();
-        else if(index==PlayPage)PlayHome();
+        // OpenResults draws Sessions immediately after navigation. Skip the unused shelf.
+        else if(index==PlayPage){if(!openingHistory)PlayHome();}
         else if(Selected!=null&&profile!=Selected)RefreshDetails();
         else if(!busy&&Visible){
             if(revisit)Section(SetupTab,false);
@@ -592,7 +632,7 @@ partial class Deck {
             if(refresh!=null)globalBody.IsEnabled=true;
             bool keep=refresh!=null&&refresh==WatchPageRefresh()&&adapter.SameAdapter(Hardware.Current)&&
                 (!resultsOpen||inventory==games)&&
-                (page!=PlayPage||shortHome==(view.ActualHeight>0&&view.ActualHeight<685));
+                (page!=PlayPage||resultsOpen||shortHome==(view.ActualHeight>0&&view.ActualHeight<685));
             BusyState(keep);
             if(!keep)return;
             refresh();
@@ -772,6 +812,7 @@ partial class Deck {
         indexed=games;
     }
     void ScheduleFilter(){
+        CancelLibraryFollow();
         if(filling||busy)return;
         CancelLaunch();
         typing.Stop();
@@ -988,6 +1029,8 @@ partial class Deck {
         var pending=existing==null?OrderedGames().ToArray():null;
         Game current=games.Contains(Selected)?Selected:null;
         if(current!=null)items.Add(Tuple.Create(GameCommand("Game setup",current),(Action)(()=>ShowGame(current,SetupTab))));
+        var sessions=page==0?SessionsFor(current):null;
+        if(sessions!=null)items.Add(Tuple.Create(GameCommand("Sessions",current),(Action)(()=>OpenGameSessions(sessions))));
         if(UsableEncore(current)){
             items.Add(Tuple.Create(GameCommand("Performance",current),(Action)(()=>ShowGame(current,1))));
             items.Add(Tuple.Create(GameCommand("Session report",current),(Action)(()=>ShowGame(current,3))));
@@ -1211,17 +1254,83 @@ partial class Deck {
     }
     Game RunningGame(){
         if(busy||diskStopped)return null;
-        var recent=games.Where(x=>Latest(x)!=null&&DateTime.UtcNow-Latest(x).Seen<TimeSpan.FromSeconds(12)).OrderByDescending(x=>Latest(x).Seen).FirstOrDefault();
-        if(recent!=null)return recent;
-        foreach(var g in games.Where(x=>x.HasEncore&&!x.Deferred&&!x.Incomplete&&!x.Blocked)){
-            try{var s=Live.Read(g);if(s!=null&&s.Running(g))return g;}catch(Exception e){if(Game.DiskFault(e)){HaltMonitoring();break;}}
+        var game=lastScalingFocus==null?null:lastScalingFocus.Game;
+        return RecentScaling(game,DateTime.UtcNow)==null?null:game;
+    }
+    // Only reads game status. This operation can select a profile, never launch or edit it.
+    sealed class LibraryFollow {
+        internal readonly List<Game> Inventory;
+        internal readonly Game Selection;
+        internal readonly int Section;
+        internal readonly System.Diagnostics.Stopwatch Age=System.Diagnostics.Stopwatch.StartNew();
+        internal volatile bool Cancelled;
+        sealed class Candidate {
+            internal Game Game,Source;
+            internal SessionTarget Target;
         }
-        return null;
+        readonly List<Candidate> entries=new List<Candidate>();
+        Candidate match;
+        internal LibraryFollow(List<Game> games,Game selection,int section){
+            Inventory=games;Selection=selection;Section=section;
+            foreach(var g in games){
+                if(!Eligible(g))continue;
+                entries.Add(new Candidate{Game=g,Target=new SessionTarget(g),Source=new Game{Dir=g.Dir,Exe=g.Exe}});
+            }
+        }
+        static bool Eligible(Game g){
+            return g!=null&&g.HasEncore&&!g.Deferred&&!g.Incomplete&&!g.Blocked&&!g.Ambiguous&&
+                !String.IsNullOrWhiteSpace(g.Dir)&&!String.IsNullOrWhiteSpace(g.Exe);
+        }
+        internal bool Any {get{return entries.Count>0;}}
+        internal void Read(Func<Game,bool> running){
+            foreach(var item in entries){
+                if(Cancelled||Age.ElapsedMilliseconds>=2000)return;
+                try{if(running(item.Source)){match=item;return;}}
+                catch(Exception ex){if(Game.DiskFault(ex))throw;}
+            }
+        }
+        internal Game Resolve(List<Game> games,Game selected,int section){
+            if(Cancelled||Age.ElapsedMilliseconds>=2000||match==null||games!=Inventory||
+                selected!=Selection||section!=Section||!Eligible(match.Game)||match.Game.Dir!=match.Source.Dir||
+                match.Game.Exe!=match.Source.Exe||match.Target.Issue(games,match.Game)!=null)return null;
+            return match.Game;
+        }
+    }
+    LibraryFollow following;
+    void CancelLibraryFollow(){if(following!=null)following.Cancelled=true;}
+    bool AllowLibraryFollow(){
+        return !IsDisposed&&!Disposing&&!homePreview&&Visible&&Enabled&&WindowState!=Forms.FormWindowState.Minimized&&
+            page==0&&!busy&&inventoryLoaded&&!diskStopped&&!checkingLaunch&&!awaitingSelection&&
+            finder==null&&filter==0&&search.Text==""&&!search.IsKeyboardFocused&&!typing.IsEnabled&&
+            (openMenu==null||!openMenu.IsOpen)&&OwnedForms.Length==0;
+    }
+    void FindRunningGame(){
+        if(following!=null||!AllowLibraryFollow())return;
+        var request=new LibraryFollow(games,Selected,section);
+        if(!request.Any)return;
+        following=request;
+        var worker=new System.ComponentModel.BackgroundWorker();
+        worker.DoWork+=delegate{request.Read(g=>{
+            var live=Live.Read(g);
+            return live!=null&&live.Running(g);
+        });};
+        worker.RunWorkerCompleted+=delegate(object sender,System.ComponentModel.RunWorkerCompletedEventArgs result){
+            worker.Dispose();
+            if(following!=request)return;
+            following=null;
+            if(IsDisposed||Disposing)return;
+            if(result.Error!=null){if(Game.DiskFault(result.Error))HaltMonitoring();return;}
+            if(!AllowLibraryFollow()||Forms.Form.ActiveForm!=this||RunningGame()!=null)return;
+            var current=request.Resolve(games,Selected,section);
+            if(current!=null&&current!=Selected)ShowGame(current,0);
+        };
+        worker.RunWorkerAsync();
     }
     void FollowGame(){
         if(finder!=null||page!=0||busy||awaitingSelection||filter!=0||search.Text!="")return;
         var current=RunningGame();
         if(current!=null&&current!=Selected)ShowGame(current,0);else UpdateDashboard();
+        if(current==null)FindRunningGame();
     }
     const int ReviewFilter=13,WaitingFilter=14,MatchedFilter=15,VerifiedFilter=16,ProfileFilter=17,StoreFilter=18;
     string selectedStore;
@@ -1351,6 +1460,7 @@ partial class Deck {
         Game prev=Selected;
         bool rebuilt=indexed!=games||!LabelsMatch(labelSources,games);
         bool changeFilter=filter!=shownFilter;
+        bool follow=false;
         try{
             if(rebuilt)Reindex();
             var terms=new Terms(search.Text);
@@ -1374,7 +1484,7 @@ partial class Deck {
             bool preserveSession=preferred==null&&section==3&&match!=null&&UsableEncore(match)&&
                 (match==prev||match==Replacement(candidates,prev));
             preferred=null;preferredSetup=false;
-            if(!restoring&&match==null&&rebuilt&&prev==null&&!awaitingSelection&&search.Text==""&&filter==0)match=RunningGame();
+            if(!restoring&&match==null&&rebuilt&&prev==null&&!awaitingSelection&&search.Text==""&&filter==0){match=RunningGame();follow=match==null;}
             if(rebuilt||!results.SequenceEqual(list.Items.Cast<Game>())||exact>0&&match!=prev&&search.IsKeyboardFocused){
                 awaitingSelection=match==null&&(restoring||awaitingSelection&&prev==null);
                 list.ItemsSource=results;
@@ -1392,6 +1502,7 @@ partial class Deck {
         }finally{filling=false;}
         if(page==0)UpdateLibraryEncore();
         if(changeFilter)FilterBar();
+        if(follow)FindRunningGame();
         return rebuilt&&!preserveProfile||prev!=Selected||Selected==null||profile!=Selected;
     }
     void RetireLibrary(){

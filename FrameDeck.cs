@@ -20,6 +20,7 @@ partial class Game {
     public string Activity="",External="",Decision="",NeuralStatus="";
     Compare comparison;
     Quality tuning;
+    internal bool KnownTuningHold {get{return tuning!=null&&tuning.Held;}}
     internal void ForgetTuningOutput(){if(tuning!=null)tuning.ForgetOutput();}
     public void PauseTuning(string reason=null){
         if(tuning==null)return;
@@ -40,8 +41,8 @@ partial class Game {
     }}
     public void ReadProfile(Lossless ls){
         RuleChanged=false;
-        External=ls==null?"":ls.ProfileLabel(this);
-        Scaling=External==""||Deferred?null:ls.InspectLink(this);
+        if(ls==null){External="";Scaling=null;return;}
+        Scaling=ls.ProfileFor(this,out External);
     }
     public int Rank { get { return Ready?0:HasEncore||Package.Managed(this)?1:FoundFG?2:FoundSR?3:Deferred?5:4; } }
     public override string ToString(){return Name+"    ·    "+(ListedManaged?"Installed":Ready?"Mod candidate":Info.Mode)+(Deferred?"    ·    "+Library.Substring(0,2):"");}
@@ -64,8 +65,13 @@ partial class Game {
         return false;
     }
     internal static bool ProtectionMarker(string n){
-        return n.Contains("easyanticheat")||n.Contains("easy_anti_cheat")||n.Contains("battleye")||n.Contains("anticheat")||n.Contains("anti-cheat")||n=="start_protected_game.exe"||n.StartsWith("beservice")||n.Contains("gameguard")||n=="vgk.sys"||n=="faceitclient.exe"||n=="equ8"||n=="xigncode"||n=="mhyprot2.sys"||
-            n.Contains("easy-anti-cheat")||n.Contains("anti_cheat")||n.StartsWith("xigncode")||n.StartsWith("nprotect")||n.StartsWith("vgk.")||n.StartsWith("denuvoanticheat");
+        // The vendor spellings of anti-cheat all contain one of these exact tokens.
+        // Preserve the legacy culture-sensitive prefix checks for other signatures.
+        return n.Contains("cheat")&&(n.Contains("anticheat")||n.Contains("anti-cheat")||n.Contains("anti_cheat"))||
+            n.Contains("battleye")||n=="start_protected_game.exe"||n.StartsWith("beservice")||
+            n.Contains("gameguard")||n=="vgk.sys"||n=="faceitclient.exe"||n=="equ8"||
+            n=="xigncode"||n=="mhyprot2.sys"||n.StartsWith("xigncode")||n.StartsWith("nprotect")||
+            n.StartsWith("vgk.")||n.StartsWith("denuvoanticheat");
     }
     // Exclude the protection component itself even when a sibling game
     // window is eligible for a standalone external profile.
@@ -84,9 +90,122 @@ partial class Game {
     static void FolderError(int error){
         throw new IOException("Game folder enumeration failed.",unchecked((int)0x80070000)|error);
     }
-    void Visit(string path,string name,FileAttributes flags,Queue<string> todo){
-        string n=name.ToLowerInvariant();
-        if(ProtectionMarker(n))Blocked=true;
+    // Keep one observed reason per inspection. Never retain exceptions,
+    // handles, path fragments or the names of skipped entries.
+    internal sealed class ScanGap {
+        internal readonly string Title,Action,Reason,Next;
+        internal string Detail {get{return Reason+" "+Next;}}
+        ScanGap(string title,string action,string reason,string next){
+            Title=title;Action=action;Reason=reason;Next=next;
+        }
+        internal static readonly ScanGap
+            Linked=new ScanGap("Linked folder","Check location","A folder link or junction was skipped.",
+                "Verify the install location in the launcher. FrameDeck needs a direct local folder."),
+            Offline=new ScanGap("Offline folder","Check availability","A folder was marked offline.",
+                "Check that the game is available locally, then press F5."),
+            Missing=new ScanGap("Folder missing","Check location","A folder was missing at scan time.",
+                "Confirm the install location in the launcher, then press F5."),
+            Denied=new ScanGap("Access denied","Check folder access","Windows denied access during inspection.",
+                "Check that your account can read the installation, then press F5."),
+            Limit=new ScanGap("Folder limit reached","Check scan scope","The scan reached its 8,000-folder limit.",
+                "Check that the launcher points to the game folder itself."),
+            Invalid=new ScanGap("Unsupported path","Check game files","An entry had an unsupported name or path.",
+                "Verify the installation in the launcher before rescanning."),
+            Busy=new ScanGap("Files in use","Retry after updates","Windows reported a sharing violation.",
+                "Wait for the game or update to finish, then press F5."),
+            Storage=new ScanGap("Storage error","Check drive","Windows reported a device or filesystem error.",
+                "Check the drive before trying again."),
+            Unreadable=new ScanGap("Inspection incomplete","Check game files","The scan could not read every entry.",
+                "Check the installation and press F5."),
+            Layout=new ScanGap("Check Encore files","Review game setup","An Encore marker no longer identifies one verified setup.",
+                "Review the installation in Game setup before enabling a generator.");
+        internal static ScanGap From(Exception ex){
+            if(DiskFault(ex))return Storage;
+            if(ex is UnauthorizedAccessException||ex is System.Security.SecurityException)return Denied;
+            if(ex is DirectoryNotFoundException||ex is FileNotFoundException)return Missing;
+            if(ex is PathTooLongException)return Invalid;
+            if(ex is IOException&&((uint)ex.HResult>>16)==0x8007){
+                switch(ex.HResult&65535){
+                case 2:case 3:return Missing;
+                case 5:return Denied;
+                case 32:case 33:return Busy;
+                case 123:case 206:return Invalid;
+                }
+            }
+            return Unreadable;
+        }
+    }
+    ScanGap gap;
+    internal ScanGap Gap {get{return Incomplete&&!Deferred?gap:null;}}
+    internal void NoteGap(ScanGap cause){
+        Incomplete=true;
+        if(gap==null||cause==ScanGap.Storage)gap=cause;
+    }
+    const int WalkLimit=8000;
+#if FRAMEDECK_TEST
+    internal int FixtureWalkLimit=WalkLimit;
+#endif
+    bool WalkFull(){
+#if FRAMEDECK_TEST
+        return WalkFolders>=FixtureWalkLimit;
+#else
+        return WalkFolders>=WalkLimit;
+#endif
+    }
+
+    // A failed plan must not be replaced by a different automatic writer
+    // using the same inventory snapshot. A fresh scan can try again.
+    internal enum SetupBlock {None, LargeFile, Changed,Recovery, Failed}
+    internal SetupBlock SetupBlocked;
+    internal bool AutomaticSetupStopped {get{return SetupBlocked!=SetupBlock.None;}}
+    internal void StopAutomaticSetup(Exception ex){
+        if(ex is Router.RecoveryHeld){SetupBlocked=SetupBlock.Recovery;return;}
+        SetupBlocked=ex is RendererReceipt.AutomaticLimit?SetupBlock.LargeFile:
+            ex.Message==RendererReceipt.Changed||ex.Message==HealthRepair.RendererChanged?
+                SetupBlock.Changed:SetupBlock.Failed;
+    }
+    internal int WalkFolders,WalkEntries,WalkReused;
+    internal long WalkTicks;
+    // Directory enumeration already allocated the name. Reuse lowercase ASCII
+    // data names. Keep invariant casing for every other spelling and script.
+    internal static string ScanName(string name){
+        for(int i=0;i<name.Length;i++){
+            char c=name[i];
+            if(c>127||c>='A'&&c<='Z')return name.ToLowerInvariant();
+        }
+        return name;
+    }
+    // One synchronous walk, never shared between games or across rescans.
+    // Cache only negative leaf classifications, never paths, flags or readiness.
+    sealed class AssetNames {
+        readonly System.Globalization.CultureInfo culture=System.Globalization.CultureInfo.CurrentCulture;
+        internal readonly string[] Slots=new string[512];
+        int misses,skip;
+        internal bool Repeated(string name,out int slot){
+            slot=-1;
+            if(skip>0){skip--;return false;}
+            if(!Object.ReferenceEquals(culture,System.Globalization.CultureInfo.CurrentCulture))return false;
+            slot=name.GetHashCode()&(Slots.Length-1);
+            if(String.Equals(Slots[slot],name,StringComparison.Ordinal)){misses=0;return true;}
+            // Bound the extra work on large runs of unique asset names.
+            if(++misses==512){misses=0;skip=2048;}
+            return false;
+        }
+    }
+#if FRAMEDECK_TEST
+    internal void VisitFixture(string[] files,bool reuse){
+        var names=reuse?new AssetNames():null;
+        var todo=new Queue<string>();
+        foreach(var file in files)Visit("fixture",file,FileAttributes.Normal,todo,names);
+    }
+#endif
+    void Visit(string path,string name,FileAttributes flags,Queue<string> todo,AssetNames names){
+        WalkEntries++;
+        int slot=-1;
+        if(names!=null&&!Blocked&&(flags&(FileAttributes.Directory|FileAttributes.ReparsePoint|FileAttributes.Offline))==0&&
+            names.Repeated(name,out slot)){WalkReused++;return;}
+        string n=ScanName(name);
+        if(!Blocked&&ProtectionMarker(n))Blocked=true;
         if(n.EndsWith(".dll",StringComparison.Ordinal)||n.EndsWith(".exe",StringComparison.Ordinal)||
             n=="framedeck-encore.txt"||n=="optiscaler.ini"||n=="dlssg_sm86.ini"||n=="rtx-encore.jsonc"||n=="dlssg_to_fsr3.ini"){
             string file=Path.Combine(path,name);
@@ -98,12 +217,14 @@ partial class Game {
             if(n.EndsWith("-win64-shipping.exe")&&!n.Contains("server")&&(flags&(FileAttributes.Directory|FileAttributes.ReparsePoint))==0)Shipping.Add(file);
             if(n=="nvngx_dlssg.dll")FoundFG=true;
             if(n=="nvngx_dlss.dll")FoundSR=true;
+        }else if(slot>=0&&!Blocked){
+            names.Slots[slot]=name;
         }
         if((flags&FileAttributes.Directory)==0||n.StartsWith("framedeck-off-")||n.StartsWith(".framedeck-")||n=="dlssg_sm86")return;
-        if((flags&(FileAttributes.ReparsePoint|FileAttributes.Offline))!=0){Incomplete=true;return;}
+        if((flags&(FileAttributes.ReparsePoint|FileAttributes.Offline))!=0){NoteGap((flags&FileAttributes.ReparsePoint)!=0?ScanGap.Linked:ScanGap.Offline);return;}
         todo.Enqueue(Path.Combine(path,name));
     }
-    void ReadFolder(string path,IntPtr data,Queue<string> todo){
+    void ReadFolder(string path,IntPtr data,Queue<string> todo,AssetNames names,Action checkpoint=null){
         if(path.Length<245&&path.Length>2&&path[1]==':'&&path[2]=='\\'){
             var handle=FindFirstFileEx(Path.Combine(path,"*"),1,data,0,IntPtr.Zero,0);
             if(handle!=new IntPtr(-1)){
@@ -114,9 +235,10 @@ partial class Game {
                         var name=Marshal.PtrToStringUni(IntPtr.Add(data,44));
                         if(name=="."||name=="..")continue;
                         if(name.Length==0||name.EndsWith(".",StringComparison.Ordinal)||name.EndsWith(" ",StringComparison.Ordinal)){
-                            Incomplete=true;continue;
+                            NoteGap(ScanGap.Invalid);continue;
                         }
-                        Visit(path,name,(FileAttributes)Marshal.ReadInt32(data),todo);
+                        if(checkpoint!=null&&(WalkEntries&255)==0)checkpoint();
+                        Visit(path,name,(FileAttributes)Marshal.ReadInt32(data),todo,names);
                     }while(FindNextFile(handle,data));
                     int end=Marshal.GetLastWin32Error();
                     if(end!=18)FolderError(end);
@@ -126,24 +248,35 @@ partial class Game {
             int error=Marshal.GetLastWin32Error();
             if(error!=2&&error!=87&&error!=50)FolderError(error);
         }
-        foreach(var item in new DirectoryInfo(path).EnumerateFileSystemInfos())Visit(path,item.Name,item.Attributes,todo);
+        foreach(var item in new DirectoryInfo(path).EnumerateFileSystemInfos()){
+            if(checkpoint!=null&&(WalkEntries&255)==0)checkpoint();
+            Visit(path,item.Name,item.Attributes,todo,names);
+        }
     }
-    void Probe(){
+    void Probe(Action checkpoint=null){
+        WalkFolders=WalkEntries=WalkReused=0;WalkTicks=0;
         StartProbe();Shipping.Clear();OtherGenerator=false;singleGenerator=null;
-        FoundFG=FoundSR=Incomplete=Blocked=false;
-        if(Deferred||String.IsNullOrEmpty(Root)||!Directory.Exists(Root)){Incomplete=true;return;}
-        CheckPath(Root);
+        gap=null;FoundFG=FoundSR=Incomplete=Blocked=false;
+        if(Deferred){Incomplete=true;return;}
+        if(String.IsNullOrEmpty(Root)){NoteGap(ScanGap.Unreadable);return;}
+        try{CheckPath(Root,this);}
+        catch(Exception ex){NoteGap(ScanGap.From(ex));throw;}
         if(Recomp){ProbeRecomp();return;}
-        var todo=new Queue<string>();todo.Enqueue(Root);int visited=0;
-        IntPtr data=Marshal.AllocHGlobal(592); // sizeof(WIN32_FIND_DATAW)
+        var todo=new Queue<string>();todo.Enqueue(Root);long walkStart=Stopwatch.GetTimestamp();
+        AssetNames names=null;
+        IntPtr data=Marshal.AllocHGlobal(592);
         try{
             while(todo.Count!=0){
-                if(++visited>8000){Incomplete=true;break;}
+                if(checkpoint!=null)checkpoint();
+                if(WalkFull()){NoteGap(ScanGap.Limit);break;} WalkFolders++;
                 string path=todo.Dequeue();
-                try{ReadFolder(path,data,todo);}
-                catch(Exception ex){if(DiskFault(ex))throw;Incomplete=true;}
+                if(names==null&&WalkEntries>=64&&!Blocked)names=new AssetNames();
+                try{ReadFolder(path,data,todo,names,checkpoint);}
+                catch(OperationCanceledException){throw;}
+                catch(Exception ex){NoteGap(ScanGap.From(ex));if(DiskFault(ex))throw;}
             }
-        }finally{Marshal.FreeHGlobal(data);}
+        }finally{Marshal.FreeHGlobal(data);WalkTicks=Stopwatch.GetTimestamp()-walkStart;}
+        if(checkpoint!=null)checkpoint();
         if(Launcher!=null)ResolveLauncher();
         try{DiscoverEncore();}finally{RecoverMarker();}
         BindRenderer();
@@ -152,12 +285,14 @@ partial class Game {
             if(target!=null&&HasLoader(Path.GetDirectoryName(target)))UnresolvedLoader=true;
         }
     }
-    public void Inspect(bool stopOnDiskFault=false){
+    public void Inspect(bool stopOnDiskFault=false,Action checkpoint=null){
+        gap=null;
         Upgrade=null;UpgradeNote="";
         Ready=CanChange=CanRestore=HasEncore=false;Current=Previous=0;Activity="";
+        if(StoreConflict){Ambiguous=Blocked=true;Features="Registration conflict";Reason=Launcher.ConflictDetail;return;}
         if(Deferred){Features="Cached listing";Reason="This library is on "+Library.Substring(0,2)+". Only Steam metadata is available. Check Drives or add a library folder to inspect game files.";return;}
         try{
-            Probe();Features=(FoundSR?"DLSS SR  ":"")+(FoundFG?"DLSS FG":"");
+            Probe(checkpoint);Features=(FoundSR?"DLSS SR  ":"")+(FoundFG?"DLSS FG":"");
             if(Features=="")Features=Incomplete?"Unverified":"No DLSS files seen";
             if(Recomp){Reason=RecompReason();return;}
             HasEncore=Encore.Managed(this);
@@ -202,11 +337,17 @@ partial class Game {
             Validate(false);Ready=true;
             Reason=AppId=="3768760"?"Offline campaign only after initial online setup. Avoid online features. Start with 2x.":"Single-player with offline metadata and native FG files. Check the Dynamic compatibility result below.";
         }catch(Exception ex){
-            if(ex is UnauthorizedAccessException||ex is System.Security.SecurityException)Incomplete=true;
-            if(DiskFault(ex)){if(stopOnDiskFault)throw;Incomplete=true;Ready=CanChange=false;}
+            if(ex is OperationCanceledException){
+                Incomplete=true;
+                Ready=CanChange=CanRestore=false;
+                throw;
+            }
+            if(ex is UnauthorizedAccessException||ex is System.Security.SecurityException)NoteGap(ScanGap.Denied);
+            if(DiskFault(ex)){NoteGap(ScanGap.Storage);Ready=CanChange=CanRestore=false;if(stopOnDiskFault)throw;}
             // Retain the marker for recovery, but never treat it alone as
             // a verified installation or offer trials against this payload.
             if(HasEncore){Incomplete=true;CanRestore=false;Reason="Encore check failed. "+ex.Message;}
+            else if(Gap!=null){Features="Unverified";Reason=Gap.Detail;}
             else Reason=ex.Message;
         }
     }
@@ -285,9 +426,19 @@ partial class Game {
         if(!coexist&&Directory.GetFiles(Dir,"*.asi").Length>0)throw new IOException("Existing ASI mod detected. Use the official route.");
     }
     public static bool Exists(string s){return File.Exists(s)||Directory.Exists(s);}
-    public static void CheckPath(string dir){
-        for(var d=new DirectoryInfo(dir);d!=null;d=d.Parent)
-            if((d.Attributes&(FileAttributes.ReparsePoint|FileAttributes.Offline))!=0)throw new IOException("Links, junctions and offline folders are unsupported.");
+    public static void CheckPath(string dir){CheckPath(dir,null);}
+    static void CheckPath(string dir,Game scan){
+        for(var d=new DirectoryInfo(dir);d!=null;d=d.Parent){
+            // Directory.Exists suppresses access and device faults. The
+            // attribute read identifies a missing root without a second probe.
+            var flags=scan==null?d.Attributes:File.GetAttributes(d.FullName);
+            if(scan!=null&&(flags&FileAttributes.Directory)==0)
+                {scan.NoteGap(ScanGap.Invalid);throw new IOException("Expected a game folder.");}
+            if((flags&(FileAttributes.ReparsePoint|FileAttributes.Offline))!=0){
+                if(scan!=null)scan.NoteGap((flags&FileAttributes.ReparsePoint)!=0?ScanGap.Linked:ScanGap.Offline);
+                throw new IOException("Links, junctions and offline folders are unsupported.");
+            }
+        }
     }
 }
 static class Package {
@@ -423,7 +574,7 @@ static class Package {
     public static void CheckArchive(string zip){
         if(Hash(zip)!=Fingerprint)throw new IOException("Choose the original 0.4.2 x64 release. Archive hash mismatch.");
     }
-    public static void Install(Game g,string zip,int factor){
+    public static void Install(Game g,string zip,int factor,Action recheck=null){
         Hardware.RequireLegacy();
         Lossless.CheckConflict(g);
         g.Guard(false);
@@ -446,6 +597,7 @@ static class Package {
                     Save(Path.Combine(stage,Ini),Config(factor));
                     Save(Path.Combine(stage,Stamp),Fingerprint+" "+factor+"x");
                     g.Guard(false);
+                    if(recheck!=null)recheck();
                     MoveSet(stage,g.Dir,false);
                 } finally {
                     // Only the newly created staging directory, with fixed file names.

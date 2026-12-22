@@ -35,6 +35,7 @@ partial class Lossless {
         sharedBlocked=true;
         var group=groups[0];
         int target;
+        if(globalUncertainty||invalidRules!=null&&invalidRules.Contains(group))return;
         if(groups.Length!=1||!Auto(group)||group.Elements().Any(e=>e.HasElements)||
             group.Elements().GroupBy(e=>e.Name).Any(s=>s.Count()!=1)||
             !SupportedFG(group)||Value(group,"LSFG3Mode1")!="ADAPTIVE"||
@@ -77,8 +78,11 @@ partial class Lossless {
     IEnumerable<string> Rules(){
         return profiles.Elements("Profile").Select(p=>Shared(p)?Value(p,"Path")+"|"+SettingsOnly(p).ToString(SaveOptions.DisableFormatting):p.ToString(SaveOptions.DisableFormatting)).OrderBy(v=>v,StringComparer.Ordinal);
     }
-    internal int GroupIdentical(IEnumerable<Game> games,int target){
-        if(sharedBlocked||Auto(defaults)||target<30||target>600)return 0;
+    // Preview against the survey's immutable index. Only an editable reader
+    // may apply a plan, and it computes its own from the newly opened file.
+    HashSet<XElement> GroupCandidates(IEnumerable<Game> games,int target){
+        var merge=new HashSet<XElement>();
+        if(invalidRules!=null||sharedBlocked||Auto(defaults)||target<30||target>600)return merge;
         var sample=SharedTemplate();
         if(sample==null){
             sample=new XElement(defaults);
@@ -86,20 +90,27 @@ partial class Lossless {
             SelectFG(sample);sample.SetElementValue("LSFG3Mode1","ADAPTIVE");
             sample.SetElementValue("LSFG3Target",target);sample.SetElementValue("DrawFps",true);
         }
-        var merge=new HashSet<XElement>();
+        // Count each profile once even if the inventory includes duplicate rows.
         foreach(var g in games){
-            if(!g.AutoScaleScope||g.BrowseOnly||g.Deferred||g.Root==null||g.Ambiguous||g.Incomplete||g.Desktop)continue;
+            if(g.AutomaticSetupStopped||!g.AutoScaleScope||g.BrowseOnly||g.Deferred||g.Root==null||g.Ambiguous||g.Incomplete||g.Desktop)continue;
             var p=Own(g);
             if(p==null||Shared(p)||p.Elements("Path").Count()!=1||p.Elements("Title").Count()!=1||
                 !SameSettings(sample,p)||!ExactFile(Value(p,"Path"))||Overlaps(g,Value(p,"Path"))||
                 g.ScannedBinary(Value(p,"Path"))==null)continue;
             merge.Add(p);
         }
-        if(merge.Count+profiles.Elements("Profile").Skip(1).Count(Shared)>2048)return 0;
+        if(merge.Count+profiles.Elements("Profile").Skip(1).Count(Shared)>2048)merge.Clear();
+        return merge;
+    }
+
+    internal int GroupIdentical(IEnumerable<Game> games,int target){
+        if(survey)throw new InvalidOperationException("Cannot group rules in a read-only survey.");
+        var merge=GroupCandidates(games,target);
         foreach(var p in merge)p.SetElementValue("Title",SharedTitle);
         return merge.Count;
     }
     internal byte[] SerializeSettings(){
+        RequireClearFields();
         var output=new XDocument(doc);
         var rows=output.Root.Element("GameProfiles").Elements("Profile").Skip(1).Where(Shared).ToArray();
         if(!sharedBlocked&&rows.Length>1){

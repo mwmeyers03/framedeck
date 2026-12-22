@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using C=System.Windows.Controls;
 using Brush=System.Windows.Media.Brush;
@@ -29,13 +30,17 @@ partial class Lossless {
     static void SelectFG(XElement p){
         string mode=Value(p,"FrameGeneration");
         if(SupportedFG(p))return;
-        if(mode.StartsWith("LSFG",StringComparison.Ordinal)&&mode!="LSFG2"&&mode!="LSFG1")
+        if(mode!=""&&!Equal(mode,"Off")&&mode!="LSFG2"&&mode!="LSFG1")
             throw new IOException("Unknown Lossless Scaling version. Profile preserved.");
         p.SetElementValue("FrameGeneration","LSFG3");
     }
+    internal string RuleSnapshot(Game g){
+        var rule=Own(g);
+        return rule==null?null:rule.ToString(SaveOptions.DisableFormatting);
+    }
     public bool Custom(Game g){
         var owned=Own(g);
-        return Auto(defaults)||ForGame(g).Any(x=>(Match(x,g)||Value(x,"Title")==Title(g))&&(x!=owned||!Auto(x)||!SupportedFG(x)||Value(x,"LSFG3Mode1")!="ADAPTIVE"||Value(x,"Path").Contains(";")));
+        return AmbiguousAuto(g)||Auto(defaults)||ForGame(g).Any(x=>(Match(x,g)||Value(x,"Title")==Title(g))&&(x!=owned||!Auto(x)||!SupportedFG(x)||Value(x,"LSFG3Mode1")!="ADAPTIVE"||Value(x,"Path").Contains(";")));
     }
     // Read-only preflight. The real undo takes exclusive handles and revalidates both files.
     internal string ReviewRecovery(bool busy){
@@ -54,8 +59,9 @@ partial class Lossless {
     }
     public void RevertLastSave(){RevertLastSave(null);}
     internal void RevertLastSave(Action recheck){
-        if(previous==null||Running("LosslessScaling")||ScalingApp.Pending)
+        if(previous==null)
             throw new IOException("Lossless Scaling settings changed. Original backup preserved.");
+        RequireProfileIdle();
         CommitProfile(written,initial,true,recheck);
         written=null;previous=null;
     }
@@ -65,7 +71,10 @@ partial class Lossless {
     static bool Auto(XElement p){return Value(p,"AutoScale").Equals("true",StringComparison.OrdinalIgnoreCase);}
     static bool Equal(string a,string b){return String.Equals(a,b,StringComparison.OrdinalIgnoreCase);}
     static bool Match(XElement p,Game g){
-        foreach(string item in Value(p,"Path").Split(';')){
+        return MatchFilter(Value(p,"Path"),g);
+    }
+    static bool MatchFilter(string filter,Game g){
+        foreach(string item in filter.Split(';')){
             string s=item.Trim().Trim('"').Replace('/','\\');
             if(s.Length==0)continue;
             if(Equal(s,g.Name)||Equal(s,g.Exe)||Equal(s,Path.GetFileName(g.Exe))||InRoot(s,g.Root))return true;
@@ -101,6 +110,10 @@ partial class Lossless {
         if(before!=File.GetLastWriteTimeUtc(path))throw new IOException("Lossless Scaling settings changed during the read.");
         return bytes;
     }
+    internal string SurveyStamp(){
+        if(!survey)throw new InvalidOperationException("Launch checks require a read-only profile survey.");
+        using(var stream=new MemoryStream(initial,false))return RuntimeSet.Sum(stream);
+    }
     public Lossless(string file):this(file,ReadSettings(file)){}
     static byte[] ReadSettings(string path){
         if(!File.Exists(path))throw new IOException("Open Lossless Scaling once and save settings before using this feature.");
@@ -117,14 +130,17 @@ partial class Lossless {
             doc=XDocument.Load(reader);
         profiles=doc.Root.Element("GameProfiles");defaults=profiles==null?null:profiles.Elements("Profile").FirstOrDefault();
         if(doc.Root.Name!="Settings"||defaults==null||Value(defaults,"Path")!="")throw new IOException("Unsupported Lossless Scaling profiles.");
+        CheckProfileFields();
         ExpandShared();
     }
     public string Shortcut {get{return (Value(doc.Root,"HotkeyModifierKeys").Replace(" "," + ")+" + "+Value(doc.Root,"Hotkey")).Trim(' ','+');}}
     static string Title(Game g){return "FrameDeck "+(g.Desktop?"Desktop":g.Launcher!=null?g.Platform:g.AppId)+" - "+g.Name;}
     XElement Own(Game g){
+        if(AmbiguousAuto(g))return null;
         if(g.Deferred||g.Root==null)return null;
         string title=Title(g);
         foreach(var p in ForGame(g)){
+            if(invalidRules!=null&&invalidRules.Contains(p))continue;
             string file=Value(p,"Path");
             if(!InRoot(file,g.Root)||!ExactFile(file))continue;
             if(Shared(p)){
@@ -153,6 +169,7 @@ partial class Lossless {
     // No executable checks or directory reads are made from a profile-only path.
     public void AddListings(System.Collections.Generic.List<Game> entries){
         foreach(var p in profiles.Elements("Profile").Skip(1)){
+            if(invalidRules!=null&&invalidRules.Contains(p))continue;
             var name=System.Text.RegularExpressions.Regex.Match(Value(p,"Title"),@"^FrameDeck (Epic|GOG|Ubisoft|Twitch|Desktop|Xbox|Local|Shortcut|RecompLauncher) - (.+)$");
             string file=Value(p,"Path");
             if(!name.Success||!Auto(p)||!System.Text.RegularExpressions.Regex.IsMatch(file,@"^[A-Za-z]:\\[^:*?""<>|;]+\.exe$",System.Text.RegularExpressions.RegexOptions.IgnoreCase)||
@@ -165,14 +182,46 @@ partial class Lossless {
         }
     }
     public string ProfileLabel(Game g){
+        if(!g.Deferred&&AmbiguousAuto(g))return "";
+        bool active,unknown;
+        return ProfileLabel(g,out active,out unknown);
+    }
+    // Keep default and unsupported automatic rules out of coverage totals.
+    // They still matter when launching, even if FrameDeck never starts LS.
+    internal ScalingLink ProfileFor(Game g,out string label){
+        bool active,unknown;
+        if(!g.Deferred&&AmbiguousAuto(g)){
+            label="";
+            return new ScalingLink{AutomaticRisk=true}.Block(AmbiguousRule);
+        }
+        label=ProfileLabel(g,out active,out unknown);
+        if(g.Deferred)return null;
+        if(unknown)return new ScalingLink{AutomaticRisk=true}.Block(EnhancementEvidence.UnknownAuto);
+        if(label=="")return null;
+        var link=InspectLink(g);
+        link.AutomaticRisk=active&&link.Issue!="";
+        return link;
+    }
+    static bool PossibleGenerator(XElement profile){
+        return Auto(profile)&&!Equal(Value(profile,"FrameGeneration").Trim(),"Off");
+    }
+    string ProfileLabel(Game g,out bool active,out bool unknown){
+        active=false;
+        unknown=!g.Deferred&&PossibleGenerator(defaults);
         foreach(var p in ForGame(g)){
+            if(invalidRules!=null&&invalidRules.Contains(p))continue;
             string path=Value(p,"Path");
-            if(!Auto(p)||!SupportedFG(p))continue;
+            if(!Auto(p))continue;
+            if(!SupportedFG(p)){
+                if(!g.Deferred&&g.Root!=null&&PossibleGenerator(p)&&Match(p,g))unknown=true;
+                continue;
+            }
             if(g.Deferred){
                 if(string.IsNullOrEmpty(g.AppId)||string.IsNullOrEmpty(g.Library)||
                    !Value(p,"Title").StartsWith("FrameDeck "+g.AppId+" - ",StringComparison.Ordinal)||
                    !path.StartsWith(g.Library.TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase))continue;
             }else if(g.Root==null||!Match(p,g))continue;
+            active=true;
             int fps;
             if(Value(p,"LSFG3Mode1")=="ADAPTIVE"&&int.TryParse(Value(p,"LSFG3Target"),out fps))return AdaptiveLabel(p,fps);
             return Model(p);
@@ -181,12 +230,13 @@ partial class Lossless {
             return "LSFG path changed";
         return "";
     }
-    public bool Enabled(Game g){return Auto(defaults)||ForGame(g).Any(p=>Match(p,g)&&Auto(p));}
+    public bool Enabled(Game g){return AmbiguousAuto(g)||Auto(defaults)||ForGame(g).Any(p=>Match(p,g)&&Auto(p));}
     public static bool Active(Game g){return File.Exists(FileName)&&new Lossless(FileName).Enabled(g);}
     public static void CheckConflict(Game g){
         if(Active(g))throw new IOException("Lossless Scaling Auto Scale matches this game. Remove or disable that profile and restart Lossless Scaling before enabling the mod.");
     }
     public string Status(Game g){
+        if(AmbiguousAuto(g))return AmbiguousRule;
         var matched=ForGame(g).Where(x=>Match(x,g)).ToList();
         if(matched.Count>1)return "Multiple filters match. Check the profiles in Lossless Scaling.";
         var p=matched.FirstOrDefault()??defaults;
@@ -196,7 +246,7 @@ partial class Lossless {
     // A filter can name a window or a process. A basename match is enough
     // to defer a restart. Never inspect another process to resolve its path.
     internal bool MayBeRunning(System.Collections.Generic.IEnumerable<string> processes){
-        if(Auto(defaults))return true;
+        if(Auto(defaults)||globalUncertainty||uncertainFilters!=null)return true;
         return MayMatch(profiles.Elements("Profile").Skip(1).Where(Auto).Select(p=>Value(p,"Path")),processes);
     }
     internal static bool MayMatch(System.Collections.Generic.IEnumerable<string> filters,System.Collections.Generic.IEnumerable<string> processes){
@@ -226,9 +276,21 @@ partial class Lossless {
         try{return ls.MayBeRunning(all.Select(p=>p.ProcessName));}
         finally{foreach(var p in all)p.Dispose();}
     }
+    // A running helper may own unsaved settings. Never close or restart it.
+    internal const string ProfileWait="Lossless Scaling is open or starting. Profile edits wait for exit. When ready, exit from the tray and rescan.";
+    internal sealed class ProfileBusy : IOException {
+        internal ProfileBusy():base(ProfileWait){}
+    }
+    internal static void RequireProfileIdle(){
+        if(ScalingApp.Pending||Running("LosslessScaling"))
+            throw new ProfileBusy();
+    }
+#if FRAMEDECK_TEST
+    [ThreadStatic] internal static bool FixtureHelperOpen;
+#endif
     public static bool Running(string process){
 #if FRAMEDECK_TEST
-        if(process=="LosslessScaling")return false;
+        if(process=="LosslessScaling")return FixtureHelperOpen;
 #endif
         var list=Process.GetProcessesByName(process);
         foreach(var p in list)p.Dispose();return list.Length>0;
@@ -253,6 +315,7 @@ partial class Lossless {
         WriteProfile(g,exe,target,remove,external,false);
     }
     void WriteProfile(Game g,string exe,int target,bool remove,bool external,bool selected){
+        RequireClearFields();
         var old=Own(g);
         if(g.Desktop&&(g.AppId!=null||external||Custom(g)||!Equal(g.Exe,exe)||old!=null&&!Equal(Value(old,"Path"),exe)))
             throw new IOException("This external profile needs review.");
@@ -277,6 +340,7 @@ partial class Lossless {
     // Try the exact edit on an isolated copy. A failed switch must not turn
     // off Encore just to discover a disabled profile or an incompatible XML schema.
     internal void RequireUnchanged(bool writing=true){
+        if(writing)RequireClearFields();
         if(writing&&(File.GetAttributes(path)&FileAttributes.ReadOnly)!=0)
             throw new IOException("Lossless Scaling settings are read-only. Review the file before switching generators.");
         if(!initial.SequenceEqual(ReadSettings(path)))throw new IOException("Lossless Scaling settings changed. Review this profile again.");
@@ -296,6 +360,7 @@ partial class Lossless {
             throw new IOException("The proposed profile could not be verified. Review Lossless Scaling settings.");
     }
     void SetRule(Game g,string exe,int target,XElement old){
+        RequireClearFields();
         if(Overlaps(g,exe))
             throw new IOException("Existing Lossless Scaling filter or global Auto Scale detected. Manage it in Lossless Scaling.");
         foreach(string key in new[]{"Title","FrameGeneration","LSFG3Mode1","LSFG3Target","AutoScale","ScalingType"})
@@ -319,8 +384,8 @@ partial class Lossless {
     public void Save(){Save(null);}
     internal void Save(Action recheck){
         if(survey)throw new InvalidOperationException("An inspection snapshot cannot be saved.");
-        if(ScalingApp.Pending)throw new IOException("Lossless Scaling is starting. Wait before saving a profile.");
-        if(Running("LosslessScaling"))throw new IOException("Exit Lossless Scaling from its tray icon first, then try again.");
+        RequireClearFields();
+        RequireProfileIdle();
         byte[] intended=SerializeSettings();
         if(!MatchesRules(new Lossless(path,intended)))throw new IOException("Profile validation failed.");
         previous=CommitProfile(initial,intended,false,recheck);
@@ -330,7 +395,45 @@ partial class Lossless {
     // Compare and write on one exclusive handle. Keep a durable preimage
     // because an interrupted in-place write is not crash-atomic.
     partial void BeforeProfileWrite(bool reverting);
+    // Save and rollback share the selection. No handles persist between calls.
+    Dictionary<string,string> renderers;
+    RendererReceipt automaticProof;
+    internal void BindAutomatic(string file,string identity,RendererReceipt proof){
+        if(proof==null||automaticProof!=null&&proof!=automaticProof)throw new IOException(RendererReceipt.Changed);
+        proof.RequireHeld();
+        BindRenderer(file,identity);
+        automaticProof=proof;
+    }
+    internal void BindRenderer(string file,string identity=null){
+        if(Saved)throw new IOException("Reopen the saved profile before editing.");
+        if(renderers==null)renderers=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        string prior;
+        if(identity==null)identity=SettingsSweep.Identity(file);
+        if(renderers.TryGetValue(file,out prior)&&prior!=identity)
+            throw new IOException("The renderer changed. Rescan before changing profiles.");
+        renderers[file]=identity;
+    }
     string CommitProfile(byte[] expected,byte[] desired,bool reverting,Action recheck){
+        // A later rollback must reopen and prove the original renderer.
+        // During a live transaction Require borrows the caller's held file.
+        using(automaticProof==null?null:automaticProof.Require())
+            return CommitBound(expected,desired,reverting,recheck);
+    }
+    string CommitBound(byte[] expected,byte[] desired,bool reverting,Action recheck){
+        if(renderers==null)return CommitXml(expected,desired,reverting,recheck);
+        var held=new List<FileStream>(renderers.Count);
+        try{
+            foreach(var renderer in renderers){
+                held.Add(HealthRepair.HoldRenderer(renderer.Key));
+                if(SettingsSweep.Identity(renderer.Key)!=renderer.Value)
+                    throw new IOException("The renderer changed. Rescan before changing profiles.");
+            }
+            return CommitXml(expected,desired,reverting,recheck);
+        }finally{
+            foreach(var stream in held)stream.Dispose();
+        }
+    }
+    string CommitXml(byte[] expected,byte[] desired,bool reverting,Action recheck){
         Game.CheckPath(Path.GetDirectoryName(path));
         if(!SteamInstall.Regular(path)||reverting&&!SteamInstall.Regular(previous))
             throw new IOException("Unavailable Lossless Scaling file.");
@@ -345,7 +448,7 @@ partial class Lossless {
                 else if(!SameBytes(copy,desired))throw new IOException("The original backup changed.");
                 BeforeProfileWrite(reverting);
                 if(recheck!=null)recheck();
-                if(ScalingApp.Pending||Running("LosslessScaling"))throw new IOException("Lossless Scaling started during the check.");
+                RequireProfileIdle();
                 try{WriteVerified(live,desired);}
                 catch(Exception ex){
                     if(!Game.DiskFault(ex))WriteVerified(live,expected);
@@ -505,9 +608,9 @@ class Fallback:FlowDialog {
         if(change==null)return;
         string issue=change.UndoIssue();
         if(issue!=null){Feedback(issue,Gold);return;}
-        if(!Confirm(this,"Undo target",change.Reverse,"Undo target"))return;
         try{
-            change.Undo();lastTarget=null;undo.Visibility=System.Windows.Visibility.Collapsed;
+            if(!change.Confirm(this,"Undo target","Undo target",change.Undo,true))return;
+            lastTarget=null;undo.Visibility=System.Windows.Visibility.Collapsed;
             game.Inspect();game.ReadProfile(new Lossless(Lossless.FileName));permission.IsChecked=false;Reload();
             Feedback("Previous target restored. Backup retained.",Mint);
         }catch(Exception ex){Feedback(ex.Message,Gold);}
@@ -524,21 +627,22 @@ class Fallback:FlowDialog {
             if(!deleting&&manual&&permission.IsChecked!=true)return;
             int rate=deleting?0:ReadTarget(target);
             int old=!manual&&Package.Managed(game)?game.Current:0;
-            var review=new ScalingReview(RuntimeSet.Home,game,ls,exe,rate,manual,old);
-            if(!Confirm(this,deleting?"Remove profile":"Save Adaptive profile",review.Description,deleting?"Remove":"Save profile"))return;
-            review.BeforeChange();
-            bool changed=false;
-            try{
-                if(!deleting&&old>1){Package.Change(game,old,1,false);changed=true;}
-                if(!deleting&&manual)ls.EditSelected(game,exe,rate);
-                else ls.Edit(game,exe,rate,deleting);
-                review.Commit();
-                lastTarget=review.TargetOnly?review:null;
-                undo.Visibility=lastTarget==null?System.Windows.Visibility.Collapsed:System.Windows.Visibility.Visible;
-            }catch{
-                if(changed&&!ls.Saved)Package.Change(game,1,old,true);
-                throw;
-            }
+            var review=new ScalingReview(RuntimeSet.Home,game,ls,exe,rate,manual,old,dialog:true);
+            if(!review.Confirm(this,deleting?"Remove profile":"Save Adaptive profile",deleting?"Remove":"Save profile",delegate{
+                review.BeforeChange();
+                bool changed=false;
+                try{
+                    if(!deleting&&old>1){Package.Change(game,old,1,false);changed=true;}
+                    if(!deleting&&manual)ls.EditSelected(game,exe,rate);
+                    else ls.Edit(game,exe,rate,deleting);
+                    review.Commit();
+                    lastTarget=review.TargetOnly?review:null;
+                    undo.Visibility=lastTarget==null?System.Windows.Visibility.Collapsed:System.Windows.Visibility.Visible;
+                }catch{
+                    if(changed&&!ls.Saved)Package.Change(game,1,old,true);
+                    throw;
+                }
+            }))return;
             game.Inspect();game.ReadProfile(new Lossless(Lossless.FileName));permission.IsChecked=false;Reload();
             Feedback(deleting?"Profile removed with backup. Automatic setup is paused for this game.":
                 "Profile saved with backup. FrameDeck will keep LSFG for this game. You can change that in Game setup.",Mint);

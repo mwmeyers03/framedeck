@@ -9,7 +9,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 
 // Presentation only. A match is evidence about configuration, never output.
-enum Coverage { InGame, External, Encore, Unknown, Manual, EncoreFiles, EncoreCheck, All }
+enum Coverage { InGame, External, Encore, Unknown, Manual, EncoreFiles, EncoreCheck, OpticalRule, ProfileOnly, All }
 
 partial class Game {
     internal ScalingChoice SavedChoice;
@@ -21,7 +21,7 @@ partial class Game {
     internal string ManualStatus {
         get{
             string label=SavedChoice==ScalingChoice.PreferExternal?"Keep LSFG":
-                SavedChoice==ScalingChoice.PreferGame?"Native  ·  In-game controls":
+                SavedChoice==ScalingChoice.PreferGame?"In-game controls  ·  Manual":
                 SavedChoice==ScalingChoice.PathChanged?"Saved path changed":
                 SavedChoice==ScalingChoice.Paused?"Setup paused":"";
             string graphics=FGEditsPaused?"DLSS FG edits paused":FGState==FgSetting.Preserved?"Graphics choice preserved":"";
@@ -43,17 +43,7 @@ partial class AutoInstall {
     // the existing explicit backup-and-reset flow.
     internal static Action PrepareResume(string home,Game g){
         var file=HoldPath(home,g);
-        if(SteamInstall.Regular(file)&&new FileInfo(file).Length>1024){
-            Game.CheckPath(home);
-            if(new FileInfo(file).Length>1048576)throw new IOException("Unexpected preference size. Review your FrameDeck settings before clearing this hold.");
-            var digest=RuntimeSet.Hash(file);
-            return ()=>{
-                if(!SteamInstall.Regular(file)||RuntimeSet.Hash(file)!=digest)
-                    throw new IOException("Preference changed. Review it again.");
-                Hold(home,g,false);
-            };
-        }
-        var saved=ReadChoice(file);
+        var saved=ReadChoice(file,true);
         if(saved==null)throw new IOException("Preference changed. Refresh Game setup.");
         return ()=>ReplaceChoice(file,saved,null);
     }
@@ -68,21 +58,29 @@ partial class AutoInstall {
 
 partial class Deck {
     Coverage coverageFilter=Coverage.All;
-    static readonly string[] coverageNames={"In-game FG","LSFG fallback","Encore FG","Unverified","Manual choices","Encore installed","Encore to check"};
+    static readonly string[] coverageNames={"In-game FG","LSFG fallback","Encore FG","Unverified","Manual choices","Encore installed","Encore to check","LSFG rule linked","LSFG profile only"};
     static readonly string[] coverageHints={
         "A supported in-game setting is saved. Check the game’s own overlay during play.",
-        "A scaling profile matches. Use one generator and check both counters in play.",
+      "All matching optical-flow profiles, including profile-only matches. Capture and generated FPS are unknown.",
         "Encore and a saved FG request were found. Check the Session report after play.",
         "No confirmed setup route. Open Guide for missing evidence and safe next steps.",
         "Saved preferences and setup holds overlap the other groups. Review them in Game setup.",
         "Every Encore installation in Library. Check the status on each game before relying on FG.",
-        "Encore is installed. A saved FG request could not be verified. Review each game’s next step."
+        "Encore is installed. A saved FG request could not be verified. Review each game’s next step.",
+      "A rule matches the renderer. Startup and capture still need an in-game check.",
+      "These profiles need a manual check. Open Guide for the reason before using LSFG."
     };
     static Coverage RouteFor(SetupResult item){
         if(item.Group!=SetupGroup.Configured)return Coverage.Unknown;
         var g=item.Game;
-        if(g.Scaling!=null)return g.Scaling.Matched&&g.Scaling.File!=null&&g.Scaling.Issue==""&&!g.Scaling.NeedsProof?
-            Coverage.External:Coverage.Unknown;
+      if(item.Optical==EnhancementSignal.Saved||item.ProfileOnly){
+        var link=g.Scaling;
+        if(link==null||!link.Matched||link.Issue!=""||link.NeedsProof||String.IsNullOrWhiteSpace(link.File)||
+            g.RuleChanged||EnhancementEvidence.Overlapping(g)||!item.ProfileOnly&&(link.ManualOnly||!link.Ready||g.UnresolvedLoader))
+          return Coverage.Unknown;
+        return Coverage.External;
+      }
+      if(g.Scaling!=null)return Coverage.Unknown;
         if(g.Recomp&&g.RecompMode=="native")return Coverage.InGame;
         if(g.FGState!=FgSetting.Saved)return Coverage.Unknown;
         return g.HasEncore?Coverage.Encore:Coverage.InGame;
@@ -90,6 +88,8 @@ partial class Deck {
     static bool Covers(SetupResult item,Coverage group){
         if(group==Coverage.EncoreFiles)return EncoreInstalled(item.Game);
         if(group==Coverage.EncoreCheck)return EncoreInstalled(item.Game)&&RouteFor(item)!=Coverage.Encore;
+      if(group==Coverage.ProfileOnly||group==Coverage.OpticalRule)
+        return RouteFor(item)==Coverage.External&&item.ProfileOnly==(group==Coverage.ProfileOnly);
         return group==Coverage.All||(group==Coverage.Manual?item.Game.ManualStatus!="":RouteFor(item)==group);
     }
     // File inventory is independent of the mutually exclusive setup routes.
@@ -98,10 +98,10 @@ partial class Deck {
     sealed class EncoreTotals {
         internal int Installed,Saved;
         internal int Pending {get{return Installed-Saved;}}
-        internal void Count(SetupResult item){
+        internal void Count(SetupResult item,Coverage route){
             if(!EncoreInstalled(item.Game))return;
             Installed++;
-            if(RouteFor(item)==Coverage.Encore)Saved++;
+            if(route==Coverage.Encore)Saved++;
         }
         internal string Label {get{return "Encore   ·   "+Installed+" installed   /   "+Saved+" FG saved";}}
     }
@@ -120,7 +120,7 @@ partial class Deck {
             if(!EncoreInstalled(g)){g.ShowEncore(null);continue;}
             var entry=LibrarySetup(g);
             g.ShowEncore(entry);
-            totals.Count(entry);
+            totals.Count(entry,RouteFor(entry));
         }
         ShowPart(link,totals.Installed!=0);
         string label=totals.Label;
@@ -130,31 +130,33 @@ partial class Deck {
         var help="All libraries, before search. Review "+totals.Pending+" without a verified FG request in Health.";
         link.ToolTip=help;AutomationProperties.SetHelpText(link,help);
     }
-    Action<EncoreTotals> EncoreBreakdown(StackPanel parent,Action<Coverage> choose,bool detail){
-        var band=Put(parent,new WrapPanel{Margin=new Thickness(0,7,0,0)});
-        var title=Put(band,Txt("Encore",13,Purple,true));
-        title.Margin=new Thickness(0,4,10,0);
-        var routes=new[]{Coverage.EncoreFiles,Coverage.Encore,Coverage.EncoreCheck};
-        var links=new List<Button>();
-        foreach(var filter in routes){
-            var route=filter;
-            var link=Put(band,Btn("",null,()=>choose(route),false,true,coverageHints[(int)route]));
-            link.Padding=new Thickness(9,3,9,3);link.Margin=new Thickness(0,0,6,0);link.MinHeight=26;
-            AutomationProperties.SetHelpText(link,coverageHints[(int)route]);
-            links.Add(link);
+    Action<int[],bool> CoverageBreakdown(WrapPanel parent,string heading,Coverage[] routes,string[] captions,bool detail,Action<Coverage> chooseCoverage){
+      var band=Put(parent,Stack(true));
+      band.Margin=new Thickness(0,7,14,0);
+      var title=Put(band,Txt(heading,13,Purple,true));
+      title.Margin=new Thickness(0,4,10,0);
+      var links=new List<Button>();
+      foreach(var filter in routes){
+        var route=filter;
+        var link=Put(band,Btn("",null,delegate{
+          if(globalBody.IsAncestorOf(band)&&band.Visibility==Visibility.Visible)chooseCoverage(route);
+        },false,true,coverageHints[(int)route]));
+        link.Padding=new Thickness(9,3,9,3);link.Margin=new Thickness(0,0,6,0);link.MinHeight=26;
+        AutomationProperties.SetHelpText(link,coverageHints[(int)route]);
+        links.Add(link);
+      }
+      return (counts,show)=>{
+        ShowPart(band,show);
+        for(int i=0;i<links.Count;i++){
+          var link=links[i];bool active=detail&&coverageFilter==routes[i];
+          string caption=routes[i]==Coverage.OpticalRule&&counts[i]==1?"rule linked":captions[i];
+          string label=counts[i]+" "+caption;
+          link.Content=label+"   ›";link.Background=active?Purple:Surface;
+          link.Foreground=active?Dark:i==links.Count-1&&counts[i]>0?Amber:White;
+          AutomationProperties.SetName(link,heading+" "+label);
+          AutomationProperties.SetItemStatus(link,active?"Selected":"");
         }
-        return totals=>{
-            ShowPart(band,totals.Installed>0);
-            string[] labels={totals.Installed+" installed",totals.Saved+" FG saved",totals.Pending+" to check"};
-            for(int i=0;i<links.Count;i++){
-                var link=links[i];bool active=detail&&coverageFilter==routes[i];
-                string label=labels[i];
-                link.Content=label+"   ›";link.Background=active?Purple:Surface;
-                link.Foreground=active?Dark:i==2&&totals.Pending>0?Amber:White;
-                AutomationProperties.SetName(link,"Encore "+label);
-                AutomationProperties.SetItemStatus(link,active?"Selected":"");
-            }
-        };
+      };
     }
     void OpenCoverage(Coverage group){
         if(busy||diskStopped||checkingLaunch)return;
@@ -162,7 +164,7 @@ partial class Deck {
         healthGroup=-1;healthOffset=0;healthQuery="";
         Navigate(HealthPage);
     }
-    Action<IEnumerable<SetupResult>> CoverageBar(StackPanel parent,Action<Coverage> choose,bool detail){
+    Action<IEnumerable<SetupResult>> CoverageBar(StackPanel parent,Action<Coverage> choose,bool detail,TextBlock summary=null){
         var strip=Put(parent,new UniformGrid{Columns=5,Margin=new Thickness(-4,0,-4,0)});
         var stripe=Put(parent,new Grid{Height=4,Margin=new Thickness(0,7,0,0)});
         var buttons=new List<Button>();
@@ -187,16 +189,32 @@ partial class Deck {
             }
             AutomationProperties.SetHelpText(b,coverageHints[i]);
         }
-        var breakdown=EncoreBreakdown(parent,choose,detail);
+      var bands=Put(parent,new WrapPanel());
+      var encore=CoverageBreakdown(bands,"Encore",new[]{Coverage.EncoreFiles,Coverage.Encore,Coverage.EncoreCheck},
+        new[]{"installed","FG saved","to check"},detail,choose);
+      var optical=CoverageBreakdown(bands,"LSFG",new[]{Coverage.OpticalRule,Coverage.ProfileOnly},
+        new[]{"rules linked","profile only"},detail,choose);
         return entries=>{
             var totals=new EncoreTotals();
             int[] values=new int[buttons.Count];
+        int profiles=0;
             foreach(var item in entries){
-                totals.Count(item);
-                values[(int)RouteFor(item)]++;
+                var route=RouteFor(item);
+                totals.Count(item,route);
+          values[(int)route]++;
+          if(route==Coverage.External&&item.ProfileOnly)profiles++;
                 if(Covers(item,Coverage.Manual))values[(int)Coverage.Manual]++;
             }
-            breakdown(totals);
+        encore(new[]{totals.Installed,totals.Saved,totals.Pending},totals.Installed>0);
+        int external=values[(int)Coverage.External];
+        optical(new[]{external-profiles,profiles},external>0);
+            if(summary!=null){
+                int linked=values[(int)Coverage.InGame]+values[(int)Coverage.Encore]+external-profiles;
+                int unknown=values[(int)Coverage.Unknown];
+                summary.Text=linked+profiles+unknown==0?"No game setups to inspect. Choose Manage libraries in the Play menu.":
+                    "Saved or linked "+linked+"   ·   Profile only "+profiles+"   ·   Unverified "+unknown+
+                    "   ·   Manual choices overlap. Check output in game.";
+            }
             for(int i=0;i<values.Length;i++){
                 if(i<4)stripe.ColumnDefinitions[i].Width=new GridLength(values[i],GridUnitType.Star);
                 bool selected=detail&&(int)coverageFilter==i;
@@ -221,7 +239,7 @@ partial class Deck {
     }
     static string OutputStep(SetupResult item){
         switch(RouteFor(item)){
-            case Coverage.External:return "Use borderless or windowed mode. Turn off other generators and compare the base and output counters in the Lossless Scaling overlay during motion.";
+            case Coverage.External:return item.ProfileOnly?item.ProfileCheck:"Use borderless or windowed mode. Turn off other generators and compare the base and output counters in the Lossless Scaling overlay during motion.";
             case Coverage.InGame:return "Keep external scaling off. Compare base and generated counters in the game’s overlay during motion, if available.";
             case Coverage.Encore:return "Play an offline scene, then open Session report and check for focused samples from that launch.";
             default:return "Resolve setup warnings first. Check one generator in a moving scene. An FPS target or upscaling option cannot confirm output.";
@@ -230,11 +248,12 @@ partial class Deck {
     static string NextStep(SetupResult item){
         var g=item.Game;
         if(g.Deferred||g.Incomplete||g.Ambiguous)return null;
-        if(g.RuleChanged)return "Compare the executable and target in Lossless Scaling. Check LSFG again after saving. Use F5 to load intentional changes.";
-        if(g.FGState==FgSetting.Conflict||g.Scaling!=null&&(g.HasEncore||g.OtherGenerator||g.FGState==FgSetting.Saved))
+        if(g.FGState==FgSetting.Conflict||EnhancementEvidence.Overlapping(g))
             return "Choose one generator. If you keep in-game FG, remove or disable the matching Auto Scale rule. Close the game before changing settings.";
+        if(g.RuleChanged)return "Compare the executable and target in Lossless Scaling. Check LSFG again after saving. Use F5 to load intentional changes.";
         if(g.ReviewScaling)return "Check the exact game executable in the saved Auto Scale rule. Resolve duplicate paths before you save or switch generators.";
         if(g.Blocked||g.Info.Protected||g.Info.Multiplayer||g.Info.NeedsNetwork)return "Check the publisher’s rules before using an external tool. Leave in-game mods off.";
+      if(item.ProfileOnly&&g.ManualStatus=="")return "Check for other generators first. Leave automatic settings unchanged until you verify the rule.";
         if(g.ManualStatus!="")return null;
         if(EncoreInstalled(g)){
             if(item.Group==SetupGroup.Play&&g.FGState==FgSetting.WaitingFile)

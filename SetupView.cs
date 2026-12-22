@@ -29,13 +29,19 @@ partial class Deck {
         if(busy||checkingLaunch||diskStopped||Selected!=g)return;
         try{
             if(Lossless.Running("LosslessScaling"))throw new System.IO.IOException("Exit Lossless Scaling from its tray first. No settings changed.");
-            var plan=ScalingReview.Native(Home,g,new Lossless(Lossless.FileName));
-            if(!Confirm(g,plan.Description))return;
-            if(Selected!=g||busy||checkingLaunch||diskStopped)return;
-            Execute(g,delegate{
-                plan.ApplyNative();
-                return "Native rendering selected. Use Resume auto or Set up LSFG to change it.";
-            });
+            var plan=ScalingReview.Native(Home,g,new Lossless(Lossless.FileName),true);
+            bool applying=false;
+            try{
+                if(!plan.Confirm(this,"Prefer native","Prefer native",delegate{
+                    if(Selected!=g||busy||checkingLaunch||diskStopped)
+                        throw new System.IO.IOException("Game selection changed. Review the current setup.");
+                    applying=true;
+                    plan.ApplyNative();
+                }))return;
+                FlowDialog.Notice(this,g.Name,"Native rendering selected. Use Resume auto or Set up LSFG to change it.");
+            }finally{
+                if(applying){g.Decision="";RefreshGame(g);}
+            }
         }catch(Exception ex){if(Game.DiskFault(ex))HaltMonitoring();else Notify(ex.Message);}
     }
     void KeepScaling(Game g){
@@ -66,31 +72,86 @@ partial class Deck {
             Section(SetupTab,false);
         }catch(Exception ex){if(Game.DiskFault(ex))HaltMonitoring();else Notify("Could not update artwork. "+ex.Message);}
     }
+    string InGameResult(Game g,bool request,Action verify){
+        if(!request)return "In-game controls selected. "+AutoInstall.InGameOnly;
+        bool retry;
+        verify();
+        return "In-game controls selected. "+GameFrameSettings.Configure(g,null,out retry,verify);
+    }
     void ChooseInGame(Game g){
-        bool native=Hardware.Current.Native&&GameFrameSettings.Known(g)&&g.FGPair&&!AutoInstall.GraphicsHeld(Home,g);
-        if(!Confirm(g,"Use the game’s own frame generation? This removes only its matching FrameDeck Auto Scale rule and pauses automatic setup for this game. Lossless Scaling may briefly restart. "+
-            (native?"This also requests DLSS FG once, even if automatic edits are off. FrameDeck can back up and edit settings or create Engine.ini for a recognized switch.":"Select a supported generator in the game’s graphics menu.")+" No mod is installed."))return;
-        Execute(g,delegate{
-            AutoInstall.UseGame(Home,g);
-            if(native)return "In-game controls selected. "+GameFrameSettings.Configure(g);
-            return "In-game controls selected. Enable your preferred supported generator in Graphics. Use Resume auto to let FrameDeck choose again.";
-        });
+        if(busy||checkingLaunch||diskStopped||Selected!=g)return;
+        try{
+            if(g.External==""){
+                var direct=new AutoInstall.InGamePlan(Home,g);
+                if(!Confirm(g,direct.Description))return;
+                if(busy||checkingLaunch||diskStopped||Selected!=g)throw new System.IO.IOException("Selection changed. Review Game setup again.");
+                Execute(g,()=>InGameResult(g,direct.Request,direct.Apply()));
+                return;
+            }
+            bool request=AutoInstall.RequestInGame(Home,g);
+            var plan=ScalingReview.Native(Home,g,new Lossless(Lossless.FileName),true,request);
+            bool applying=false;
+            string result=null;
+            try{
+                if(!plan.Confirm(this,"Use in-game controls","Apply",delegate{
+                    if(Selected!=g||busy||checkingLaunch||diskStopped||request!=AutoInstall.RequestInGame(Home,g))
+                        throw new System.IO.IOException("Setup changed. Review the game again.");
+                    applying=true;
+                    plan.ApplyNative();
+                    result=InGameResult(g,request,plan.VerifySaved);
+                }))return;
+                FlowDialog.Notice(this,g.Name,result);
+            }finally{if(applying){g.Decision="";RefreshGame(g);}}
+        }catch(Exception ex){if(Game.DiskFault(ex))HaltMonitoring();else Notify(ex.Message);}
+    }
+    void ReviewGraphicsUndo(Game game,Func<bool> attached,bool fromSession=false){
+        bool changed=false;
+        try{
+            if(!attached())return;
+            string message;
+            using(var plan=new GameFrameSettings.UndoReview(game,Home,true,fromSession))
+            using(var dialog=new RendererReviewDialog(plan.Renderer,"Undo DLSS FG",plan.Description,"Restore and pause",
+                "Review the current game setting and its backup")){
+                if(!dialog.Approved(this))return;
+                if(!attached())throw new System.IO.IOException("The selection or setup changed. Reopen the review.");
+                changed=true;
+                message=plan.Apply();
+            }
+            FlowDialog.Notice(this,game.Name,message);
+        }catch(Exception ex){
+            if(Game.DiskFault(ex))HaltMonitoring();
+            else FlowDialog.Notice(this,"Undo stopped",ex.Message);
+        }finally{
+            if(changed){game.Decision="";RefreshGame(game);}
+        }
     }
     void GraphicsActions(StackPanel options,Game g,bool preferGame){
         if(!GameFrameSettings.Known(g))return;
         if(g.CanUndoFG)
-            SetupRow(options,"Restore the previous DLSS FG setting","Keep your mods, scaling profiles and other graphics settings.","Undo DLSS FG",()=>{
-                if(Confirm(g,"Restore the previous DLSS FG setting and pause automatic edits to this setting for this game? Close the game first. Other settings and installed mods stay in place."))
-                    Execute(g,()=>GameFrameSettings.Undo(g,Home));
-            });
+            SetupRow(options,"Restore the previous DLSS FG setting","Preview the exact change and pause automatic edits. Other graphics values and scaling profiles stay in place.",
+                "Undo DLSS FG",()=>ReviewGraphicsUndo(g,()=>!busy&&!checkingLaunch&&!diskStopped&&Selected==g&&
+                    page==0&&section==SetupTab&&games.Contains(g)&&g.CanUndoFG));
         if(g.FGEditsPaused)
-            SetupRow(options,"DLSS FG edits paused","Allow this game to follow your automatic graphics settings again. Your generator choice stays the same.","Allow edits",()=>{
-                if(Confirm(g,"Allow DLSS FG edits for this game again? If Game watch and automatic edits are enabled, FrameDeck can edit supported settings after the game closes."))
-                    Execute(g,delegate{
-                        AutoInstall.HoldGraphics(Home,g,false);
-                        Reconsider(g);
-                        return preferGame?"Your in-game preference stays in effect. Use Enable DLSS FG for a one-time change.":"Pause cleared. Your existing Game watch and automatic setup preferences apply.";
-                    });
+            SetupRow(options,"DLSS FG edits paused","Review the pause for this installation. Your generator choice stays the same.","Allow edits",()=>{
+                try{
+                    RequireSelection(g);
+                    using(var plan=new GameFrameSettings.ResumeReview(g,Home))
+                    using(var dialog=new RendererReviewDialog(plan.Renderer,"Allow DLSS FG edits",plan.Description,"Remove pause",
+                        "Review future edits for the selected installation")){
+                        if(!dialog.Approved(this))return;
+                        RequireSelection(g);
+                        if(!games.Contains(g)||page!=0||section!=SetupTab||!g.FGEditsPaused)
+                            throw new System.IO.IOException("The game selection changed. Reopen the review.");
+                        Execute(g,delegate{
+                            plan.Apply();
+                            Reconsider(g);
+                            return "DLSS FG pause removed. Your other setup choices still apply.";
+                        });
+                    }
+                }catch(Exception ex){
+                    if(Game.DiskFault(ex))HaltMonitoring();
+                    else FlowDialog.Notice(this,"Allow DLSS FG edits",ex.Message);
+                }
             });
         else if(g.CanRequestFG&&g.External==""&&(preferGame&&Hardware.Current.Native||g.HasEncore&&Hardware.Current.Legacy))
             SetupRow(options,"Enable saved frame generation","Apply the recognized DLSS FG setting once while the game is closed. Other automatic settings stay as they are.","Enable DLSS FG",()=>{
@@ -100,11 +161,17 @@ partial class Deck {
     }
     void ChooseEncore(Game g,bool update){
         if(update&&g.Upgrade==null)return;
-        if(!Confirm(g,(update?"Back up and update the detected NVIDIA files and install Encore Dynamic?\n\n"+g.Upgrade.Details+"\n\n":"Use Encore Dynamic for this game? ")+
-            "This third-party mod runs inside the game and may cause crashes or artifacts. Use only for permitted offline play. FrameDeck removes the matching LSFG rule and may restart Lossless Scaling. This also requests DLSS FG once, even if automatic edits are off. FrameDeck can back up and edit settings or create Engine.ini for a recognized switch. Close the game first."))return;
-        Execute(g,delegate{
-            if(!SelectEncore())return null;
-            Router.ManualEncore(Home,g,encoreZip,update);
+        // Choose the archive before taking an approved executable lease.
+        try{
+            RequireSelection(g);
+            if(!SelectEncore())return;
+            RequireSelection(g);
+        }catch(Exception ex){FlowDialog.Notice(this,"Game setup stopped",ex.Message);return;}
+        var selectedArchive=encoreZip;
+        ReviewSetup(g,AutoInstall.SetupEffect.Install,(update?"Back up and update the detected NVIDIA files and install Encore Dynamic?\n\n"+g.Upgrade.Details+"\n\n":"Use Encore Dynamic for this game? ")+
+            "This third-party mod runs inside the game and may cause crashes or artifacts. Use only for permitted offline play. Exit Lossless Scaling before FrameDeck removes a matching rule. This also requests DLSS FG once, even if automatic edits are off. FrameDeck can back up and edit settings or create Engine.ini for a recognized switch. Close the game first.",choice=>{
+            RequireSelection(g);
+            Router.ManualEncore(Home,g,selectedArchive,update,choice);
             return g.Decision+(GameFrameSettings.Known(g)?"":" Turn on DLSS FG in the game’s graphics menu if it is off.");
         });
     }
@@ -162,10 +229,10 @@ partial class Deck {
                 SetupRow(switches,"Native rendering","Stop auto scaling for this game. Leave its graphics settings and every other game alone.",
                     "Prefer native",()=>PreferNative(g));
             if((g.FoundFG||!ScalingReview.CanNative(g))&&AutoInstall.CanUseGame(g)&&!gameChoice&&!managed&&!restore&&!(g.CanUndoFG&&g.External==""))
-                SetupRow(switches,"Use in-game frame generation",gpu.Native&&g.FoundFG?
-                    "Keep LSFG off for this title and use the game’s DLSS FG control. Also available for multiplayer.":
-                    "Keep LSFG off and choose a supported option in the game’s graphics menu. No mod is installed."+(gpu.Legacy?" RTX 30 cards lack official DLSS FG support.":""),
-                    "Use in-game FG",()=>ChooseInGame(g));
+                SetupRow(switches,"In-game controls",gpu.Native&&g.FGPair&&GameFrameSettings.SupportsGamePath(g,gpu)?
+                    "Review the scaling rule and whether FrameDeck can request the game’s DLSS FG switch.":
+                    "Keep automatic scaling off for this game. Choose a supported option in the game’s graphics menu.",
+                    "Review choice",()=>ChooseInGame(g));
             if(switches.Children.Count!=0)Divider(switches,14);
             if(focused!=null){
                 var match=buttons.FirstOrDefault(b=>AutomationProperties.GetName(b)==AutomationProperties.GetName(focused));
@@ -239,7 +306,7 @@ partial class Deck {
             Gap(below);var changes=Stack();Put(below,Box(changes,19));
             if(CanResume(g)){
                 var choice=AutoInstall.Choice(Home,g,g.Scaling==null?null:g.Scaling.File);
-                string title=choice==ScalingChoice.PreferGame?"Native  ·  In-game controls":choice==ScalingChoice.PreferExternal?"Keeping LSFG":choice==ScalingChoice.PathChanged?"Check saved LSFG choice":"Automatic setup paused";
+                string title=choice==ScalingChoice.PreferGame?"In-game controls  ·  Manual":choice==ScalingChoice.PreferExternal?"Keeping LSFG":choice==ScalingChoice.PathChanged?"Check saved LSFG choice":"Automatic setup paused";
                 string detail=choice==ScalingChoice.PreferGame?"FrameDeck leaves frame generation to the game. Resume auto to restore automatic setup.":choice==ScalingChoice.PreferExternal?"FrameDeck keeps this generator through updates. Resume auto lets it choose again.":
                     choice==ScalingChoice.PathChanged?"The saved choice no longer matches. Review the profile and save it again, or let FrameDeck choose.":
                     "Resume auto lets FrameDeck choose a generator on the next scan.";

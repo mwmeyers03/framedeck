@@ -33,7 +33,89 @@ static class PlayProbeTests {
         return new PlaySession{Key=PlayShelf.Key(g),Build=g.Install.Key,RendererPath=g.Exe,Started=at,
             Seen=at,Run="500-"+at.Ticks,Pid=500};
     }
+    static void IdentityContract(){
+        var now=DateTime.UtcNow;
+        var watch=new InstallWatch{Drives=new[]{@"C:\"},Other=true};
+        foreach(string platform in new[]{"Steam","Ubisoft","Epic","GOG"}){
+            var game=Title(1,1);
+            if(platform!="Steam")game.Install.Launcher=new LauncherEntry{
+                Store=platform,Id="123",Root=game.Root,Exe=game.Exe,Build="release"};
+            var library=new List<Game>{game};
+            var timeline=new PlayTimeline();
+            var ticket=LaunchTicket.Create(game,null,library,true,now,"file-A");
+            Check(ticket!=null&&ticket.Checking&&ticket.Current(library,watch),platform+" monitored launch");
+            timeline.Sent(ticket);
+            var observed=Evidence(game,now);observed.RendererStamp="file-A";
+            Check(timeline.Probe(library,watch).Allows(observed,now),platform+" worker check");
+            Action change=delegate{
+                if(game.Launcher==null)game.Install.FileName="other.acf";
+                else game.Launcher.Id="456";
+            };
+            change();
+            Check(!ticket.Current(library,watch)&&!observed.Fits(game)&&
+                !timeline.Match(observed,timeline.Probe(library,watch),now)&&!timeline.HasActive,
+                platform+" changed between observation and UI");
+            timeline.Reconcile(library,watch);
+            Check(ticket.Phase==LaunchPhase.Changed&&ticket.Help.Contains("registration")&&
+                !ticket.Help.Contains(game.Root)&&!timeline.Resume(ticket,library,now,watch),platform+" actionable changed registration");
+            timeline.Clear();
+            var active=Evidence(game,now);active.RendererStamp="first";
+            Check(timeline.Match(active,timeline.Probe(library,watch),now)&&!active.Direct,platform+" passive owner");
+            var wrong=Evidence(game,now);wrong.RendererStamp="second";
+            Check(!timeline.Match(wrong,timeline.Probe(library,watch),now)&&!timeline.HasActive&&
+                timeline.Find(active.Key,active.Build)==null,platform+" renderer replacement withdraws sample");
+            Check(!timeline.Match(wrong,timeline.Probe(library,watch),now),platform+" old process cannot silently rebind");
+            var later=Evidence(game,now.AddMinutes(1));later.RendererStamp="second";
+            Check(timeline.Match(later,timeline.Probe(library,watch),later.Seen),platform+" PID reuse with new start");
+            var oldKey=later.Key;
+            if(platform=="Steam")game.Install.FileName="switched.acf";
+            else game.Launcher.Build="changed";
+            Check(!timeline.Probe(library,watch).Current(later)&&later.Key==oldKey,platform+" active registration drift");
+        }
+        Console.WriteLine("PASS Steam Ubisoft Epic GOG observation identity, late handoff, active replacement and PID reuse");
+    }
+    static void ObservationRaces(){
+        var g=Title(2,1);
+        var inventory=new List<Game>{g};
+        var watch=new InstallWatch{Drives=new[]{@"C:\"}};
+        var timeline=new PlayTimeline();
+        var now=DateTime.UtcNow;
+        var scope=timeline.Probe(inventory,watch);
+        foreach(Action<PlaySession> breakIdentity in new Action<PlaySession>[]{
+            s=>s.Pid=0,s=>s.Run="another",s=>s.Started=s.Started.AddTicks(-1),
+            s=>{s.Started=s.Seen.AddSeconds(1);s.Run=s.Pid+"-"+s.Started.Ticks;},s=>s.Closed=true
+        }){
+            var sample=Evidence(g,now);breakIdentity(sample);
+            Check(!scope.Allows(sample,now),"passive process evidence");
+        }
+        var copy=Title(2,1);copy.Exe=copy.Root+@"\Different.exe";inventory.Add(copy);
+        Check(!scope.Allows(Evidence(g,now),now)&&PlaySession.Exact(inventory,g.Exe)==null,"duplicate root and ID with different renderer");
+        inventory.Remove(copy);g.Info.DuplicateRecord=true;
+        Check(!scope.Allows(Evidence(g,now),now),"duplicate store metadata");g.Info.DuplicateRecord=false;
+        var request=LaunchTicket.Create(g,null,inventory,true,now,"dispatch");
+        timeline.Sent(request);
+        var worker=timeline.Probe(inventory,watch);
+        var changed=Evidence(g,now);changed.RendererStamp="replaced";
+        Check(!worker.Allows(changed,now)&&worker.RejectedTicket==request,"replacement before renderer arrives");
+        timeline.RejectChanged(worker);
+        Check(request.Phase==LaunchPhase.Changed&&request.Help==LaunchTicket.Replaced&&
+            !timeline.HasActive&&timeline.Dismiss(request),"dismiss renderer conflict");
+        Check(!timeline.Match(changed,timeline.Probe(inventory,watch),now),"dismissal cannot confirm previous process");
+        timeline.Clear();
+        Check(timeline.Match(changed,timeline.Probe(inventory,watch),now),"forget clears in-memory process stamps");
+        g.Install.Build="updated";
+        var renamed=Evidence(g,now);renamed.RendererStamp="replaced";
+        Check(!timeline.Match(renamed,timeline.Probe(inventory,watch),now)&&!timeline.HasActive,
+            "same process cannot become a different build");
+        timeline.Clear();
+        var hidden=LaunchTicket.Create(g,null,inventory,false,now,"private");
+        Check(hidden.Origin==null&&hidden.Renderer==null,"no receipt when observation is off");
+        var trace=new LaunchTrace();trace.Mark("Renderer detected");trace.Mark("Renderer changed");
+        Check(trace.Observation()=="Renderer changed"&&trace.Advice()==LaunchTicket.Replaced,"trace withdraws earlier observation");
+        Console.WriteLine("PASS passive launch holds, duplicate registrations, renderer replacement, changed build and opt-out");
+    }
     internal static void Run(){
+        IdentityContract();ObservationRaces();
         var paths=new[]{null,"","C:",@"C:\","/","Adventure.exe","adventurE.EXE","Adventure.exe.bak",
             @"C:\bin\MyAdventure.exe",@"D:\bin\Adventure.exe","C:/日本語/Adventure.exe",
             @"C:\adventure.exe\",@"C:\Αθήνα\ΠΑΙΧΝΊΔΙ.exe","παιχνίδι.EXE","Launcher:Adventure.exe","Runner.exe"};

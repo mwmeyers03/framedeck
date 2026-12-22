@@ -5,6 +5,33 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 
+// Measured from the resident process only. No startup file or persisted history.
+internal sealed class PlayReopen {
+    internal readonly string From,Surface;
+    internal readonly long Queue,Restore,Ready;
+    internal string Summary {
+        get{return From+"   ·   "+Surface+"   ·   "+Ready+" ms to search";}
+    }
+    internal string Limits {
+        get{return Queue+" ms queued   ·   "+Restore+" ms restoring   ·   "+(Ready-Queue-Restore)+
+            " ms to the UI callback. From the resident app’s "+(From=="Tray"?"tray action":"wake signal")+
+            " to enabled Play search. Shortcut startup is excluded. This does not measure input latency, pixels or cover completion.";}
+    }
+    PlayReopen(bool wake,bool first,bool prepared,long queue,long restore,long ready){
+        From=wake?"Wake signal":"Tray";
+        Surface=first?"First view":prepared?"Prepared view":"Reopen";
+        Queue=queue;Restore=restore;Ready=ready;
+    }
+    internal static PlayReopen Finish(bool wake,bool first,bool prepared,long start,long ui,long restored,long ready){
+        if(start<=0||ui<start||restored<ui||ready<restored||first&&prepared)return null;
+        long hz=Stopwatch.Frequency;
+        long span=ready-start;
+        if(span>hz*120)return null;
+        long queue=(ui-start)*1000/hz,show=(restored-start)*1000/hz;
+        return new PlayReopen(wake,first,prepared,queue,show-queue,span*1000/hz);
+    }
+}
+
 partial class Deck {
     [DllImport("user32.dll")]static extern bool AllowSetForegroundWindow(int processId);
     [DllImport("user32.dll")]static extern bool SetForegroundWindow(IntPtr hwnd);
@@ -34,7 +61,8 @@ partial class Deck {
         try{pulse=new WatchPulse();PublishPulse();}
         catch(Exception){Notify("External health checks unavailable for this session.");}
         wakeRegistration=ThreadPool.RegisterWaitForSingleObject(wake,delegate(object state,bool timeout){
-            try{BeginInvoke(new Action(RestoreDeck));}
+            long received=Stopwatch.GetTimestamp();
+            try{BeginInvoke(new Action(()=>RestoreDeck(false,received)));}
             catch(InvalidOperationException){} // The window has already closed.
         },null,Timeout.Infinite,false);
     }

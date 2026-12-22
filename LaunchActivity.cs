@@ -10,6 +10,45 @@ using System.Windows.Controls;
 // only extend the foreground observation period for the original request.
 enum LaunchPhase { Store,Waiting,Delayed,Paused,Changed }
 
+// In-memory store and renderer evidence only. Never serialize this with the
+// shelf or the performance journal. Matching a name cannot establish a run.
+sealed class SessionOrigin {
+    readonly string manifest,provider,registration,registeredRoot,registeredExe,registeredBuild,epicLocation;
+    readonly string route,renderer;
+    readonly bool registered;
+    internal readonly string FileIdentity;
+    internal SessionOrigin(Game g,string stamp){
+        var entry=g.Launcher;
+        manifest=g.Install.FileName;
+        provider=g.Platform;
+        registered=entry!=null;
+        if(registered){
+            registration=entry.Id;registeredRoot=entry.Root;
+            registeredExe=entry.Exe;registeredBuild=entry.Build;epicLocation=entry.EpicInstall;
+        }
+        route=StoreRoute(g);
+        renderer=PlaySession.Renderer(g);
+        FileIdentity=stamp;
+    }
+    internal bool Matches(Game g){
+        if(!PlaySession.Observable(g)||g.Platform!=provider||g.Install.FileName!=manifest||
+            !String.Equals(PlaySession.Renderer(g),renderer,StringComparison.OrdinalIgnoreCase))return false;
+        var entry=g.Launcher;
+        if(registered!=(entry!=null))return false;
+        if(entry!=null&&(
+            entry.Id!=registration||entry.Root!=registeredRoot||entry.Exe!=registeredExe||
+            entry.Build!=registeredBuild||entry.EpicInstall!=epicLocation))return false;
+        return StoreRoute(g)==route;
+    }
+    static string StoreRoute(Game game){
+        var adapter=StoreAdapter.ForPlay(game);
+        return adapter==null?null:adapter.Route(game);
+    }
+    internal bool Accepts(string observed){
+        return FileIdentity==null||FileIdentity==observed;
+    }
+}
+
 sealed class LaunchTicket {
     internal readonly string Key,Build,Renderer,Name,Platform,AppId;
     internal readonly DateTime Sent;
@@ -21,31 +60,48 @@ sealed class LaunchTicket {
     internal bool Special {get{return Key==PlayShelf.LongshotKey;}}
     internal static bool SameSelection(Game g,string key,string build,string renderer,InstallWatch watch){
         return key!=null&&PlayShelf.Key(g)==key&&g.Install.Key==build&&
-            (watch==null||watch.Notice(build)!=WatchNotice.BuildChanged)&&
+            (watch==null||!WatchNotice.Invalidates(watch.Notice(build)))&&
             String.Equals(PlaySession.Renderer(g),renderer,StringComparison.OrdinalIgnoreCase);
     }
-    LaunchTicket(string key,string build,string app,string renderer,string name,string platform,DateTime at){
+    internal readonly SessionOrigin Origin;
+    string changedHelp;
+    LaunchTicket(string key,string build,string app,string renderer,string name,string platform,DateTime at,SessionOrigin origin=null){
+        Origin=origin;
         Key=key;Build=build;AppId=app;Renderer=renderer;Name=name;Platform=platform;
         Sent=Since=at;Phase=renderer==null?LaunchPhase.Store:LaunchPhase.Waiting;
     }
-    internal static LaunchTicket Create(Game g,string longshotPath,List<Game> inventory,bool remember,DateTime at){
+    internal static LaunchTicket Create(Game g,string longshotPath,List<Game> inventory,bool remember,DateTime at,string stamp=null){
         if(g==null&&longshotPath!=null)return new LaunchTicket(PlayShelf.LongshotKey,null,null,remember?longshotPath:null,
             "Longshot","Longshot Launcher",at);
         string key=PlayShelf.Key(g);
         if(key==null||GamePlay.Route(g)==null)return null;
         string file=PlaySession.Renderer(g);
         bool watch=remember&&CanMatch(g,file,inventory);
-        return new LaunchTicket(key,g.Install.Key,g.AppId,watch?file:null,watch?g.Name:null,g.Platform,at);
+        return new LaunchTicket(key,g.Install.Key,g.AppId,watch?file:null,watch?g.Name:null,g.Platform,at,watch?new SessionOrigin(g,stamp):null);
     }
     static bool CanMatch(Game g,string file,List<Game> games){
         return PlaySession.Observable(g)&&PlaySession.Exact(games,file)==g&&
             !Compare.RestrictedName(games,Path.GetFileName(file));
     }
     internal bool Current(List<Game> games,InstallWatch watch){
-        if(Special)return true;
-        var matches=games.Where(g=>g.AppId==AppId&&PlayShelf.Key(g)==Key).Take(2).ToArray();
-        return matches.Length==1&&SameSelection(matches[0],Key,Build,Renderer,watch)&&GamePlay.Route(matches[0])!=null&&
-            CanMatch(matches[0],Renderer,games);
+        return Phase!=LaunchPhase.Changed&&Issue(games,watch)==null;
+    }
+    internal string Issue(List<Game> games,InstallWatch watch){
+        if(Special)return null;
+        var matches=games.Where(candidate=>candidate.AppId==AppId&&PlayShelf.Key(candidate)==Key).Take(2).ToArray();
+        if(matches.Length!=1)return matches.Length==0?"The selected install is missing. Check its drive and rescan with F5.":
+            "Several entries match this install. Check the library folders and rescan with F5.";
+        var g=matches[0];
+        if(g.Install.Key!=Build||watch!=null&&WatchNotice.Invalidates(watch.Notice(Build)))
+            return "The game build changed. Let the update finish and rescan with F5.";
+        if(!String.Equals(PlaySession.Renderer(g),Renderer,StringComparison.OrdinalIgnoreCase))
+            return "The selected renderer changed. Check Game setup and rescan with F5.";
+        if(!CanMatch(g,Renderer,games))
+            return "The renderer is shared or cannot be monitored safely. Review Game setup before checking again.";
+        if(GamePlay.Route(g)==null)return "Launch readiness changed. Review Game setup and rescan with F5.";
+        if(Origin==null||!Origin.Matches(g))
+            return "The store registration changed. Rescan with F5 and check the installation before playing again.";
+        return null;
     }
     internal void Advance(DateTime now){
         if(!Checking)return;
@@ -53,15 +109,17 @@ sealed class LaunchTicket {
         if(age<TimeSpan.Zero||age>=TimeSpan.FromMinutes(5))Phase=LaunchPhase.Paused;
         else if(age>=TimeSpan.FromSeconds(90))Phase=LaunchPhase.Delayed;
     }
-    internal void Changed(){Phase=LaunchPhase.Changed;}
+    internal const string Replaced="The game executable changed after dispatch. Finish the update and rescan with F5.";
+    internal void Changed(string why=null){changedHelp=why;Phase=LaunchPhase.Changed;}
     internal bool Resume(DateTime now){
         if((Phase!=LaunchPhase.Paused&&Phase!=LaunchPhase.Delayed)||now<Sent)return false;
         Since=now;Phase=LaunchPhase.Waiting;return true;
     }
     internal bool Matches(PlaySession s,DateTime now){
         if(Phase==LaunchPhase.Store||Phase==LaunchPhase.Changed||s==null||s.Key!=Key||s.Build!=Build||
-           !s.Recent(now)||s.Started<Sent||s.Started>s.Seen||s.Pid<=0||s.Run!=s.Pid+"-"+s.Started.Ticks)return false;
-        return String.Equals(s.RendererPath,Renderer,StringComparison.OrdinalIgnoreCase);
+            !s.Recent(now)||s.Started<Sent||!s.ValidProcess)return false;
+        return String.Equals(s.RendererPath,Renderer,StringComparison.OrdinalIgnoreCase)&&
+            (Origin==null||Origin.Accepts(s.RendererStamp));
     }
     internal string Title {
         get{
@@ -80,7 +138,7 @@ sealed class LaunchTicket {
                 case LaunchPhase.Waiting:return "Bring the game to the foreground when it opens.";
                 case LaunchPhase.Delayed:return "Check "+Platform+" for updates or sign-in. FrameDeck is still looking for the game.";
                 case LaunchPhase.Paused:return "If the game opened, check again and switch to its window.";
-                case LaunchPhase.Changed:return "The old launch no longer matches. Dismiss it and review the current installation.";
+                case LaunchPhase.Changed:return changedHelp??"The old launch no longer matches. Dismiss it and review the current installation.";
                 default:return "FrameDeck won’t monitor this launch. Check the game in "+Platform+".";
             }
         }
@@ -94,15 +152,19 @@ sealed class PlayProbe {
     internal readonly PlaySession[] Active;
     readonly LaunchTicket[] tickets;
     readonly InstallWatch watch;
-    internal PlayProbe(List<Game> games,InstallWatch monitor,PlaySession[] sessions,LaunchTicket[] requests){
+    readonly Dictionary<int,long> retired;
+    internal PlaySession Rejected { get;private set; }
+    internal LaunchTicket RejectedTicket { get;private set; }
+    internal PlayProbe(List<Game> games,InstallWatch monitor,PlaySession[] sessions,LaunchTicket[] requests,Dictionary<int,long> invalid){
+        retired=invalid;
         Games=games;watch=monitor;Active=sessions;tickets=requests;
     }
     internal PlaySession Previous(PlaySession s){
-        return Active.FirstOrDefault(p=>!p.Closed&&p.Pid==s.Pid&&p.Run==s.Run&&p.Key==s.Key&&p.Build==s.Build&&
+        return Active.FirstOrDefault(p=>!p.Closed&&p.Pid==s.Pid&&p.Started==s.Started&&p.Run==s.Run&&p.Key==s.Key&&p.Build==s.Build&&
             String.Equals(p.RendererPath,s.RendererPath,StringComparison.OrdinalIgnoreCase));
     }
     bool Enrolled(Game game){
-        return watch!=null&&watch.Includes(game)&&watch.Notice(game.Install.Key)!=WatchNotice.BuildChanged;
+        return watch!=null&&watch.Includes(game)&&!WatchNotice.Invalidates(watch.Notice(game.Install.Key));
     }
     bool PassiveLongshot(string path){
         return watch!=null&&watch.Other&&watch.Drives.Any(d=>Catalog.Under(path,d));
@@ -115,23 +177,47 @@ sealed class PlayProbe {
             !shot&&watch!=null&&Games.Any(g=>Compare.SameName(PlaySession.Renderer(g),name)&&PlaySession.Observable(g)&&Enrolled(g));
         return candidate&&!Compare.RestrictedName(Games,name);
     }
-    internal bool Current(PlaySession s){
-        if(s.Closed||String.IsNullOrEmpty(s.RendererPath)||Compare.RestrictedName(Games,Path.GetFileName(s.RendererPath)))return false;
+    internal bool Current(PlaySession s){Game ignored;return Current(s,out ignored);}
+    bool Current(PlaySession s,out Game g){
+        g=null;
+        if(s==null||!s.ValidProcess||s.Closed||String.IsNullOrEmpty(s.RendererPath)||Compare.RestrictedName(Games,Path.GetFileName(s.RendererPath)))return false;
         if(s.IsLongshot)return s.Direct||PassiveLongshot(s.RendererPath);
-        var g=PlaySession.Exact(Games,s.RendererPath);
-        return s.Fits(g)&&(watch==null||watch.Notice(s.Build)!=WatchNotice.BuildChanged)&&(s.Direct||Enrolled(g));
+        g=PlaySession.Exact(Games,s.RendererPath);
+        return s.Fits(g)&&(watch==null||!WatchNotice.Invalidates(watch.Notice(s.Build)))&&(s.Direct||Enrolled(g));
     }
-    internal bool Allows(PlaySession s,DateTime now){
-        if(!s.Recent(now))return false;
+    internal void FileChanged(PlaySession s){
+        Rejected=s;
+        RejectedTicket=tickets.FirstOrDefault(t=>t.Key==s.Key&&t.Matches(s,s.Seen));
+    }
+    internal bool Allows(PlaySession s,DateTime now){Game ignored;return Allows(s,now,out ignored);}
+    internal bool Allows(PlaySession s,DateTime now,out Game game){
+        game=null;
+        if(s==null||String.IsNullOrEmpty(s.Key)||!s.ValidProcess||!s.Recent(now))return false;
+        long cutoff;
+        if(retired.TryGetValue(s.Pid,out cutoff)&&s.Started.Ticks<=cutoff)return false;
         var item=tickets.FirstOrDefault(t=>t.Key==s.Key);
-        if(item!=null){
-            if(!item.Matches(s,now)||!item.Current(Games,watch)||!item.Checking&&watch==null)return false;
-            s.Direct=item.Checking;
-        }else{
-            var prior=Previous(s);
-            s.Direct=prior!=null&&prior.Direct;
+        var prior=Active.FirstOrDefault(p=>!p.Closed&&p.Pid==s.Pid&&p.Started==s.Started);
+        if(prior!=null&&(prior.Key!=s.Key||prior.Build!=s.Build||!Current(prior)||
+            !String.Equals(prior.RendererPath,s.RendererPath,StringComparison.OrdinalIgnoreCase)||
+            prior.Origin!=null&&!prior.Origin.Accepts(s.RendererStamp))){
+            Rejected=prior;
+            return false;
         }
-        return Current(s);
+        if(item!=null){
+            if(!item.Current(Games,watch)||!item.Checking&&watch==null)return false;
+            if(item.Origin!=null&&!item.Origin.Accepts(s.RendererStamp)){
+                if(s.Started>=item.Sent&&s.Build==item.Build&&
+                    String.Equals(s.RendererPath,item.Renderer,StringComparison.OrdinalIgnoreCase)){
+                    Rejected=s;RejectedTicket=item;
+                }
+                return false;
+            }
+            if(!item.Matches(s,now))return false;
+            s.Direct=item.Checking;
+        }else s.Direct=prior!=null&&prior.Direct;
+        if(!Current(s,out game))return false;
+        if(!s.IsLongshot&&s.Origin==null)s.Origin=new SessionOrigin(game,s.RendererStamp);
+        return true;
     }
 }
 
@@ -143,8 +229,30 @@ sealed partial class PlayTimeline {
         if(key!=null)return active.TryGetValue(key,out selected)&&!selected.Closed?selected:null;
         return active.Values.Where(x=>!x.Closed).OrderByDescending(x=>x.Seen).FirstOrDefault();
     }
+    // Publish snapshots to a running probe. A newer process with a reused PID
+    // can still qualify. Invalidations persist until remembering is turned off.
+    Dictionary<int,long> retired=new Dictionary<int,long>();
+    internal void Invalidate(PlaySession session){
+        if(session==null||String.IsNullOrEmpty(session.Key)||!session.ValidProcess)return;
+        long ticks;
+        if(retired.TryGetValue(session.Pid,out ticks)&&ticks>=session.Started.Ticks)return;
+        var next=new Dictionary<int,long>(retired);next[session.Pid]=session.Started.Ticks;retired=next;
+        PlaySession previous;
+        if(active.TryGetValue(session.Key,out previous)&&previous.Run==session.Run)End(previous);
+        var sample=Find(session.Key,session.Build);
+        if(sample!=null&&sample.Run==session.Run)samples.Remove(Token(session.Key,session.Build));
+        Revision++;
+    }
+    internal void RejectChanged(PlayProbe probe){
+        if(probe.Rejected==null)return;
+        var item=probe.RejectedTicket;
+        if(item!=null&&item==Request(item.Key)&&item.Phase!=LaunchPhase.Changed){
+            item.Changed(LaunchTicket.Replaced);Change();
+        }
+        Invalidate(probe.Rejected);
+    }
     internal PlayProbe Probe(List<Game> games,InstallWatch watch){
-        return new PlayProbe(games,watch,active.Values.ToArray(),sent.Values.ToArray());
+        return new PlayProbe(games,watch,active.Values.ToArray(),sent.Values.ToArray(),retired);
     }
     internal bool Playing(string id,string build){
         PlaySession s;
@@ -187,8 +295,9 @@ sealed partial class PlayTimeline {
     }
     internal void Reconcile(List<Game> games,InstallWatch watch=null){
         foreach(var item in sent.Values){
-            if(item.Phase==LaunchPhase.Store||item.Phase==LaunchPhase.Changed||item.Current(games,watch))continue;
-            item.Changed();Change();
+            if(item.Phase==LaunchPhase.Store||item.Phase==LaunchPhase.Changed)continue;
+            string issue=item.Issue(games,watch);
+            if(issue!=null){item.Changed(issue);Change();}
         }
     }
     internal void CheckLongshot(LaunchTicket ticket,string renderer){

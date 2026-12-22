@@ -203,9 +203,10 @@ static class LaunchPadApps {
     // A missing link or target is a withdrawal. Failure to read one of two
     // candidates cannot be interpreted as approval of the other target.
     internal static string ResolveKnown(string name,IEnumerable<string> links,Func<string,string> resolve,
-        Func<string,bool> available,bool strict){
+        Func<string,bool> available,bool strict,Action checkpoint=null){
         var candidates=new List<string>();
         foreach(string link in links){
+            if(checkpoint!=null)checkpoint();
             try{
                 string target=resolve(link);
                 if(Allowed(name,target,Arguments(name))&&available(target))candidates.Add(target);
@@ -238,7 +239,8 @@ static class LaunchPadApps {
         }
         return true;
     }
-    internal static Dictionary<string,string> Find(string only=null,string[] drives=null,bool requireComplete=false){
+    internal static Dictionary<string,string> Find(string only=null,string[] drives=null,bool requireComplete=false,Action checkpoint=null){
+        if(checkpoint!=null)checkpoint();
         requireComplete=requireComplete||only!=null;
         var result=new Dictionary<string,string>();
         var kind=Type.GetTypeFromProgID("WScript.Shell");
@@ -253,7 +255,7 @@ static class LaunchPadApps {
             foreach(var app in apps.Where(a=>only==null||a[0]==only)){
                 var paths=from root in roots from name in app.Skip(2).Concat(new[]{Path.GetFileName(app[2])}).Distinct() select Path.Combine(root,name+".lnk");
                 string path=ResolveKnown(app[0],paths,link=>Resolve(shell,app[0],link),
-                    p=>InScope(p,drives)&&Available(p),requireComplete);
+                    p=>InScope(p,drives)&&Available(p),requireComplete,checkpoint);
                 if(path!=null)result[app[0]]=path;
             }
         }catch(COMException){if(requireComplete)throw;}
@@ -266,8 +268,8 @@ static class LaunchPadApps {
         return Allowed(app.Key,app.Value,Arguments(app.Key))&&found.TryGetValue(app.Key,out current)&&
             String.Equals(app.Value,current,StringComparison.OrdinalIgnoreCase);
     }
-    internal static void Open(KeyValuePair<string,string> app,Dictionary<string,string> fresh){
+    internal static void Open(KeyValuePair<string,string> app,Dictionary<string,string> fresh,LaunchTrace trace=null){
         if(!Matches(app,fresh)||!Available(app.Value))throw new IOException("Shortcut changed. Reopen Launchers and review the new entry.");
-        using(var p=Process.Start(new ProcessStartInfo(app.Value,Arguments(app.Key)){WorkingDirectory=Path.GetDirectoryName(app.Value),UseShellExecute=false})){}
+        LaunchTrace.CallWindows(trace,true,delegate{using(var p=Process.Start(new ProcessStartInfo(app.Value,Arguments(app.Key)){WorkingDirectory=Path.GetDirectoryName(app.Value),UseShellExecute=false})){}});
     }
 }

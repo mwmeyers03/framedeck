@@ -43,11 +43,19 @@ partial class Deck {
             @"Local\FrameDeck.GameWatch"+BuildNumber+"."+System.Diagnostics.Process.GetCurrentProcess().Id);
     }
     string watchStatus="",lastReport="";
-    void LoadWatch(){
-        try{steamWatch=AutoInstall.Full(Home)?InstallWatch.Load(Home):null;}
+    void LoadWatch(AutoInstall.Preference policy){
+        try{steamWatch=policy.Full?InstallWatch.Load(Home):null;}
         catch(Exception ex){watchStatus=ex.Message;if(Game.DiskFault(ex))HaltMonitoring();}
     }
     void StopWatch(){
+        InstallWatch.Disable(Home,steamWatch);
+        ForgetWatch();
+    }
+    void ForgetWatch(){
+        var previous=steamWatch;
+        steamWatch=null;
+        if(previous!=null)previous.RememberResults(false);
+        MarkWatchReady(false);
         IndexPreview.Clear(Home);
         AdaptiveCoverage.Set(Home,false);
         playWindow=null;
@@ -59,22 +67,21 @@ partial class Deck {
                 game.Scaling.Block("External profile saved. Automatic startup with Game watch is off.");
             }
         }
-        InstallWatch.Disable(Home);MarkWatchReady(false);
-        if(steamWatch!=null)steamWatch.RememberResults(false);
-        steamWatch=null;watchStatus=lastReport="";
+        watchStatus=lastReport="";
         tray.Text=TrayLabel+"  •  Click to open";
     }
-    string WatchConsent(){
-        return Hardware.Current.Legacy&&!AutoInstall.ExternalOnly(Home)?
+    string WatchConsent(AutoInstall.Preference policy){
+        return Hardware.Current.Legacy&&!policy.External?
             "FrameDeck can install the verified third-party Encore DLL in eligible offline single-player games, including missed installs on shared LSFG. Supported graphics settings can be backed up and enabled automatically.":
             Hardware.Current.Native&&GameFrameSettings.Automatic(Home)?"FrameDeck can enable built-in DLSS FG on supported builds with a backup. Game DLLs stay unchanged.":"Only eligible external LSFG profiles can be added. Game DLLs stay unchanged.";
     }
     void ToggleWatch(){
         if(busy)return;
         if(steamWatch!=null){StopWatch();return;}
-        if(!AutoInstall.Full(Home)){Notify("Turn on Auto setup first, then enable Steam watch.");return;}
-        if(!Ask("Watch new and updated Steam games on "+String.Join(", ",drives)+" while FrameDeck is running?\n\n"+WatchConsent()+" Lossless Scaling may restart. Steam metadata cannot guarantee mod permission. Use only where permitted.\n\nManual choices are preserved. Auto LSFG for all games can add missing external profiles when enabled.","Watch Steam installs"))return;
-        steamWatch=InstallWatch.Enable(Home,DefaultRoot(),drives);
+        var policy=AutoInstall.Load(Home);
+        if(!policy.Full){Notify("Turn on Auto setup first, then enable Steam watch.");return;}
+        if(!Ask("Watch new and updated Steam games on "+String.Join(", ",drives)+" while FrameDeck is running?\n\n"+WatchConsent(policy)+" Profile edits wait for Lossless Scaling to exit. Steam metadata cannot guarantee mod permission. Use only where permitted.\n\nManual choices are preserved. Auto LSFG for all games can add missing external profiles when enabled.","Watch Steam installs"))return;
+        steamWatch=InstallWatch.Enable(Home,DefaultRoot(),drives,policy);
         health=new MonitorHealth();
         watchStatus=lastReport="";watchDue=DateTime.MinValue;
         if(AdaptiveCoverage.Enabled(Home))LoadLibrary(true);
@@ -82,8 +89,11 @@ partial class Deck {
     void ToggleStores(){
         if(busy||polling){Notify("Wait a moment for the library check to finish.");return;}
         if(steamWatch==null){Notify("Enable Steam watch first to select the drives to monitor.");return;}
+        var policy=AutoInstall.Load(Home);
+        if(!policy.Full){Notify("Check automatic setup before changing Game watch.");return;}
         bool enable=!steamWatch.Other;
-        if(enable&&!Ask("Check existing and future non-Steam games on "+String.Join(", ",steamWatch.Drives)+"?\n\n"+WatchConsent()+" Lossless Scaling may restart. A matching game can request a minimized start or open it through Steam. Close games before setup and use only where permitted.","Watch other launchers"))return;
+        if(enable&&!Ask("Check existing and future non-Steam games on "+String.Join(", ",steamWatch.Drives)+"?\n\n"+WatchConsent(policy)+" Profile edits wait for Lossless Scaling to exit. A matching game can request a minimized start or open it through Steam. Close games before setup and use only where permitted.","Watch other launchers"))return;
+        if(!policy.Matches(Home)){Notify("Automatic setup changed. Review it before changing Game watch.");return;}
         steamWatch.Other=enable;
         try{steamWatch.Save(Home);}catch{steamWatch.Other=!enable;throw;}
         watchDue=DateTime.MinValue;
@@ -147,7 +157,7 @@ partial class Deck {
         List<PreferenceAudit> updates=null;
         check.DoWork+=delegate(object sender,DoWorkEventArgs e){
             var saved=InstallWatch.Load(home);
-            if(!AutoInstall.Full(home)||saved==null||current.Other!=saved.Other||!current.Drives.SequenceEqual(saved.Drives))
+            if(!AutoInstall.Full(home)||!current.SameConsent(saved))
                 throw new IOException("Review Auto setup and selected drives.");
             var pass=WatchPass.Check(tuning,()=>PlayGuard.Observe(inventory,prior),
                 ()=>current.Changes(current.Snapshot(common),inventory,home),

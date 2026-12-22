@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Xml.Linq;
 
 static class PostPlayTests {
     static void Check(bool ok,string why){if(!ok)throw new Exception("Post-play refresh: "+why);}
@@ -112,6 +113,7 @@ static class PostPlayTests {
         }finally{File.SetLastWriteTimeUtc(dll,time);}
         Check(File.ReadAllText(user)==old&&Directory.GetFiles(Path.GetDirectoryName(user)).Length==1,"no edit or backup");
         Console.WriteLine("PASS native post-play readback, exact notice, cancellation, scope and changed runtime");
+        OpticalLaunch(g,user,home);
         Siblings(g,user,home);
         var check=new PreferenceAudit(g,watch);
         var prior=g.Preference;
@@ -120,6 +122,7 @@ static class PostPlayTests {
         Check(!check.Failed&&check.Result.State==FgSetting.Saved&&g.Preference==prior,"health read is isolated");
         Check(!check.Apply(new InstallWatch())&&check.Apply(watch)&&!check.Apply(watch),"accept only one current selection");
         Check(SetupResult.Describe(g,Hardware.Current,null).Group==SetupGroup.Configured,"native saved preference grouped");
+        SameMetadata(g,user);
         g.Info.Protected=true;
         Check(!PreferenceAudit.Eligible(g),"never audit protected games");
         g.Info.Protected=false;
@@ -146,6 +149,309 @@ static class PostPlayTests {
             g.Install=previous;g.AppId=g.Info.Id=previous.Id;g.CheckedFiles=PostPlay.Installation(g);
         }
         Console.WriteLine("PASS Epic and GOG post-exit settings and launcher identity change");
+    }
+    static void UnseenRule(Game g,string home,string file,byte[] profile){
+        var saved=g.Scaling;
+        string external=g.External;
+        var mode=g.FGState;
+        bool changed=g.RuleChanged;
+        var time=File.GetLastWriteTimeUtc(file);
+        try{
+            g.Scaling=null;
+            g.External="";
+            Action rejectFresh=()=>{
+                var before=File.ReadAllBytes(file);
+                bool handed=false;
+                try{
+                    Deck.CheckFixtureDispatch(g,home,delegate{handed=true;});
+                    throw new Exception("unreviewed automatic rule accepted");
+                }catch(IOException ex){
+                    Check(!handed&&ex.Message==EnhancementEvidence.ChangedAuto,"unreviewed rule caught on worker");
+                }
+                Check(File.ReadAllBytes(file).SequenceEqual(before),"external rule preserved");
+            };
+            rejectFresh();
+            var doc=ScalingTests.DispatchProfile(g,g.Exe);
+            var profiles=doc.Root.Element("GameProfiles").Elements("Profile").ToArray();
+            var global=profiles[0];
+            var selected=profiles[1];
+            selected.SetElementValue("AutoScale","false");
+            doc.Save(file);
+            Deck.CheckFixtureDispatch(g,home,delegate{});
+            selected.SetElementValue("AutoScale","true");
+            selected.SetElementValue("FrameGeneration","Off");
+            doc.Save(file);
+            Deck.CheckFixtureDispatch(g,home,delegate{});
+            selected.SetElementValue("FrameGeneration","LSFG9");
+            selected.SetElementValue("Path",Path.Combine(home,"Other","Other.exe"));
+            doc.Save(file);
+            Deck.CheckFixtureDispatch(g,home,delegate{});
+            selected.SetElementValue("Path",Path.GetFileName(g.Exe));
+            doc.Save(file);
+            rejectFresh();
+            selected.Remove();
+            global.SetElementValue("AutoScale","true");
+            global.SetElementValue("FrameGeneration","LSFG4");
+            doc.Save(file);
+            rejectFresh();
+            g.ReadProfile(Lossless.Survey(file));
+            Check(g.Scaling!=null&&g.Scaling.AutomaticRisk&&!g.Scaling.Ready&&g.ReviewScaling&&
+                g.External==""&&ScalingLink.ForDispatch(g)==null,"default cannot confer a matched profile");
+            g.FGState=FgSetting.Saved;
+            Check(EnhancementEvidence.Overlapping(g)&&EnhancementEvidence.LaunchHold(g)==EnhancementEvidence.ResolveOverlap,
+                "native plus automatic default held");
+            g.FGState=mode;
+            global.SetElementValue("FrameGeneration","Off");
+            doc.Save(file);
+            g.ReadProfile(Lossless.Survey(file));
+            Check(g.Scaling==null&&EnhancementEvidence.LaunchHold(g)==null,"explicitly disabled default clears hold");
+            Deck.CheckFixtureDispatch(g,home,delegate{});
+            bool boundary=false;
+            Reject(()=>Deck.CheckFixtureDispatch(g,home,delegate{boundary=true;File.WriteAllBytes(file,profile);}),
+                "rule added during worker handoff");
+            Check(boundary&&File.ReadAllBytes(file).SequenceEqual(profile),"late external edit kept");
+            File.WriteAllText(file,"<Settings>");
+            Reject(()=>Deck.CheckFixtureDispatch(g,home,delegate{}),"malformed current profile");
+        }finally{
+            g.Scaling=saved;g.External=external;g.FGState=mode;g.RuleChanged=changed;
+            File.WriteAllBytes(file,profile);
+            File.SetLastWriteTimeUtc(file,time);
+        }
+        Console.WriteLine("PASS Launch profile preflight covers missing scan rule, default, unknown mode, disabled and unrelated controls, handoff and recovery");
+    }
+    static void AmbiguousProfiles(Game g,string home,string file,byte[] profile){
+        var saved=g.Scaling;
+        string external=g.External;
+        bool changed=g.RuleChanged;
+        var time=File.GetLastWriteTimeUtc(file);
+        var cache=new Lossless.SurveyCache();
+        try{
+            g.External="";
+            g.Scaling=null;
+            var original=ScalingTests.DispatchProfile(g,g.Exe);
+            var row=original.Descendants("Profile").Last();
+            var host=row.Parent;
+            row.Remove();
+            for(int i=0;i<64;i++){
+                var other=new XElement(row);
+                other.SetElementValue("Title","Other "+i);
+                other.SetElementValue("Path",Path.Combine(home,"Sibling"+i,"Other.exe"));
+                host.Add(other);
+            }
+            original.Save(file);
+            File.SetLastWriteTimeUtc(file,time);
+            string digest=Deck.ProfileProbe(g,null,true);
+            Check(digest!=""&&Deck.ProfileProbe(g,null)==digest&&Deck.ProfileProbe(g,cache)==digest,"launch digest agreement");
+            var ms=new double[3];
+            for(int i=0;i<10;i++){
+                for(int j=0;j<3;j++){
+                    int which=(j+i)%3;
+                    var watch=System.Diagnostics.Stopwatch.StartNew();
+                    string value=Deck.ProfileProbe(g,which==2?cache:null,which==0);
+                    ms[which]=watch.Elapsed.TotalMilliseconds;
+                    Check(value==digest,"same preflight bytes");
+                }
+                Console.WriteLine(String.Format(System.Globalization.CultureInfo.InvariantCulture,
+                    "PROFILECHECK pair={0} hash_ms={1:F3} parse_ms={2:F3} reuse_ms={3:F3}",i,ms[0],ms[1],ms[2]));
+            }
+            long length=new FileInfo(file).Length;
+            var rewritten=new XDocument(original);
+            rewritten.Descendants("AutoScale").First().Value="true ";
+            rewritten.Save(file);
+            File.SetLastWriteTimeUtc(file,time);
+            Check(new FileInfo(file).Length==length&&File.GetLastWriteTimeUtc(file)==time,"metadata preserved");
+            Reject(()=>Deck.ProfileProbe(g,cache),"changed bytes force new survey");
+            original.Save(file);
+            File.SetLastWriteTimeUtc(file,time);
+            Check(Deck.ProfileProbe(g,cache)==digest,"restored profile recovers");
+            Action<XDocument> held=doc=>{
+                doc.Save(file);
+                var before=File.ReadAllBytes(file);
+                var edit=new Lossless(file);
+                foreach(var view in new[]{edit,Lossless.Survey(file)}){
+                    Check(view.Custom(g)&&view.Enabled(g)&&view.ProfileLabel(g)==""&&
+                        view.InspectLink(g).Issue==Lossless.AmbiguousRule,"ambiguous profile excluded");
+                    g.ReadProfile(view);
+                    Check(g.External==""&&g.Scaling!=null&&g.Scaling.AutomaticRisk&&!g.Scaling.Ready&&
+                        g.ReviewScaling&&ScalingLink.ForDispatch(g)==null,"ambiguous rule remains review-only");
+                    g.Scaling=null;
+                    g.External="";
+                }
+                Reject(()=>Deck.ProfileProbe(g,cache),"unseen ambiguous rule");
+                Reject(()=>Deck.CheckFixtureDispatch(g,home,delegate{}),"ambiguous dispatch");
+                Reject(()=>edit.Edit(g,g.Exe,0,true),"ambiguous removal");
+                Reject(()=>edit.Save(),"ambiguous save");
+                Check(!edit.Saved&&File.ReadAllBytes(file).SequenceEqual(before),"preserved ambiguous document");
+            };
+            foreach(var field in new[]{
+                new XElement("Path",Path.Combine(home,"Sibling","Other.exe")),
+                new XElement("Path","*.exe"),
+                new XElement("AutoScale",false),new XElement("FrameGeneration","Off"),
+                new XElement("LSFG3Target",144),new XElement("Title","Other")}){
+                var doc=new XDocument(original);
+                var entry=new XElement(row);
+                entry.AddFirst(field);
+                doc.Root.Element("GameProfiles").Add(entry);
+                held(doc);
+            }
+            var malformed=new XDocument(original);
+            var bad=new XElement(row);
+            malformed.Root.Element("GameProfiles").Add(bad);
+            bad.SetElementValue("AutoScale","1");
+            held(malformed);
+            bad.SetElementValue("AutoScale","true");
+            bad.SetElementValue("Path"," ");
+            held(malformed);
+            var global=new XDocument(original);
+            global.Descendants("Profile").First().Add(new XElement("AutoScale",true));
+            held(global);
+            var containers=new XDocument(original);
+            containers.Root.Add(new XElement("GameProfiles",new XElement(row)));
+            held(containers);
+            var unrelated=new XDocument(original);
+            unrelated.Descendants("Profile").Last().AddFirst(new XElement("AutoScale",false));
+            var disabled=new XElement(row);
+            disabled.SetElementValue("AutoScale",false);
+            disabled.Add(new XElement("AutoScale",false));
+            unrelated.Root.Element("GameProfiles").Add(disabled);
+            unrelated.Save(file);
+            Deck.ProfileProbe(g,cache);
+            Deck.CheckFixtureDispatch(g,home,delegate{});
+            var viewOnly=new Lossless(file);
+            Reject(()=>viewOnly.Save(),"unrelated malformed profile still blocks whole-file save");
+            File.Delete(file);
+            Check(Deck.ProfileProbe(g,cache)=="","deleted settings invalidate launch survey");
+            File.WriteAllBytes(file,profile);
+            Reject(()=>Deck.ProfileProbe(g,cache),"new settings after deletion");
+            Console.WriteLine("PASS Ambiguous launch profiles, indexed aliases, edit hold and exact-byte cache");
+        }finally{
+            g.Scaling=saved;
+            g.External=external;
+            g.RuleChanged=changed;
+            File.WriteAllBytes(file,profile);
+            File.SetLastWriteTimeUtc(file,time);
+        }
+    }
+    static void OpticalLaunch(Game g,string user,string home) {
+        var saved=g.Scaling;
+        var original=File.ReadAllBytes(user);
+        var old=File.ReadAllText(user);
+        string file=Lossless.FileName, marker=Path.Combine(g.Root,"optiscaler.ini");
+        string folder=Path.GetDirectoryName(file);
+        Check(Path.GetDirectoryName(folder)==Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar) &&
+            Path.GetFileName(folder).StartsWith("FrameDeck-LS-") &&
+            !File.Exists(file) && !File.Exists(marker),"isolated profile and generator paths");
+        bool created=false, madeFolder=!Directory.Exists(folder);
+        try {
+            Directory.CreateDirectory(folder);
+            using(var target=new FileStream(file,FileMode.CreateNew,FileAccess.Write,FileShare.None)) {
+                created=true;
+                ScalingTests.DispatchProfile(g,g.Exe).Save(target);
+            }
+            var profile=File.ReadAllBytes(file);
+            var off=old.Replace("True","False");
+            var on=old.Replace("True","True ");
+            File.WriteAllText(user,off);
+            var time=File.GetLastWriteTimeUtc(user);
+            g.Scaling=new Lossless(file).InspectLink(g);
+            Check(g.Scaling.Ready && GameFrameSettings.Known(g),"verified optical launch fixture with recognized game switch. "+g.Scaling.Issue);
+            UnseenRule(g,home,file,profile);
+            AmbiguousProfiles(g,home,file,profile);
+            Deck.CheckFixtureDispatch(g,home,delegate{});
+            bool changed=false;
+            try {
+                Deck.CheckFixtureDispatch(g,home,delegate {
+                    File.WriteAllText(user,on);File.SetLastWriteTimeUtc(user,time);changed=true;
+                });
+                throw new Exception("late native switch should prevent optical dispatch");
+            } catch(IOException ex) {
+                Check(changed && ex.Message.Contains("overlapping frame generation"),"specific late native switch hold");
+            }
+            Check(File.ReadAllText(user)==on && File.ReadAllBytes(file).SequenceEqual(profile),"dispatch does not rewrite external edits");
+            File.WriteAllText(user,off);
+            var originalLink=g.Scaling;
+            try {
+                Reject(()=>Deck.CheckFixtureDispatch(g,home,delegate {g.Scaling=null;}),"lost profile between scan and dispatch");
+                g.Scaling=originalLink;
+                int target=g.Scaling.Target;
+                try { Reject(()=>Deck.CheckFixtureDispatch(g,home,delegate {g.Scaling.Target++;}),"in-place target drift"); }
+                finally {g.Scaling.Target=target;}
+                Reject(()=>Deck.CheckFixtureDispatch(g,home,delegate {File.WriteAllText(marker,"changed");}),"late generator marker");
+            } finally {g.Scaling=originalLink;if(File.Exists(marker))File.Delete(marker);}
+            FileStream held=null;
+            bool blocked=false;
+            try {
+                Deck.CheckFixtureDispatch(g,home,delegate {
+                    held=new FileStream(user,FileMode.Open,FileAccess.ReadWrite,FileShare.None);
+                });
+            } catch(IOException ex) {
+                blocked=held!=null && ex.Message.Contains("overlapping frame generation");
+            } finally {if(held!=null)held.Dispose();}
+            Check(blocked,"unreadable switch at dispatch must hold an otherwise eligible optical profile");
+            Deck.CheckFixtureDispatch(g,home,delegate{});
+            Check(File.ReadAllText(user)==off && File.ReadAllBytes(file).SequenceEqual(profile),"restored eligibility without mutation");
+            Console.WriteLine("PASS Optical dispatch rejects same-length native switch change, lost link, target drift and late generator without launching");
+        } finally {
+            g.Scaling=saved;
+            File.WriteAllBytes(user,original);
+            if(created)File.Delete(file);
+            if(madeFolder && Directory.Exists(folder))Directory.Delete(folder,false);
+        }
+    }
+    static void SameMetadata(Game g,string user) {
+        var saved=g.Preference;
+        var original=File.ReadAllBytes(user);
+        var write=File.GetLastWriteTimeUtc(user);
+        var old=File.ReadAllText(user);
+        try {
+            File.WriteAllText(user,old+"Music=60\n");
+            var initial=PostPlay.Read(g,false,false,true,CancellationToken.None);
+            var first=initial.Setting;
+            Check(first.Same(saved) && !first.SameSnapshot(saved),"same actions, fresh setting contents");
+            g.ShowPreference(first);
+            var stamp=PostPlay.Fingerprint(g,first,false,null,null);
+            var at=File.GetLastWriteTimeUtc(user);
+            var now=DateTime.UtcNow;
+            var gate=new PostPlayGate();
+            gate.Finish(initial,stamp,now.AddMinutes(-1));
+            var probe=gate.Copy();
+            Check(!probe.ReviewContent(stamp,now.AddSeconds(-31)) && probe.ReviewContent(stamp,now.AddSeconds(-30)) &&
+                !probe.ReviewContent(stamp,now.AddSeconds(-29)) && !probe.ReviewContent("different",now),"bounded content audit and stamp binding");
+            bool running;
+            var quiet=gate.Copy();
+            Check(PostPlay.Poll(g,quiet,first,null,false,false,false,()=>false,CancellationToken.None,out running)==null &&
+                !quiet.ReviewContent(stamp,now.AddSeconds(1)),"unchanged contents do not reload session history");
+            File.WriteAllText(user,old+"Music=61\n");
+            File.SetLastWriteTimeUtc(user,at);
+            var changed=GameFrameSettings.Capture(g);
+            Check(stamp==PostPlay.Fingerprint(g,first,false,null,null) && changed.Same(first) &&
+                !changed.SameSnapshot(first),"fixture truly collides on metadata while keeping actions");
+            Reject(()=>first.RequireSnapshot(changed),"mixed post-play reads cannot publish");
+            var audit=new PreferenceAudit(g,null);
+            audit.Read(CancellationToken.None);
+            int invalidated=0;
+            Check(audit.Apply(null,game=>invalidated++) && invalidated==1 && g.Preference.SameSnapshot(changed) &&
+                !audit.Apply(null,null),"health audit refreshes fingerprint exactly once");
+            var next=PostPlay.Poll(g,gate,first,null,false,false,false,()=>false,CancellationToken.None,out running);
+            Check(next!=null && next.Setting.SameSnapshot(changed) && !running,"background recheck sees a same-stamp edit");
+            File.WriteAllText(user,old.Replace("True","False")+"Music=6\n");
+            File.SetLastWriteTimeUtc(user,at);
+            Check(stamp==PostPlay.Fingerprint(g,changed,false,null,null),"on to off edit retains metadata");
+            gate.Finish(next,stamp,now.AddMinutes(-1));
+            int calls=0;
+            Check(PostPlay.Poll(g,gate.Copy(),changed,null,false,false,false,()=>++calls==2,CancellationToken.None,out running)==null &&
+                running && calls==2,"relaunch during fallback validation discards the sample");
+            Check(PostPlay.Poll(g,gate.Copy(),changed,null,false,false,false,()=>true,CancellationToken.None,out running)==null &&
+                running,"running sessions do not start the content audit");
+            var off=PostPlay.Poll(g,gate,changed,null,false,false,false,()=>false,CancellationToken.None,out running);
+            Check(off!=null && off.Setting.State==FgSetting.Ready && g.FGState==FgSetting.Saved &&
+                File.ReadAllText(user)==old.Replace("True","False")+"Music=6\n","detect changed switch without altering the game or publishing from the worker");
+            Console.WriteLine("PASS Post-play same-metadata preference drift, fresh audit identity, bounded recheck, changed switch and relaunch");
+        } finally {
+            File.WriteAllBytes(user,original);
+            File.SetLastWriteTimeUtc(user,write);
+            g.ShowPreference(saved);
+        }
     }
     static void Siblings(Game g,string user,string home){
         string dir=Path.GetDirectoryName(user),other=Path.Combine(dir,"Video.json");

@@ -26,6 +26,230 @@ static class HealthRepairTests {
     const string Empty="<Settings><GameProfiles><Profile><Title>Default</Title><AutoScale>false</AutoScale><FrameGeneration>LSFG4</FrameGeneration><LSFG3Mode1>FIXED</LSFG3Mode1><LSFG3Target>120</LSFG3Target><ScalingType>Off</ScalingType></Profile></GameProfiles></Settings>";
     static string Profile {get{return Lossless.FileName;}}
     static Lossless Read(){return new Lossless(Profile);}
+    static void SetupBoundaries(string home,Game g,string exe){
+        var consent=AutoInstall.Load(home);
+        var before=File.ReadAllBytes(Profile);
+        var plan=new Router.SetupPlan(g,Route.Adaptive,Read());
+        Check(plan.Renderer==exe&&plan.EditsProfiles&&Router.Choose(home,g,Read())==Route.Adaptive,"automatic route fixture");
+        // Measure only the two reads and identity checks on the warm
+        // disposable test executable, never a user's game or profile.
+        var proofFixture=Read();
+        var timer=Stopwatch.StartNew();
+        for(int sample=0;sample<6;sample++){
+            timer.Restart();
+            var pendingProof=new Router.SetupPlan(g,Route.Adaptive,proofFixture);
+            double previewMs=timer.Elapsed.TotalMilliseconds;
+            timer.Restart();
+            pendingProof.Protected(delegate{});
+            timer.Stop();
+            if(sample>0)Console.WriteLine(String.Format(System.Globalization.CultureInfo.InvariantCulture,
+                "SETUPPROOF sample={0} bytes={1} plan_ms={2:F3} approval_ms={3:F3}",
+                sample,new FileInfo(exe).Length,previewMs,timer.Elapsed.TotalMilliseconds));
+        }
+        var warnings=new List<string>();
+        try{
+            Lossless.FixtureHelperOpen=true;
+            Check(Router.Run(home,null,new List<Game>{g},warnings)==0&&warnings.Count==1&&
+                g.Decision==Lossless.ProfileWait&&File.ReadAllBytes(Profile).SequenceEqual(before),"busy helper defers writes");
+        }finally{Lossless.FixtureHelperOpen=false;}
+
+        var independent=new Game{AppId="12345",Name="Elsewhere",Root=Path.Combine(home,"Another"),Decision="Independent"};
+        var keep=new Router.SetupPlan(independent,Route.Encore,null);
+        var existing=Read();
+        existing.EditSelected(g,exe,240);
+        var detach=new Router.SetupPlan(g,Route.Upgrade,existing);
+        var mixed=new List<Router.SetupPlan>{plan,keep,detach};
+        warnings.Clear();
+        Check(Router.DeferProfileEdits(mixed,warnings)==2&&mixed.SequenceEqual(new[]{keep})&&
+            warnings.Count==1&&independent.Decision=="Independent","preserve unrelated setup and report once");
+        var noRule=new Router.SetupPlan(g,Route.Encore,Read());
+        Reject(()=>noRule.RequireRule(existing),"new rule substituted under independent plan");
+        Reject(()=>detach.RequireRule(Read()),"rule vanished before detach");
+        var replacement=Read();
+        replacement.EditSelected(g,exe,144);
+        Reject(()=>detach.RequireRule(replacement),"target changed before detach");
+
+        var backups=Directory.GetFiles(home,"*.bak").Length;
+        SharedScalingTests.Rewrite(exe,delegate{
+            Reject(()=>plan.AddProfile(home,consent,Read(),240,false),"same metadata before automatic addition",RendererReceipt.Changed);
+            Reject(()=>plan.AddProfile(home,consent,Read(),240,false),"retry cannot reset approval",RendererReceipt.Changed);
+        });
+        using(File.Open(exe,FileMode.Open,FileAccess.Write,FileShare.ReadWrite|FileShare.Delete)){
+            Reject(()=>plan.AddProfile(home,consent,Read(),240,false),"editor open before approval");
+        }
+        Check(File.ReadAllBytes(Profile).SequenceEqual(before)&&Directory.GetFiles(home,"*.bak").Length==backups,
+            "early conflict leaves XML and backup set untouched");
+        foreach(var route in new[]{Route.Encore,Route.Upgrade}){
+            var install=new Game{AppId=g.AppId,Root=g.Root,Install=g.Install,Exe=exe,Dir=Path.GetDirectoryName(exe)};
+            var switchPlan=new Router.SetupPlan(install,route,existing);
+            bool entered=false;
+            SharedScalingTests.Rewrite(exe,delegate{
+                Reject(()=>switchPlan.Protected(()=>entered=true),"same metadata before switch",RendererReceipt.Changed);
+            });
+            Check(!entered,"changed renderer cannot detach a rule");
+            Reject(()=>switchPlan.Protected(delegate{
+                entered=true;
+                switchPlan.RequireRenderer();
+                Reject(()=>File.Move(exe,exe+".other"),"replacement between detachment and install");
+                Reject(()=>{using(File.OpenWrite(exe)){}},"writer during switch");
+                Reject(()=>switchPlan.Protected(()=>{}),"nested action");
+                try{throw new IOException("simulated switch error");}
+                finally{Reject(()=>{using(File.OpenWrite(exe)){}},"writer during recovery");}
+            }),"switch veto","simulated switch error");
+            Check(entered,"switch passed proof on original bytes");
+            using(File.Open(exe,FileMode.Open,FileAccess.Write,FileShare.None)){}
+        }
+        Reject(()=>keep.Protected(()=>{}),"unbound independent route");
+        Console.WriteLine("PASS Automatic setup guards same-stamp rewrites, switch, recovery, reentry and release");
+        Action<Action> conflict=mutate=>{
+            var pending=Read();
+            bool reached=false;
+            pending.Interleave=delegate{reached=true;mutate();};
+            Reject(()=>plan.AddProfile(home,consent,pending,240,false),"automatic setup changed at commit");
+            Check(reached&&!pending.Saved&&File.ReadAllBytes(Profile).SequenceEqual(before),"late conflict leaves XML untouched");
+        };
+        conflict(()=>AutoInstall.Hold(home,g,true));
+        Check(AutoInstall.Held(home,g),"manual choice kept");
+        AutoInstall.Hold(home,g,false);
+        conflict(()=>AutoInstall.Save(home,null));
+        Check(!AutoInstall.Full(home),"disabled automation preserved");
+        AutoInstall.External(home);
+        conflict(()=>DiscoveryTests.Manifest(g.Install.FileName,"90"));
+        DiscoveryTests.Manifest(g.Install.FileName,g.Install.Build);
+        string marker=Path.Combine(g.Root,"optiscaler.ini");
+        conflict(()=>File.WriteAllText(marker,"user"));
+        Check(File.ReadAllText(marker)=="user","competing generator preserved");
+        File.Delete(marker);
+        var copy=Path.Combine(home,"other-renderer.exe");
+        File.Copy(exe,copy);
+        using(var writer=File.Open(copy,FileMode.Open,FileAccess.Write,FileShare.ReadWrite|FileShare.Delete))
+            Reject(()=>AdaptiveCoverage.SaveRules(Read(),new[]{exe,copy},delegate{throw new Exception("admitted writer");}),"second renderer busy");
+        using(File.Open(exe,FileMode.Open,FileAccess.Write,FileShare.None)){}
+        var batch=Read();
+        batch.EditSelected(g,exe,240);
+        AdaptiveCoverage.SaveRules(batch,new[]{exe,copy,exe},delegate{
+            foreach(var path in new[]{exe,copy})Reject(()=>{using(File.OpenWrite(path)){}}, "renderer changed at commit");
+        });
+        batch.RevertLastSave();
+        using(File.Open(copy,FileMode.Open,FileAccess.Write,FileShare.None)){}
+        var valid=Read();
+        valid.Interleave=delegate{Reject(()=>{using(File.OpenWrite(exe)){}}, "renderer unlocked before commit");};
+        plan.AddProfile(home,consent,valid,240,false);
+        Check(Read().OwnedTarget(g)==240&&Read().OwnedPath(g)==exe,"automatic setup succeeds after fresh checks");
+        var approved=File.ReadAllBytes(Profile);
+        SharedScalingTests.Rewrite(exe,delegate{
+            Reject(valid.RevertLastSave,"changed renderer before automatic rollback",RendererReceipt.Changed);
+            Check(valid.Saved&&File.ReadAllBytes(Profile).SequenceEqual(approved),"blocked rollback leaves saved rule");
+        });
+        valid.RevertLastSave();
+        g.ReadProfile(Read());
+        Check(File.ReadAllBytes(Profile).SequenceEqual(before),"test restored original profile");
+        var original=File.ReadAllBytes(exe);
+        var written=File.GetLastWriteTimeUtc(exe);
+        try{
+            using(var large=File.OpenWrite(exe))large.SetLength(HealthRepair.MaxRendererBytes+1);
+            warnings.Clear();
+            Check(Router.Run(home,null,new List<Game>{g},warnings)==0&&warnings.Count==1&&
+                warnings[0].Contains("128 MiB")&&g.AutomaticSetupStopped,"oversize held with manual action");
+            Check(!AdaptiveCoverage.Eligible(home,g,Hardware.Current)&&File.ReadAllBytes(Profile).SequenceEqual(before),
+                "failed setup cannot fall through to another writer");
+            using(File.Open(exe,FileMode.Open,FileAccess.Write,FileShare.None)){}
+            warnings.Clear();
+            try{
+                Lossless.FixtureHelperOpen=true;
+                Check(Router.Run(home,null,new List<Game>{g},warnings)==0&&warnings.Count==1&&
+                    warnings[0].Contains(Lossless.ProfileWait),"busy helper defers before content read");
+            }finally{Lossless.FixtureHelperOpen=false;}
+        }finally{
+            File.WriteAllBytes(exe,original);
+            File.SetLastWriteTimeUtc(exe,written);
+        }
+        Check(!g.AutomaticSetupStopped&&AdaptiveCoverage.Eligible(home,g,Hardware.Current),"new pass can recover");
+        Console.WriteLine("PASS Automatic setup size boundary, no secondary writer, helper wait and fresh retry");
+        Console.WriteLine("PASS Independent setup, rule drift, late choice, disabled automation, moved build and generator at commit");
+        Console.WriteLine("PASS Batch holds all renderers across validation and releases on admission failure and success");
+    }
+    static void FailedSwitch(string home,Game g,string exe){
+        var previous=g.Exe;
+        var dir=g.Dir;
+        bool scope=g.AutoScaleScope;
+        var held=g.SetupBlocked;
+        var file=Path.Combine(home,"switch-recovery.xml");
+        try{
+            g.AutoScaleScope=false;
+            var seed=Read();
+            seed.EditSelected(g,exe,240);
+            File.WriteAllBytes(file,seed.SerializeSettings());
+            g.Exe=exe;g.Dir=Path.GetDirectoryName(exe);
+            var original=File.ReadAllBytes(file);
+            var ls=new Lossless(file);
+            Check(ls.Enabled(g)&&!ls.IsShared(g)&&ls.OwnedPath(g)==exe,"individual recovery fixture");
+            var plan=new Router.SetupPlan(g,Route.Encore,ls);
+            plan.Protected(delegate{
+                Action verify=delegate{
+                    plan.RequireRenderer();
+                    if(AutoInstall.Held(home,g))throw new IOException("New manual hold.");
+                };
+                ls.BindRenderer(exe);
+                ls.Edit(g,exe,0,true);
+                ls.Save(verify);
+                var detached=File.ReadAllBytes(file);
+                Check(ls.Saved&&!new Lossless(file).Enabled(g),"rule detached for switch");
+                Action recover=()=>Router.RecoverSwitch(g,false,ls,exe,verify);
+                Action<Action,string> refused=(change,why)=>{
+                    bool reached=false;
+                    ls.Interleave=delegate(string path,bool undo){
+                        Check(undo&&path==file,"recovery boundary");
+                        reached=true;
+                        change();
+                    };
+                    try{recover();throw new Exception("Unsafe switch restore "+why);}
+                    catch(Router.RecoveryHeld ex){
+                        Check(reached&&ex.Message.Contains("LSFG restore held")&&ls.Saved&&
+                            File.ReadAllBytes(file).SequenceEqual(detached),"hold preserves detached XML "+why);
+                        g.StopAutomaticSetup(ex);
+                    }finally{ls.Interleave=null;}
+                };
+                foreach(string name in new[]{"optiscaler.ini","version.dll","FrameDeck-Encore.txt"}){
+                    string path=Path.Combine(g.Dir,name);
+                    Check(!File.Exists(path),"clean generator fixture");
+                    refused(()=>File.WriteAllText(path,"external"),name);
+                    Check(File.ReadAllText(path)=="external","generator untouched");
+                    File.Delete(path);
+                }
+                var row=SetupResult.Describe(g,Hardware.Current,null);
+                Check(row.Finding==SetupFinding.RecoveryHeld&&row.Detail.Contains("LSFG"),"actionable recovery state");
+                refused(()=>AutoInstall.Hold(home,g,true),"manual choice");
+                Check(AutoInstall.Held(home,g),"late pause preserved");
+                AutoInstall.Hold(home,g,false);
+                var build=g.Install.Build;
+                refused(()=>DiscoveryTests.Manifest(g.Install.FileName,"901"),"updated install");
+                DiscoveryTests.Manifest(g.Install.FileName,build);
+                using(var self=Process.GetCurrentProcess()){
+                    var other=self.MainModule.FileName;
+                    try{refused(()=>g.Shipping.Add(other),"running game");}
+                    finally{g.Shipping.Remove(other);}
+                }
+                try{refused(()=>Lossless.FixtureHelperOpen=true,"helper opened");}
+                finally{Lossless.FixtureHelperOpen=false;}
+                string marker=Path.Combine(Directory.CreateDirectory(RuntimeSet.Backup(g)).FullName,"active.txt");
+                Check(!File.Exists(marker),"no earlier runtime marker");
+                refused(()=>File.WriteAllText(marker,"different update"),"pending runtime");
+                Check(File.ReadAllText(marker)=="different update","foreign runtime preserved");
+                File.Delete(marker);
+                File.AppendAllText(file," ");
+                var external=File.ReadAllBytes(file);
+                Reject(recover,"edited XML");
+                Check(ls.Saved&&File.ReadAllBytes(file).SequenceEqual(external),"external XML preserved");
+                File.WriteAllBytes(file,detached);
+                recover();
+                Check(!ls.Saved&&File.ReadAllBytes(file).SequenceEqual(original)&&new Lossless(file).OwnedTarget(g)==240,
+                    "verified restore returns exact rule");
+            });
+            using(File.Open(exe,FileMode.Open,FileAccess.Write,FileShare.None)){}
+        }finally{g.Exe=previous;g.Dir=dir;g.AutoScaleScope=scope;g.SetupBlocked=held;}
+        Console.WriteLine("PASS Interrupted switch rechecks generator, runtime, install, hold, process and XML before exact recovery");
+    }
     static void LateGenerator(string home,InstallWatch watch,Game g,string exe){
         string before=File.ReadAllText(Profile);
         var proposed=Read();
@@ -69,10 +293,10 @@ static class HealthRepairTests {
         };
         Action move=()=>File.Move(exe,exe+".moved");
         using(var writer=File.Open(exe,FileMode.Open,FileAccess.Write,FileShare.ReadWrite|FileShare.Delete)){
-            Reject(()=>AdaptiveCoverage.SaveRules(proposed,exe,delegate{throw new Exception("writer reached validation");}),
+            Reject(()=>AdaptiveCoverage.SaveRules(proposed,new[]{exe},delegate{throw new Exception("writer reached validation");}),
                 "existing writer at missing-rule commit");
         }
-        Reject(()=>AdaptiveCoverage.SaveRules(proposed,exe,delegate{
+        Reject(()=>AdaptiveCoverage.SaveRules(proposed,new[]{exe},delegate{
             validate();
             Reject(overwrite,"late edit before aborted save");
             throw new IOException("late veto");
@@ -80,7 +304,7 @@ static class HealthRepairTests {
         Check(!proposed.Saved&&File.ReadAllText(Profile)==before,"missing-rule veto preserves XML");
         using(File.Open(exe,FileMode.Open,FileAccess.Write,FileShare.None)){}
         bool checkedFinal=false;
-        AdaptiveCoverage.SaveRules(proposed,exe,delegate{
+        AdaptiveCoverage.SaveRules(proposed,new[]{exe},delegate{
             validate();
             Reject(overwrite,"in-place edit after final addition check");
             Reject(move,"replacement after final addition check");
@@ -175,7 +399,36 @@ static class HealthRepairTests {
             var scan=new Game{Root=root,AppId="987654321",Info=new SteamInfo{Id="987654321",Type="Game"}};
             scan.Inspect(true);
             Check(scan.Incomplete&&!scan.CanSelectExternal,"linked scan excluded");
+            Check(scan.Gap==Game.ScanGap.Linked,"junction child reason");
+            foreach(string folder in new[]{link,Path.Combine(link,"steamapps")}){
+                var linkedRoot=new Game{Root=folder};
+                linkedRoot.Inspect(true);
+                Check(linkedRoot.Incomplete&&linkedRoot.Gap==Game.ScanGap.Linked&&!linkedRoot.Ready&&
+                    !linkedRoot.CanChange&&linkedRoot.WalkFolders==0&&!linkedRoot.Reason.Contains(folder),
+                    "linked installation and linked ancestor blocked before enumeration");
+            }
+            Console.WriteLine("PASS Scan rejects a real junction at the game root, above it and below it");
             Reject(()=>Game.CheckPath(link),"junction parent chain");
+            var paths=new SettingsPathProbe();
+            string absent=Path.Combine(root,"AbsentSettings","nested","options.ini");
+            Check(paths.FilePresent(marker) && !paths.FilePresent(absent) && !paths.Folder(Path.GetDirectoryName(absent)),
+                "ordinary files and absent folders stay usable");
+            Reject(()=>paths.Folder(marker),"file in place of a settings folder");
+            Reject(()=>paths.FilePresent(other),"folder in place of a settings file");
+            Reject(()=>paths.FilePresent(Path.Combine(link,"AbsentSettings","options.ini")),"hidden junction on missing file");
+            Reject(()=>GraphicsSwitch.Files(new[]{Path.Combine(link,"Missing")}).ToArray(),"missing settings below junction");
+            Reject(()=>paths.Folder(Path.Combine(root,"..","nested")),"relative settings traversal");
+            foreach(int code in new[]{5,21,32,53,87,123,206,1117,1167}) {
+                bool held=false;
+                try {SettingsPathProbe.Accept(UInt32.MaxValue,code,true,false);}
+                catch(IOException ex){held=(ex.HResult&65535)==code;}
+                Check(held,"preserve native settings access failure "+code);
+            }
+            Check(!SettingsPathProbe.Accept(UInt32.MaxValue,2,false,false) &&
+                !SettingsPathProbe.Accept(UInt32.MaxValue,3,true,false),"only absent descendants are optional");
+            Reject(()=>SettingsPathProbe.Accept(UInt32.MaxValue,3,true,true),"missing drive treated as optional");
+            Reject(()=>SettingsPathProbe.Accept((uint)(FileAttributes.Offline|FileAttributes.Directory),0,true,false),"offline folder");
+            Console.WriteLine("PASS Settings paths distinguish absent leaves, denied access, missing drives, real junction ancestors, wrong types and offline folders");
             Reject(()=>SteamInstall.Read(probe,false,index),"junction after warm manifest");
             Check(index.Hits==0,"linked manifest fails before cache lookup");
             Console.WriteLine("PASS manifest cache rejects replacement junction before reuse");
@@ -470,10 +723,30 @@ static class HealthRepairTests {
             Check(poll().Count==0,"fresh installation idempotent");
             Console.WriteLine("PASS repair newly installed game: two sightings, automatic setup, persisted build and idle next check");
             File.WriteAllText(Profile,Empty);
+            try{
+                Lossless.FixtureHelperOpen=true;
+                Check(poll().Count==0&&watch.Notice(entry.Key).Detail==Lossless.ProfileWait&&
+                    WatchNotice.Reason(Lossless.ProfileWait)==Lossless.ProfileWait&&File.ReadAllText(Profile)==Empty,
+                    "open helper waits with specific guidance");
+            }finally{Lossless.FixtureHelperOpen=false;}
             Check(poll().Count==0,"first observation never writes");
             var queue=poll();
             Check(queue.Count==1&&watch.Notice(entry.Key)==WatchNotice.Repair,"stable missing rule");
             Check(SetupResult.Describe(g,Hardware.Current,watch.Notice(entry.Key)).Title=="Auto repair queued","health progress");
+            var firstRule=watch.QueuedRepair(entry.Key);
+            var pristine=File.ReadAllBytes(exe);
+            var writtenAt=File.GetLastWriteTimeUtc(exe);
+            var fileId=SettingsSweep.Identity(exe);
+            var changed=(byte[])pristine.Clone();
+            changed[changed.Length-1]^=1;
+            File.WriteAllBytes(exe,changed);
+            File.SetLastWriteTimeUtc(exe,writtenAt);
+            Check(SettingsSweep.Identity(exe)==fileId&&Game.X64(exe,false),"same metadata and executable format");
+            Reject(()=>firstRule.Run(home,watch,g,inventory),"missing rule accepted changed bytes",HealthRepair.RendererChanged);
+            Check(File.ReadAllText(Profile)==Empty&&File.ReadAllBytes(exe).SequenceEqual(changed),"preserve earlier edit");
+            File.WriteAllBytes(exe,pristine);
+            File.SetLastWriteTimeUtc(exe,writtenAt);
+            Console.WriteLine("PASS Missing rule recovery rejects same-size, same-stamp renderer edits before profile changes");
             using(var me=Process.GetCurrentProcess()){
                 inventory.Add(new Game{Exe=me.MainModule.FileName});
                 Check(scan(queue).Contains("Waiting")&&File.ReadAllText(Profile)==Empty,"active game");
@@ -535,11 +808,53 @@ static class HealthRepairTests {
             g.Inspect(true);
             Console.WriteLine("PASS repair preserves custom XML, malformed profiles, late mod, incomplete build, deferred drive and offline renderer");
             g.ReadProfile(Read());
-            var batch=new InstallWatch.SetupBatch(watch);
+            SetupBoundaries(home,g,exe);
+            FailedSwitch(home,g,exe);
             var before=watch.Result(entry.Key);
-            Check(AdaptiveCoverage.Apply(home,watch,inventory,inventory,new List<string>(),batch:batch)==1&&
-                batch.Any&&Read().OwnedPath(g)==exe&&Read().OwnedTarget(g)==240&&watch.Result(entry.Key)==before,
-                "bulk outcome waits for inventory publication");
+            var batch=new InstallWatch.SetupBatch(watch);
+            var untouched=File.ReadAllBytes(Profile);
+            var noteList=new List<string>();
+            var competing=new Game{Exe=exe.ToUpperInvariant()};
+            var competingInventory=new List<Game>(inventory){competing};
+            Check(AdaptiveCoverage.Apply(home,watch,inventory,competingInventory,noteList,batch:batch)==0&&
+                noteList.Any(x=>x.Contains("Check duplicate installs"))&&!batch.Any&&
+                File.ReadAllBytes(Profile).SequenceEqual(untouched),"shared automatic renderer must wait");
+            var otherRoot=new Game{AppId=g.AppId,Root=Path.Combine(home,"Moved")};
+            noteList.Clear();
+            Check(AdaptiveCoverage.Apply(home,watch,inventory,new List<Game>(inventory){otherRoot},noteList,batch:batch)==0&&
+                noteList.Any(x=>x.Contains("Check duplicate installs"))&&!batch.Any,"same game ID at another root must wait");
+            var oldSnapshot=new Game{AppId=g.AppId,Root=g.Root,Install=g.Install,Exe=exe};
+            var refreshed=new List<Game>(inventory){oldSnapshot};
+            int backupCount=Directory.GetFiles(home,"*.bak").Length;
+            int checks=0;
+            AdaptiveCoverage.SelectionReady=delegate {
+                checks++;
+                Reject(()=>{using(File.OpenWrite(exe)){}}, "write during automatic selection");
+                if(checks==1)inventory.Add(competing);
+            };
+            try {
+                try {
+                    Reject(()=>AdaptiveCoverage.Apply(home,watch,inventory,inventory,new List<string>(),true,batch:batch),
+                        "second installation after selection");
+                } finally { inventory.Remove(competing); }
+                Check(checks==1&&!batch.Any&&watch.Result(entry.Key)==before&&
+                    Directory.GetFiles(home,"*.bak").Length==backupCount&&
+                    File.ReadAllBytes(Profile).SequenceEqual(untouched),"late duplicate preserved settings and batch");
+                using(File.Open(exe,FileMode.Open,FileAccess.Write,FileShare.None)){}
+                using(File.Open(exe,FileMode.Open,FileAccess.Write,FileShare.ReadWrite|FileShare.Delete)){
+                    Reject(()=>AdaptiveCoverage.Apply(home,watch,inventory,inventory,new List<string>(),true,batch:batch),
+                        "existing writer at selection");
+                }
+                Check(checks==1&&!batch.Any&&File.ReadAllBytes(Profile).SequenceEqual(untouched),"writer preserved automatic setup");
+                Check(Directory.GetFiles(home,"*.bak").Length==backupCount,"no backup from deferred selection");
+                Check(AdaptiveCoverage.Apply(home,watch,inventory,refreshed,new List<string>(),batch:batch)==1&&
+                    batch.Any&&Read().OwnedPath(g)==exe&&Read().OwnedTarget(g)==240&&watch.Result(entry.Key)==before,
+                    "bulk outcome waits for inventory publication");
+                Check(checks==2,"one clean retry under lease");
+                Check(Directory.GetFiles(home,"*.bak").Length==backupCount+1,"one backup from clean save after refresh");
+            } finally { AdaptiveCoverage.SelectionReady=null; }
+            using(File.Open(exe,FileMode.Open,FileAccess.Write,FileShare.None)){}
+            Console.WriteLine("PASS automatic selection excludes writers, holds shared executables and late duplicates, releases and retries");
             batch.Publish(watch,true);
             var recorded=watch.Result(entry.Key);
             Check(recorded!=null&&recorded.FromScan&&recorded.Action==WatchAction.VerifiedRule&&recorded!=before,

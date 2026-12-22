@@ -18,6 +18,142 @@ static class GameArtTests {
         var entry=new LauncherEntry{Store=store,Root=root,Id=id};
         return new Game{Root=root,AppId="4000000001",Install=new SteamInstall{Root=root,Launcher=entry}};
     }
+    static void ArtworkWaits() {
+        long t=System.Diagnostics.Stopwatch.Frequency;
+        Func<long,long,long,long,long,string> split=ScanRun.InitialArt.SplitWait;
+        string work=split(3*t,t,2*t,6*t,7*t);
+        Check(work.Contains("0 ms queued") && work.Contains("3000 ms finding") && work.Contains("1000 ms returning") &&
+            work.Contains("lookup took longest"),"exclude work before Play callback");
+        string queue=split(t,2*t,5*t,6*t,7*t);
+        Check(queue.Contains("3000 ms queued") && queue.Contains("1000 ms after") && queue.Contains("for a worker"),"separate request delay and queue");
+        string late=split(t,5*t,2*t,3*t,7*t);
+        Check(late.Contains("0 ms queued") && late.Contains("0 ms finding") && late.Contains("2000 ms returning") && late.Contains("for the UI"),
+            "coalesced late subscriber excludes earlier work");
+        Check(!split(t,t,2*t,3*t,4*t).Contains("longest") && split(t,t,3*t,2*t,4*t)=="" &&
+            split(t,5*t,2*t,3*t,4*t)=="" && split(t,t,0,0,2*t)=="" && split(t,t,t,2*t,t)=="","ties and incomplete timestamps");
+        var page=new ScanRun.InitialArt(2,2*t,t);
+        page.Observe(ScanRun.CoverState.Image,2*t);
+        Check(!page.Describe().Contains("All first results"),"pending cannot claim completion");
+        page.Observe(ScanRun.CoverState.Fallback,2*t);
+        Check(page.Describe().Contains("All first results") && !page.Describe().Contains("ms queued"),"preloaded slots are not timed reads");
+        var interrupted=new ScanRun.InitialArt(1,t,t);
+        interrupted.Observe(ScanRun.CoverState.Retired,2*t);
+        Check(interrupted.Describe().Contains("interrupted") && !interrupted.Describe().Contains("ms queued"),"retirement hides partial data");
+        Console.WriteLine("PASS Initial art splits visible queue, lookup and UI waits, clips shared reads and excludes retired, cached and invalid samples");
+    }
+    static void VisiblePipeline(string library,string[] drives){
+        var dir=Path.Combine(library,@"appcache\librarycache");
+        Func<string,Game> tile=id=>new Game{AppId=id,SteamBase=library,Deferred=true};
+        Game first=tile("910"),second=tile("911"),third=tile("912");
+        Picture(Path.Combine(dir,@"910\library_600x900.jpg"),107,160);
+        Picture(Path.Combine(dir,@"911\library_600x900.jpg"),117,170);
+        Picture(Path.Combine(dir,@"912\library_600x900.jpg"),127,180);
+        Action<DispatcherFrame> pump=frame=>{
+            var timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(5)};
+            timer.Tick+=delegate{frame.Continue=false;};
+            try{timer.Start();Dispatcher.PushFrame(frame);}finally{timer.Stop();}
+        };
+        foreach(bool prime in new[]{false,true}){
+            GameArt.Configure(drives,delegate{throw new Exception("pipeline disk fault");});
+            var frame=new DispatcherFrame();
+            string applied="",read="";
+            GameArt.OnLocalRead(g=>read+=g==first?"A":g==second?"B":"C");
+            var a=new GameArt.CoverRequest((image,tried)=>{if(tried&&image!=null)applied+="A";});
+            var b=new GameArt.CoverRequest((image,tried)=>{if(tried&&image!=null&&((BitmapSource)image).PixelWidth==117)applied+="B";});
+            var c=new GameArt.CoverRequest((image,tried)=>{if(tried&&image!=null)applied+="C";frame.Continue=false;});
+            GameArt.Read(first,false,null,true,false,a);
+            GameArt.Read(third,false,null,true,false,c);
+            GameArt.Read(second,false,null,true,false,b);
+            if(prime)GameArt.PrimeVisible();
+            Check(GameArt.WorkerFinished()&&read==(prime?"AB":"A")&&applied=="","one extra visible decode before dispatcher delivery");
+            if(prime){
+                GameArt.PrimeVisible();
+                GameArt.Read(second,false,image=>applied+="S");
+                Check(GameArt.WorkerFinished()&&read=="AB","one ahead, shared slot, no third decode");
+            }
+            pump(frame);
+            Check(read=="ABC"&&applied==(prime?"ABSC":"ABC")&&b.Started>=a.Loaded&&c.Started>=b.Loaded,
+                "serial worker, shared delivery and queue order");
+            GameArt.Stop();
+        }
+        GameArt.Configure(drives,delegate{throw new Exception("stale pipeline disk fault");});
+        var changed=new DispatcherFrame();
+        int rejected=0,received=0;
+        GameArt.Read(first,false);
+        GameArt.Read(second,false,null,true,false,new GameArt.CoverRequest((image,tried)=>{if(!tried&&image==null)rejected++;}));
+        GameArt.PrimeVisible();
+        Check(GameArt.WorkerFinished(),"loaded pending invalidation");
+        GameArt.Invalidate(second);
+        Picture(Path.Combine(dir,@"911\library_600x900.jpg"),137,190);
+        GameArt.Read(second,false,image=>{received=((BitmapSource)image).PixelWidth;changed.Continue=false;});
+        pump(changed);
+        Check(rejected==1&&received==137,"invalidated ahead result cannot overwrite replacement or supply a cache hit");
+        GameArt.Stop();
+
+        GameArt.Configure(drives,delegate{throw new Exception("retired pipeline disk fault");});
+        var retry=new DispatcherFrame();
+        int reads=0,gate=0,retired=0;
+        GameArt.OnLocalRead(g=>{
+            if(g==first)System.Threading.SpinWait.SpinUntil(()=>System.Threading.Volatile.Read(ref gate)!=0,5000);
+            if(g==second)reads++;
+        });
+        var old=new GameArt.CoverRequest((image,tried)=>retired++);
+        GameArt.Read(first,false);
+        GameArt.Read(second,false,null,true,false,old);
+        GameArt.PrimeVisible();old.Retire();
+        System.Threading.Volatile.Write(ref gate,1);
+        Check(GameArt.WorkerFinished()&&reads==0,"retired slot skipped before file lookup");
+        GameArt.Read(second,false,image=>{received=((BitmapSource)image).PixelWidth;retry.Continue=false;});
+        received=0;pump(retry);
+        Check(reads==1&&retired==0&&received==137,"late subscriber retries skipped work without caching a miss");
+        GameArt.Stop();
+        Console.WriteLine("PASS Play artwork pipeline reads two visible covers before UI delivery versus one, serialized and bounded with stale and retired requests");
+    }
+    static void PlayQueue(Game game,string[] drives){
+        GameArt.Configure(drives,()=>{throw new Exception("art queue disk fault");});
+        Func<string,Game> entry=id=>new Game{AppId=id,Deferred=true,SteamBase=game.SteamBase};
+        var hidden=entry("727"); var current=entry("728"); var missing=entry("85964271");
+        var shared=entry("727");
+        string order="";
+        var loop=new DispatcherFrame();
+        var deadline=new DispatcherTimer{Interval=TimeSpan.FromSeconds(5)};
+        deadline.Tick+=delegate{loop.Continue=false;};
+        GameArt.Read(game,false,image=>order+="A");
+        GameArt.Read(shared,false,image=>{order+="S"; loop.Continue=false;});
+        var old=new GameArt.CoverRequest((img,tried)=>order+="X");
+        var duplicate=new GameArt.CoverRequest((img,tried)=>order+="X");
+        GameArt.Read(shared,false,null,true,false,duplicate);
+        GameArt.Read(hidden,false,null,true,false,old);
+        old.Retire(); duplicate.Retire();
+        GameArt.Read(missing,false,null,true,false,new GameArt.CoverRequest((img,tried)=>order+=tried&&img==null?"M":"X"));
+        var visibleSlot=new GameArt.CoverRequest((img,tried)=>order+=tried&&img!=null?"C":"X");
+        GameArt.Read(current,false,null,true,false,visibleSlot);
+        try{deadline.Start(); Dispatcher.PushFrame(loop);}finally{deadline.Stop();}
+        Check(order=="ACMS","visible covers precede retained requests and shared subscribers survive retirement: "+order);
+        var cachedSlot=new GameArt.CoverRequest((img,tried)=>order+=tried&&img==null?"N":"X");
+        GameArt.Read(missing,false,null,true,false,cachedSlot);
+        Check(order=="ACMSN","negative cache reports confirmed miss immediately");
+        long now=System.Diagnostics.Stopwatch.GetTimestamp();
+        Check(!visibleSlot.Cached && visibleSlot.Started>0 && visibleSlot.Loaded>=visibleSlot.Started &&
+            ScanRun.InitialArt.Delivery(visibleSlot.Requested,now,visibleSlot).Contains("finding and decoding"),"visible slot has worker boundaries");
+        Check(cachedSlot.Cached && cachedSlot.Started==0 &&
+            ScanRun.InitialArt.Delivery(visibleSlot.Requested,now,cachedSlot).Contains("memory result"),"negative hit excludes disk work");
+        Check(old.Started==0 && duplicate.Started==0,"retired subscribers receive no timings");
+        ArtworkWaits();
+        var retry=new DispatcherFrame();
+        deadline.Tick+=delegate{retry.Continue=false;};
+        Check(GameArt.Read(hidden,false,img=>{order+="R"; retry.Continue=false;})==null,"retired request never populated the cache");
+        try{deadline.Start(); Dispatcher.PushFrame(retry);}finally{deadline.Stop();}
+        Check(order=="ACMSNR","retired entry can load when visible again");
+        var title=Title(game.Root,"Example","id");
+        var proof=new GameArt.Binding(title);
+        title.Launcher.Build="other";
+        Check(!proof.Current(),"launcher build invalidates art at unchanged path");
+        proof=new GameArt.Binding(title);
+        title.Install=new SteamInstall{Root=game.Root,Launcher=title.Launcher};
+        Check(!proof.Current(),"rebound install invalidates old cover");
+        Console.WriteLine("PASS visible artwork priority, retirement, shared readers, cached miss and same-path identity");
+    }
     static void AsyncReader(Game game,string[] drives){
         int count=0;
         var loop=new DispatcherFrame();
@@ -60,7 +196,11 @@ static class GameArtTests {
             Check(!stale&&received!=null&&received.PixelWidth==119&&GameArt.Read(game,false)==received,
                 "only the current identity receives a cached result");
         }finally{game.AppId=original;}
+        PlayQueue(game,drives);
         GameArt.Stop();
+        bool held=false;
+        GameArt.Read(game,false,null,true,false,new GameArt.CoverRequest((img,tried)=>held=img==null&&!tried));
+        Check(held,"stopped cover reader reports unavailable, not a miss");
         Check(GameArt.Read(game,false)==null,"stopped queue cannot reuse an earlier scan");
     }
     static void IconFallback(GameArt.Sources art,string temp){
@@ -221,6 +361,7 @@ static class GameArtTests {
             string root=Path.Combine(temp,"Game"),cache=Path.Combine(temp,"MockCache");
             Directory.CreateDirectory(root);
             var drives=new[]{Path.GetPathRoot(root)};
+            VisiblePipeline(Path.Combine(temp,"Pipeline"),drives);
             var art=new GameArt.Sources(drives,cache);
             var game=Title(root,"RecompLauncher","test-title");
             Picture(Path.Combine(cache,@"covers\test-title.png"),88,120);

@@ -154,6 +154,78 @@ class FlowDialog : Forms.Form {
         }
     }
 }
+sealed class RendererReviewDialog:FlowDialog {
+    readonly RendererReceipt proof;
+    readonly string description;
+    readonly TextBlock state,detail;
+    readonly Button confirm,cancel;
+    System.ComponentModel.BackgroundWorker pending;
+    Exception failure;
+    bool ready,cancelRequested;
+    internal RendererReviewDialog(RendererReceipt receipt,string title,string body,string accept,string context=null)
+        :base(title,context??"Check the game executable before changing the scaling profile",640,535){
+        proof=receipt;description=body;
+        var card=Card();
+        state=Add(card,TextLine("Checking executable…",16,Violet,true));
+        Space(card,10);
+        detail=Add(card,TextLine("No changes yet. You can cancel this check.",14,Bright));
+        cancel=ActionButton(Footer,"Cancel",Close);
+        confirm=ActionButton(Footer,accept,()=>Start(true),true);
+        confirm.IsEnabled=false;
+        Shown+=delegate{cancel.Focus();BeginPreview();};
+        FormClosing+=delegate(object sender,Forms.FormClosingEventArgs args){
+            if(pending==null)return;
+            args.Cancel=true;CancelCheck();
+        };
+    }
+    internal void CancelCheck(){
+        if(pending==null)return;
+        // BackgroundWorker can reset CancellationPending before it posts completion.
+        // A dismissal still wins when the reader has already handed over its handle.
+        cancelRequested=true;
+        pending.CancelAsync();
+        cancel.IsEnabled=false;
+        state.Text="Cancelling check…";
+    }
+    internal void BeginPreview(){Start(false);}
+    internal bool Checking {get{return pending!=null;}}
+    internal bool Approved(Forms.Form owner){
+        var result=ShowDialog(owner);
+        if(failure!=null)throw failure;
+        return result==Forms.DialogResult.OK&&proof.Held;
+    }
+    void Start(bool approve){
+        if(cancelRequested||pending!=null||approve!=ready)return;
+        confirm.IsEnabled=false;
+        string label=approve?"Checking again before saving":"Checking executable";
+        state.Text=label+"…";
+        var worker=pending=new System.ComponentModel.BackgroundWorker{WorkerReportsProgress=true,WorkerSupportsCancellation=true};
+        worker.DoWork+=delegate{
+            int last=-1;
+            proof.Read(approve,percent=>{
+                if(worker.CancellationPending)throw new OperationCanceledException();
+                if(last!=percent){last=percent;worker.ReportProgress(percent);}
+            });
+        };
+        worker.ProgressChanged+=delegate(object sender,System.ComponentModel.ProgressChangedEventArgs args){
+            if(pending==worker&&!worker.CancellationPending)state.Text=label+" · "+args.ProgressPercentage+"%";
+        };
+        worker.RunWorkerCompleted+=delegate(object sender,System.ComponentModel.RunWorkerCompletedEventArgs args){
+            bool aborted=cancelRequested||worker.CancellationPending||args.Cancelled||args.Error is OperationCanceledException;
+            pending=null;worker.Dispose();
+            if(args.Error!=null&&!(args.Error is OperationCanceledException))failure=args.Error;
+            if(aborted||failure!=null){proof.Dispose();DialogResult=Forms.DialogResult.Cancel;return;}
+            if(approve){DialogResult=Forms.DialogResult.OK;return;}
+            ready=true;
+            state.Text="Review changes";
+            detail.Text=description+"\n\nFrameDeck will recheck the executable before saving. If it changes, reopen this review.";
+            confirm.IsEnabled=true;
+            Viewport.ScrollToTop();
+        };
+        try{worker.RunWorkerAsync();}
+        catch{pending=null;worker.Dispose();throw;}
+    }
+}
 
 sealed class LibrarySetup:FlowDialog {
     readonly System.Collections.Generic.Dictionary<string,CheckBox> volumes=
@@ -176,7 +248,7 @@ sealed class LibrarySetup:FlowDialog {
         }
         Add(disks,TextLine("Leave out drives with disk errors. Steam may still show cached titles on excluded drives. Network shares are skipped.",13,Muted));
         Space(disks,8);
-        keep=Choice(disks,"Remember excluded drives on this PC",true);
+        keep=Choice(disks,"Save drive choices on this PC (off keeps previous choices)",true);
         var games=Card("Game discovery");
         other=Choice(games,watching?"Other launchers are included in Game watch":"Include other launchers for this session",watching||browse);
         other.IsEnabled=!watching;

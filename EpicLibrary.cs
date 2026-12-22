@@ -52,30 +52,38 @@ internal static partial class LauncherIndex {
         using(var stream=new MemoryStream(Encoding.UTF8.GetBytes(text)))return (T)parser.ReadObject(stream);
     }
     internal sealed partial class Index {
-        internal void EpicLibrary(string home,string onlyRoot=null,bool readArt=false){
-            if(home==null||!scope.Any(d=>Under(home,d)))return;
+        static Row[] ActiveInstallations(string home,Action checkpoint=null){
             var latest=new Dictionary<string,Row>(Paths);
             using(var file=Open(Path.Combine(home,"installations.jsonl"))){
-                if(file==null)return;
+                if(file==null)return null;
                 using(var reader=new StreamReader(file,new UTF8Encoding(false,true))){
                     string line=reader.ReadLine();
-                    if(line==null||line.Length>4096)return;
+                    if(line==null||line.Length>4096)return null;
                     var header=ParseLine<Header>(line,new DataContractJsonSerializer(typeof(Header)));
-                    if(header==null||header.version!=1||!header.entries.HasValue||header.entries<0)return;
+                    if(header==null||header.version!=1||!header.entries.HasValue||header.entries<0)return null;
                     var parser=new DataContractJsonSerializer(typeof(Row));
                     int count=0;
                     while((line=reader.ReadLine())!=null){
-                        if(++count>8192||line.Length>262144)return;
+                        if(checkpoint!=null)checkpoint();
+                        if(++count>8192||line.Length>262144)return null;
                         var row=ParseLine<Row>(line,parser);
-                        if(row==null||!Plain(row.installationId))return;
+                        if(row==null||!Plain(row.installationId))return null;
                         latest[row.installationId]=row;
                     }
-                    if(count<header.entries)return;
+                    if(count<header.entries)return null;
                 }
             }
+            return latest.Values.Where(r=>!r.deleted&&Plain(r.launchExecutable)&&Paths.Equals(r.platform,"Windows")).ToArray();
+        }
+        internal void EpicLibrary(string home,string onlyRoot=null,bool readArt=false){
+            EpicLibrary(home,onlyRoot,readArt,null);
+        }
+        void EpicLibrary(string home,string onlyRoot,bool readArt,Row[] watched){
+            if(home==null||!scope.Any(d=>Under(home,d)))return;
+            var active=watched??ActiveInstallations(home);
+            if(active==null)return;
             Products catalog=null;
             if(onlyRoot==null||readArt)Attempt(delegate{catalog=RecompJson<Products>(Path.Combine(home,@"cache\prod\catalog-cache.json"),8388608);});
-            var active=latest.Values.Where(r=>!r.deleted&&Plain(r.launchExecutable)&&Paths.Equals(r.platform,"Windows")).ToArray();
             if(onlyRoot!=null){
                 var picked=active.FirstOrDefault(r=>Paths.Equals(Absolute(r.dir),onlyRoot));
                 if(picked==null||active.Count(r=>Paths.Equals(r.artifactId,picked.artifactId))!=1)return;
@@ -95,11 +103,8 @@ internal static partial class LauncherIndex {
                 Product product;
                 Details info=catalog!=null&&catalog.items!=null&&catalog.items.TryGetValue(row.itemId,out product)&&
                     product!=null&&product.item!=null&&product.item.id==row.itemId?product.item:null;
-                if(entries.ContainsKey(root))continue;
-                Add("Epic",row.artifactId,info==null?null:info.title,root,exe,row.version);
-                LauncherEntry entry;
-                if(!entries.TryGetValue(root,out entry))continue;
-                entry.EpicInstall=row.installationId;
+                var entry=Add("Epic",row.artifactId,info==null?null:info.title,root,exe,row.version,row.installationId);
+                if(entry==null)continue;
                 if(info!=null&&info.keyImages!=null){
                     // The portrait cache uses the catalog's image digest as its
                     // local filename. Never follow a supplied URL or path.
@@ -114,9 +119,12 @@ internal static partial class LauncherIndex {
             }
         }
         internal static bool CurrentEpicLibrary(LauncherEntry prior,string home){
+            return CurrentEpicLibrary(prior,home,null);
+        }
+        static bool CurrentEpicLibrary(LauncherEntry prior,string home,Row[] watched){
             if(home==null||prior.EpicInstall==null)return false;
             var index=new Index(new[]{Path.GetPathRoot(home),Path.GetPathRoot(prior.Root)});
-            index.EpicLibrary(home,prior.Root);
+            index.EpicLibrary(home,prior.Root,false,watched);
             LauncherEntry now;
             return index.entries.TryGetValue(prior.Root,out now)&&now.EpicInstall==prior.EpicInstall&&
                 now.Id==prior.Id&&now.Build==prior.Build&&Paths.Equals(now.Exe,prior.Exe);

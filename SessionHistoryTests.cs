@@ -132,6 +132,7 @@ static class SessionHistoryTests {
         NoOff(log.Where(x=>!x.Contains("sample=56 ")),csv,"sample gap near exit");
         NoOff(log.Select(x=>x.Contains("sample=61 ")?x+" paused=1":x),csv,"last sample paused");
         NoOff(log.Concat(new[]{At(59800)+"[FLIP-METERING] window factor=3x presents=300 meanMs=5.000"}),csv,"contradictory presentation batch");
+        NoOff(log.Concat(new[]{At(59800)+"[FLIP-METERING] window factor=1x factor=3x presents=300 meanMs=5.000"}),csv,"conflicting presentation fields");
         NoOff(log,Csv(false),"no CSV agreement");
         NoOff(log,csv.Take(2850),"missing tail");
         NoOff(log,csv.Where((x,i)=>i!=2850),"interrupted CSV");
@@ -507,6 +508,19 @@ static class SessionHistoryTests {
         Check(Near(normal.Rendered,50)&&Near(normal.Estimated,200),"source throughput");
         Check(normal.CommonFactor==4&&Near(normal.GpuMedian,18.2)&&Near(normal.SimMedian,8.5)&&Near(normal.LoadMedian,99),"uniform factor and medians");
         Check(normal.Batches==2&&Near(normal.Presented,225)&&Near(normal.TargetPercent,50),"300-present batches");
+        var meter=Log(false).First(x=>x.Contains("window"));
+        var replay=SessionHistory.Parse(Owner(),Log(false).Concat(Enumerable.Repeat(meter,8)),Csv(false),false,CancellationToken.None,240);
+        Check(replay.Batches==2&&Near(replay.Presented,225)&&Near(replay.TargetPercent,50),"repeated meter rows");
+        var collision=SessionHistory.Parse(Owner(),Log(false).Concat(new[]{meter.Replace("4.000","3.000")}),Csv(false),false,CancellationToken.None,240);
+        Check(collision.Batches==1&&Near(collision.Presented,200)&&Near(collision.TargetPercent,0),"conflicting stamp");
+        var drift=Csv(false).Select((line,i)=>{
+            if(i==0)return line;
+            var parts=line.Split(',');
+            parts[1]=(i*19.9).ToString("F1",Invariant);
+            return String.Join(",",parts);
+        });
+        Reject(Owner(),Log(false),drift,"drifting timestamps");
+        Console.WriteLine("PASS Session history applies the live frame clock and presentation batch contract");
         var unknown=SessionHistory.Parse(Owner(),Log(false),Csv(false),false,CancellationToken.None);
         Check(unknown.TargetPercent<0&&Near(unknown.Presented,225)&&unknown.Detail.Contains("unverified"),"unknown target preserves rates only");
         var lower=SessionHistory.Parse(Owner(),Log(false),Csv(false),false,CancellationToken.None,165);

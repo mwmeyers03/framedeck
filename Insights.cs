@@ -14,6 +14,7 @@ sealed class Insights {
     public double Gpu,Sim,Util,P90,BatchFps,HitRate,Vram;
     public int Samples,Batches,Factor;
     public int Target;
+    internal bool Interrupted;
     public double Budget {get{return Target>0?1000.0*Factor/Target:0;}}
     internal TimingPressure Pressure {
         get{
@@ -44,7 +45,7 @@ sealed class Insights {
         if(Limit=="Near target")return "Most presentation batches met the goal. Keep the current profile and check for isolated hitches.";
         return "Check a sustained gameplay scene and any frame cap before lowering image quality.";
     }
-    struct Point {public DateTime At;public int Factor;public double Gpu,Sim,Util,Vram,Rate;}
+    struct Point {public DateTime At;public int Factor;public double Gpu,Sim,Util,Vram;}
     static double Number(string line,string key){
         int i=line.IndexOf(key,StringComparison.Ordinal);
         if(i<0)return -1;i+=key.Length;
@@ -69,27 +70,32 @@ sealed class Insights {
         string line;while((line=r.ReadLine())!=null)yield return line;
     }
     static Insights Parse(IEnumerable<string> rows,DateTime start,DateTime end,DateTime origin,int target){
-        var segment=new List<Point>();var batches=new List<Point>();var usable=new List<Point>();
+        var segment=new List<Point>();var batches=new List<SessionHistory.Batch>();var usable=new List<Point>();
+        int lastSample=-1;
+        bool interrupted=false;
         foreach(string line in rows){
             bool batch=line.Contains("[FLIP-METERING] window ");
             if(!batch&&!line.Contains("[GPU-PERF] sample="))continue;
             var at=Stamp(line);
             if(at<start||at>end||at<end.AddMinutes(-3))continue;
             if(batch){
-                double mean=Number(line," meanMs=");
-                if(mean>=.5&&mean<=500&&Number(line," presents=")==300)
-                    batches.Add(new Point{At=at,Rate=1000/mean,Factor=(int)Number(line," factor=")});
+                SessionHistory.Batch reading;
+                if(SessionHistory.Batch.TryRead(line,at,out reading))batches.Add(reading);
                 continue;
             }
+            int sample=Game.TelemetryInt(line,"sample");
+            if(sample<0||sample<=lastSample)return null;
+            bool missing=lastSample>=0&&sample!=lastSample+1;
+            lastSample=sample;
             int m=Game.Evidence(line);
             double gpu=Number(line," latency_gpu_ms="),sim=Number(line," latency_sim_ms="),util=Number(line," gpu_pct=");
             if(!line.Contains(" latency_state=fresh ")||Game.TelemetryInt(line,"foreground")!=1||
                 m==0||gpu<=0||gpu>500||sim<0||sim>500||util<0||util>100){
-                segment.Clear();continue;
+                segment.Clear();interrupted=true;continue;
             }
             if(segment.Count>0){
                 var last=segment.Last();double gap=(at-last.At).TotalSeconds;
-                if(gap<.5||gap>2.25||last.Factor!=m)segment.Clear();
+                if(missing||gap<.5||gap>2.25||last.Factor!=m){segment.Clear();interrupted=true;}
             }
             double total=Number(line," vram_total_bytes="),used=Number(line," vram_used_bytes=");
             segment.Add(new Point{At=at,Factor=(int)m,Gpu=gpu,Sim=sim,Util=util,Vram=total>0&&used>0&&used<=total?100*used/total:0});
@@ -98,13 +104,15 @@ sealed class Insights {
                 DateTime through=segment[segment.Count-3].At;
                 if((through-segment[2].At).TotalSeconds<30)continue;
                 var recent=segment.Where(x=>x.At>through.AddSeconds(-30)&&x.At<=through).ToList();
-                if(recent.Count>=25)usable=recent;
+                if(recent.Count>=25){usable=recent;interrupted=false;}
             }
         }
         if(usable.Count==0)return null;
         var first=usable.First();var lastAt=usable.Last().At;var windowStart=lastAt.AddSeconds(-30);
-        var rates=batches.Where(x=>x.Factor==first.Factor&&x.At<=lastAt&&(x.At-windowStart).TotalSeconds>=300/x.Rate).Select(x=>x.Rate).ToArray();
-        return new Insights{Target=target,End=lastAt,Samples=usable.Count,Factor=first.Factor,
+        var rates=SessionHistory.Batch.DistinctReadings(batches)
+            .Where(x=>x.Factor==first.Factor&&x.At<=lastAt&&(x.At-windowStart).TotalSeconds>=300/x.Rate)
+            .Select(x=>x.Rate).ToArray();
+        return new Insights{Target=target,Interrupted=interrupted,End=lastAt,Samples=usable.Count,Factor=first.Factor,
             FromMs=(windowStart-origin).TotalMilliseconds,ToMs=(lastAt-origin).TotalMilliseconds,
             Gpu=Percentile(usable.Select(x=>x.Gpu)),Sim=Percentile(usable.Select(x=>x.Sim)),
             P90=Percentile(usable.Select(x=>x.Gpu),.90),Util=Percentile(usable.Select(x=>x.Util)),

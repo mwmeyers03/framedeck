@@ -378,18 +378,54 @@ static partial class RendererFG {
     }
     // VODKA and Longshot expose the same renderer status. A selected
     // multiplier and the last presentation count alone cannot prove FPS.
+    internal struct CounterReading {
+        internal const int Version=1;
+        internal readonly DateTime Sampled;
+        readonly int process;
+        readonly long created;
+        internal bool Matches(PlaySession session){
+            return Current&&session.IsLongshot&&session.Pid==process&&session.Started.Year>=2000&&
+                session.Started.ToFileTimeUtc()==created;
+        }
+        internal readonly double BaseRate,RendererRate;
+        internal readonly bool Current,Live,Comparable;
+        internal readonly SourceDispute Conflict;
+        internal CounterReading(Status s,int pid,long birth,DateTime now,int version=Version):this(){
+            DateTime at;
+            if(version!=Version||pid<=0||s==null||s.pid!=pid||!SampleTime(s,birth,now,out at))return;
+            Current=true;Sampled=at;process=pid;created=birth;
+            if(s.Pending||!s.appliedFrameGenerationOn||s.activeFrameGeneration!="dlss"||
+                s.appliedMultiplier<2||s.appliedMultiplier>6||s.actualFramesPresented<2)return;
+            Live=s.Measured;
+            if(Live){BaseRate=s.realFpsMilli/1000.0;RendererRate=s.dlssFpsMilli/1000.0;}
+            if(!(s.requestRevision>0))return;
+            Comparable=Live;
+            if(Live||s.fpsOutputSource!=4||!(s.fpsSampleAgeMs>=0&&s.fpsSampleAgeMs<=1500))return;
+            if(s.actualFramesPresented!=s.appliedMultiplier)Conflict=SourceDispute.AppliedCount;
+            else if(s.realFpsMilli>0&&s.dlssFpsMilli>0&&s.dlssFpsMilli<=2000000&&
+                s.dlssFpsMilli>(long)s.realFpsMilli*s.appliedMultiplier+50)Conflict=SourceDispute.RateLimit;
+        }
+    }
     internal static string Measurement(Status s,int pid,long birth,DateTime now,bool gta,bool requested4,out bool measured){
-        measured=false;
-        DateTime sampled;
-        if(!SampleTime(s,birth,now,out sampled)||pid<=0||s.pid!=pid)return "";
+        CounterReading reading;
+        string result=DescribeCounter(s,pid,birth,now,gta,requested4,out reading);
+        measured=reading.Comparable;
+        return result;
+    }
+    internal static string DescribeCounter(Status s,int pid,long birth,DateTime now,bool gta,bool requested4,out CounterReading reading){
+        reading=new CounterReading(s,pid,birth,now);
+        if(!reading.Current)return "";
+        DateTime sampled=reading.Sampled;
         if(s.Pending)return "MFG changes pending. Waiting for a new applied sample.";
         if(!s.appliedFrameGenerationOn||s.activeFrameGeneration!="dlss"||s.actualFramesPresented<2||
            s.appliedMultiplier<2||s.appliedMultiplier>6)return "";
-        measured=s.Measured;
-        string rate=measured?String.Format(System.Globalization.CultureInfo.InvariantCulture,"{0:0.0} FPS output from {1:0.0} base",
+        string rate=reading.Live?String.Format(System.Globalization.CultureInfo.InvariantCulture,"Renderer {0:0.0} FPS output from {1:0.0} base",
             s.dlssFpsMilli/1000.0,s.realFpsMilli/1000.0):"Output FPS unverified";
         string reason=s.actualFramesPresented!=s.appliedMultiplier?
             "Applied and presented frame counts disagree. Waiting for a matching reading.":TwoLimit(TwoCause(s,requested4),gta?"VODKA":"Longshot");
+        if(reading.Conflict==SourceDispute.RateLimit)reason=SessionSource.Explain(reading.Conflict);
+        if(reading.Live&&!reading.Comparable)reason="No confirmed settings revision. Excluded from comparisons."+
+            (reason==""?"":" "+reason);
         return rate+"   ·   "+s.appliedMultiplier+"× applied   ·   "+s.actualFramesPresented+" presented   ·   "+
             (int)(now-sampled).TotalSeconds+"s ago"+(reason==""?"":"\n"+reason);
     }
@@ -435,8 +471,9 @@ static partial class RendererFG {
         if(measured)session="vodka-"+pid+"-"+birth;
         return text.Replace("\n","   /   ");
     }
-    static string VodkaReport(bool requested4,out string session){
+    static string VodkaReport(bool requested4,out string session,out DateTime sourceAt){
         session=null;
+        sourceAt=default(DateTime);
         try{
             if(!SteamInstall.Regular(StatusPath))return "No renderer report yet.";
             var s=ReadStatus(StatusPath);
@@ -444,8 +481,11 @@ static partial class RendererFG {
                 long birth=p.StartTime.ToFileTimeUtc();
                 string text=VodkaReport(s,p.MainModule.FileName,p.Id,birth,DateTime.UtcNow,requested4,out session);
                 string display=session==null?"":RendererMonitor.DisplayNote(DisplayTarget.ReportWindow(p),requested4,DisplayTarget.Other240);
-                DateTime sampled;
-                if(!p.HasExited&&(session==null||SampleTime(s,birth,DateTime.UtcNow,out sampled)))return text+display;
+                DateTime sampled=default(DateTime);
+                if(!p.HasExited&&(session==null||SampleTime(s,birth,DateTime.UtcNow,out sampled))){
+                    if(session!=null)sourceAt=sampled;
+                    return text+display;
+                }
             }
         }catch(Exception ex){if(Game.DiskFault(ex))throw;}
         session=null;
@@ -464,6 +504,11 @@ static partial class RendererFG {
         return Report(gta,out session,out settingsKey,out ignored);
     }
     internal static string Report(bool gta,out string session,out string settingsKey,out LichiiStatus.Observation observed){
+        DateTime ignored;
+        return Report(gta,out session,out settingsKey,out observed,out ignored);
+    }
+    internal static string Report(bool gta,out string session,out string settingsKey,out LichiiStatus.Observation observed,out DateTime sourceAt){
+        sourceAt=default(DateTime);
         observed=new LichiiStatus.Observation();
         settingsKey="";
         session=null;
@@ -477,7 +522,7 @@ static partial class RendererFG {
                     requested=Tune(true,cfg)==cfg;
                     config=requested?"DLSS FG 4× requested   /   60 FPS base cap":"Other settings active";
                 }catch(IOException ex){if(Game.DiskFault(ex))throw;}
-                return config+"\n"+VodkaReport(requested,out session);
+                return config+"\n"+VodkaReport(requested,out session,out sourceAt);
             }
             string line=LichiiStatus.Configuration(cfg,Hardware.Current);
             var log=LichiiLog.Load(Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(file)),"log"),false);
@@ -498,7 +543,27 @@ sealed class RendererMonitor {
         return text+". Use a 240 Hz or faster display for the full target.";
     }
     internal const int Vodka=0,Standard=1,Portable=2,Count=3;
+    // The timestamp of a log check is not the timestamp of the measured interval.
+    // Only counters exposing a validated UTC sample can supply an earlier bound.
+    internal sealed class DisplayWindow {
+        internal static readonly TimeSpan Limit=TimeSpan.FromSeconds(10);
+        readonly DateTime delivered;
+        readonly TimeSpan budget;
+        readonly System.Diagnostics.Stopwatch elapsed=System.Diagnostics.Stopwatch.StartNew();
+        internal DisplayWindow(DateTime now,TimeSpan worker,DateTime source) {
+            delivered=now;
+            if(worker<TimeSpan.Zero || worker>TimeSpan.FromSeconds(2) || source>now)return;
+            TimeSpan spent=source==default(DateTime)?worker:now-source;
+            if(spent<worker)spent=worker;
+            if(spent<Limit)budget=Limit-spent;
+        }
+        internal bool Expired(DateTime now) { return Expired(now,elapsed.Elapsed); }
+        internal bool Expired(DateTime now,TimeSpan elapsedSinceDelivery) {
+            return now<delivered || elapsedSinceDelivery<TimeSpan.Zero || now-delivered>=budget || elapsedSinceDelivery>=budget;
+        }
+    }
     internal sealed class Reading {
+        internal DateTime SourceAt;
         internal string Configuration="",Report="",SettingsKey="",Trend="",Session,DisplayNote;
         internal LichiiStatus.Pair Pair;
         internal LichiiStatus.Observation Observed;
@@ -520,7 +585,7 @@ sealed class RendererMonitor {
         var sample=new Reading();
         if(i==Portable)sample.Report=RendererFG.FourReport(out sample.Session,out sample.Trend,out sample.Pair,out sample.Intervals,out sample.DisplayNote);
         else{
-            var text=RendererFG.Report(i==Vodka,out sample.Session,out sample.SettingsKey,out sample.Observed).Split('\n');
+            var text=RendererFG.Report(i==Vodka,out sample.Session,out sample.SettingsKey,out sample.Observed,out sample.SourceAt).Split('\n');
             sample.Configuration=text[0];
             sample.Report=text.Length>1?text[1]:"No report available";
         }

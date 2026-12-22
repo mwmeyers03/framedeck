@@ -4,6 +4,34 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Threading;
 
+// Version 1 compares bounded software intervals. It cannot identify generated frames.
+struct RateWindows {
+    internal const int Version=1;
+    readonly bool? aligned;
+    RateWindows(bool? value){aligned=value;}
+    internal static RateWindows From(int version,bool? same){
+        if(version!=Version||!same.HasValue)return default(RateWindows);
+        var rule=DiagnosticRules.FramePair.Resolve(true,true,same,true,true);
+        if(rule=="PAIR"&&same.Value)return new RateWindows(true);
+        if(rule=="UNALIGNED"&&!same.Value)return new RateWindows(false);
+        return default(RateWindows);
+    }
+    internal static RateWindows Read(TimingPreview preview){
+        return preview==null||preview.Chart==null||preview.CsvOnly?default(RateWindows):
+            From(Version,preview.Chart.MatchesWindow(preview.Scene));
+    }
+    internal bool? Same {get{return aligned;}}
+    internal bool Paired {get{return aligned==true;}}
+    internal RateWindows Include(RateWindows next){
+        if(aligned==false||next.aligned==false)return new RateWindows(false);
+        return Paired&&next.Paired?this:default(RateWindows);
+    }
+    internal string Summary {get{return MeasurementEvidence.Windows(aligned);}}
+    internal string History {get{return Paired?"All sampled windows matched.":
+        aligned==false?"Some windows differed. Compare each rate separately.":
+        "Window alignment unknown. Compare each rate separately.";}}
+}
+
 // UI thread only. Coalesce concurrent requests for the same timer tick.
 // An accepted result lives here only until the deferred view refresh returns.
 sealed class PreviewExchange {
@@ -48,30 +76,41 @@ sealed class TimingPreview {
     // A chart can be useful for history without supporting a current FPS claim.
     // Keep the live threshold identical for the spotlight and session archive.
     internal string EvidenceIssue(DateTime now,bool allowHeld=false){
+        SourceDispute ignored;
+        return EvidenceIssue(now,allowHeld,out ignored);
+    }
+    internal string EvidenceIssue(DateTime now,bool allowHeld,out SourceDispute dispute){
+        dispute=SourceDispute.None;
         if(!Running||State==null||State.process==null||State.state!="running")
             return "Waiting for Encore to report this launch.";
         if(!StableStatus)return "Graphics settings changed during the check. Retrying automatically.";
         if(Waiting)return "Waiting for timing files from the same launch.";
         if(CsvOnly)return "The timing file has no matching launch record.";
         if(Scene==null||Scene.Samples<25)return "Keep the game in focus for about 40 seconds to collect a sample.";
+        if(Scene.Interrupted&&!allowHeld)return "Focus or timing changed. Keep the game in focus for a new sample.";
         if(Scene.End>now.AddSeconds(2)||!allowHeld&&now-Scene.End>TimeSpan.FromSeconds(10))
             return "Waiting for a fresh sample from the focused game.";
-        if(Chart==null)return "Waiting for matching render timings from the same 30 seconds.";
-        if(State.smoothMotion!=null&&State.smoothMotion.state=="active")
+        if(Chart==null)return "Waiting for 30 seconds of consistent frame timestamps and render timings.";
+        if(State.smoothMotion!=null&&State.smoothMotion.state=="active"){
+            if(State.frameGeneration!=null&&State.frameGeneration.state=="active")dispute=SourceDispute.OtherGenerator;
             return "Smooth Motion is active. FrameDeck cannot isolate Encore output.";
+        }
         var fg=State.frameGeneration;
         if(fg==null||fg.state!="active")return "Encore has not confirmed active frame generation.";
-        if(Scene.Factor<1||Scene.Factor>6||fg.multiplier!=Scene.Factor||Chart.Min!=Scene.Factor||Chart.Max!=Scene.Factor)
+        if(Scene.Factor<1||Scene.Factor>6||fg.multiplier!=Scene.Factor||Chart.Min!=Scene.Factor||Chart.Max!=Scene.Factor){
+            if(Scene.Factor>=1&&Scene.Factor<=6&&fg.multiplier>=1&&fg.multiplier<=6&&
+                Chart.Min>=1&&Chart.Max>=Chart.Min&&Chart.Max<=6)dispute=SourceDispute.Multipliers;
             return "The multiplier changed. Waiting for a consistent sample.";
+        }
         if(Scene.Batches<5||!(Scene.BatchFps>0&&Scene.BatchFps<=2000))
             return "Waiting for five presentation batches in a focused sample.";
         return null;
     }
     internal string DashboardIssue(DateTime now,out bool held){
         held=false;
-        if(!Running||CsvOnly&&Chart!=null)return null;
+        if(!Running)return null;
         var issue=EvidenceIssue(now,true);
-        held=issue==null&&now-Scene.End>TimeSpan.FromSeconds(10);
+        held=issue==null&&(Scene.Interrupted||now-Scene.End>TimeSpan.FromSeconds(10));
         return issue;
     }
 

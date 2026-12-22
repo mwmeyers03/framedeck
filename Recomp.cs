@@ -65,7 +65,7 @@ internal static partial class LauncherIndex {
                         Features="RecompLauncher",Reason="This entry uses a shared or unmanaged location. Use a dedicated RecompLauncher game folder so its game EXE can be verified."});
                     return;
                 }
-                if(Folder(path)==null||entries.ContainsKey(path))return;
+                if(Folder(path)==null)return;
                 string manifest=Path.Combine(path,"recomplauncher.json");
                 string[] programs=null;
                 if(Game.Exists(manifest)){
@@ -84,9 +84,8 @@ internal static partial class LauncherIndex {
                 var present=candidates.Where(p=>Check(p,false)&&SteamInstall.Regular(p)).ToArray();
                 string target=present.Length==1?present[0]:present.FirstOrDefault(p=>Paths.Equals(p,Target(path,item.exe)));
                 var version=(item.version??"")+"|"+(item.repo??"")+"|"+(target==null?"waiting":RecompSupport.Engine(item.id,target));
-                Add("RecompLauncher",item.id,item.name,path,target,version);
-                LauncherEntry result;
-                if(entries.TryGetValue(path,out result)&&result.Store=="RecompLauncher"){
+                var result=Add("RecompLauncher",item.id,item.name,path,target,version);
+                if(result!=null){
                     result.Expected=target==null&&candidates.Length==1?Path.GetFileName(candidates[0]):null;
                     result.Repo=item.repo;result.Release=item.version;
                 }

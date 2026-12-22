@@ -68,20 +68,59 @@ static class OtherStores {
         using(var sha=SHA256.Create()){
             // Separate numeric namespace for per-install test history. Never presented as a Steam ID.
             uint id=BitConverter.ToUInt32(sha.ComputeHash(Encoding.UTF8.GetBytes(identity)),0)|0xc0000000U;
-            return new SteamInstall{Launcher=a,Id=id.ToString(),Root=a.Root,Name=a.Name,Build=BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(version)))};
+            return (new SteamInstall{Launcher=a,Id=id.ToString(),Root=a.Root,Name=a.Name,Build=BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(version)))}).FromDiscovery();
         }
     }
-    internal static List<SteamInstall> Read(string common,string[] drives,List<Game> notices=null){
-        var raw=LauncherIndex.Read(common,drives,notices);
+    internal static List<SteamInstall> Read(string common,string[] drives,List<Game> notices=null,ScanRun.IndexTrace trace=null){
+        var raw=LauncherIndex.Read(common,drives,notices,trace);
+        if(trace!=null)trace.Enter(ScanRun.IndexTrace.Source.Mapping);
+        var result=ResolveRoots(raw.Concat(Shortcuts(common,drives)),drives);
+        if(trace!=null)trace.End(System.Diagnostics.Stopwatch.GetTimestamp());
+        return result;
+    }
+    // The same two roots meet repeatedly during one serial planning pass.
+    // Memoize only their ordinal spelling and lexical expansion, never a
+    // file result, a launch decision, an installation or a security check.
+    internal sealed class RootComparisons {
+        sealed class Normal {
+            internal readonly string Full,Prefix;
+            internal Normal(string path){
+                Full=Path.GetFullPath(path);
+                Prefix=Catalog.FolderPrefix(Full);
+            }
+        }
+        readonly Dictionary<string,Normal> paths=new Dictionary<string,Normal>(StringComparer.Ordinal);
+        internal int Count {get{return paths.Count;}}
+        Normal Lookup(string path){
+            Normal normal;
+            if(paths.TryGetValue(path,out normal))return normal;
+            normal=new Normal(path);
+            // Preserve drive-relative, device, UNC and short-name handling
+            // by expanding these inputs at every comparison.
+            if(paths.Count<1024&&path.Length>=3&&path.Length<=260&&path[1]==':'&&path[2]=='\\'&&
+                (path[0]>='A'&&path[0]<='Z'||path[0]>='a'&&path[0]<='z')&&path.IndexOf('~')<0)
+                paths.Add(path,normal);
+            return normal;
+        }
+        internal bool Under(string dir,string root){
+            var prefix=Lookup(root).Prefix;
+            return Lookup(dir).Full.StartsWith(prefix,StringComparison.OrdinalIgnoreCase);
+        }
+    }
+    internal static List<SteamInstall> ResolveRoots(IEnumerable<LauncherEntry> rows,string[] drives){
         var chosen=new Dictionary<string,LauncherEntry>(StringComparer.OrdinalIgnoreCase);
-        foreach(var item in raw.Concat(Shortcuts(common,drives)).OrderBy(a=>a.Store=="Shortcut"?2:a.Store=="Local"?1:0)){
+        var roots=new RootComparisons();
+        foreach(var item in rows.OrderBy(a=>a.Store=="Shortcut"?2:a.Store=="Local"?1:0)){
             if(!Scoped(item.Root,drives)||String.IsNullOrWhiteSpace(item.Name)||!Directory.Exists(item.Root))continue;
             if(item.Store=="Epic"&&item.Id==null&&Directory.Exists(Path.Combine(item.Root,@".egstore\bps")))continue;
-            if(chosen.ContainsKey(item.Root)||chosen.Keys.Any(p=>Catalog.Under(item.Root,p)||Catalog.Under(p,item.Root)))continue;
+            LauncherEntry prior;
+            if(chosen.TryGetValue(item.Root,out prior)){
+                if(item.Store=="Shortcut"||item.Store=="Local")continue;
+            }else if(chosen.Keys.Any(p=>roots.Under(item.Root,p)||roots.Under(p,item.Root)))continue;
             Game.CheckPath(item.Root);
             if(item.Exe!=null&&(!Scoped(item.Exe,drives)||!Catalog.Under(item.Exe,item.Root)))continue;
             if(item.Exe!=null&&Directory.Exists(Path.GetDirectoryName(item.Exe)))Game.CheckPath(Path.GetDirectoryName(item.Exe));
-            chosen[item.Root]=item;
+            chosen[item.Root]=prior==null?item:LauncherEntry.Resolve(prior,item);
         }
         return chosen.Values.Select(Map).ToList();
     }
@@ -113,7 +152,12 @@ static class OtherStores {
     }
     internal static void Current(Game g){
         var fresh=Read(Path.Combine(g.SteamBase,@"steamapps\common"),new[]{Path.GetPathRoot(g.Root),Path.GetPathRoot(g.SteamBase)}).SingleOrDefault(x=>x.Id==g.AppId);
-        if(fresh==null||fresh.Key!=g.Install.Key||!Eq(fresh.Root,g.Root))throw new IOException("The launcher record changed. Waiting for a stable installation.");
+        if(!MatchesCurrent(g,fresh))throw new IOException("The launcher registration changed. Check the install location and press F5 to rescan.");
+    }
+    internal static bool MatchesCurrent(Game g,SteamInstall fresh){
+        if(g.Install==null||g.Install.Discovery==null||!g.Install.Discovery.Matches(g)||fresh==null||
+            fresh.Launcher==null||fresh.Launcher.Conflict||fresh.Id!=g.AppId||fresh.Key!=g.Install.Key||!Eq(fresh.Root,g.Root))return false;
+        return g.Install.Discovery.Matches(new Game{Root=fresh.Root,AppId=fresh.Id,Install=fresh});
     }
     internal static Game Inspect(string common,SteamInstall item,Lossless ls,bool browse=false){
         var g=Create(common,item,browse);
@@ -124,13 +168,20 @@ static class OtherStores {
     static Game Create(string common,SteamInstall item,bool browse){
         var g=new Game{Install=item,Name=item.Name,Root=item.Root,Library=item.Library,AppId=item.Id,Inferred=true,
             BrowseOnly=browse,SteamBase=common==null?null:Path.GetFullPath(Path.Combine(common,@"..\..")),Info=new SteamInfo{Id=item.Id,Name=item.Name,Type="Game"}};
+        if(g.StoreConflict){
+            g.Ambiguous=g.Blocked=true;
+            g.Features="Registration conflict";
+            g.Reason=g.Launcher.ConflictDetail;
+        }
         return g;
     }
     static void InspectFolder(Game g){
+        if(g.StoreConflict)return;
         g.Inspect(true);
         if(g.Recomp)try{g.LastRun=RecompSession.Read(g,null);}catch(Exception ex){if(Game.DiskFault(ex))throw;}
     }
     static void MatchProfile(Game g,Lossless ls){
+        if(g.StoreConflict)return;
         if(ls!=null)g.Name=ls.LauncherName(g);g.ReadProfile(ls);
     }
     // A plain folder scan often precedes a richer store record. Never drop
@@ -152,9 +203,10 @@ static class OtherStores {
         IEnumerable<SteamInstall> items,IEnumerable<Game> notices,Lossless ls){
         var result=current.Where(g=>!g.BrowseOnly).ToList();
         string metadata=drives.Any(d=>Catalog.Under(common,d))?common:null;
+        var roots=new RootComparisons();
         foreach(var item in items){
             if(item.Launcher==null||!Scoped(item.Root,drives)||result.Any(g=>g.AppId==item.Id))continue;
-            var overlap=result.Where(g=>g.Root!=null&&(Eq(g.Root,item.Root)||Catalog.Under(item.Root,g.Root)||Catalog.Under(g.Root,item.Root))).ToArray();
+            var overlap=result.Where(g=>g.Root!=null&&(Eq(g.Root,item.Root)||roots.Under(item.Root,g.Root)||roots.Under(g.Root,item.Root))).ToArray();
             if(overlap.Any(g=>!Placeholder(g,item)))continue;
             var game=Inspect(metadata,item,ls,true);
             Deck.SnapshotMod(game);
@@ -179,20 +231,38 @@ static class OtherStores {
     internal static void MergeWithProgress(string common,List<Game> games,IEnumerable<SteamInstall> items,ScanRun progress){
         var entries=items.ToList();
         if(entries.Count==0)return;
+        long started=System.Diagnostics.Stopwatch.GetTimestamp();
         var ls=File.Exists(Lossless.FileName)?Lossless.Survey(Lossless.FileName):null;
-        MergeBatch(common,games,entries,ls,progress,InspectFolder);
+        MergeBatch(common,games,entries,ls,progress,InspectFolder,started);
     }
     // Only independent, unpublished game objects go to the folder workers.
     // Keep the profile reader single-threaded, and preserve discovery order.
     internal static void MergeBatch(string common,List<Game> games,List<SteamInstall> items,
-        Lossless ls,ScanRun progress,Action<Game> inspect){
+        Lossless ls,ScanRun progress,Action<Game> inspect,long started=0){
+        var roots=new RootComparisons();
+        MergeCore(common,games,items,ls,progress,inspect,started,roots.Under);
+    }
+#if FRAMEDECK_TEST
+    internal static void MergeDirect(List<Game> games,List<SteamInstall> items,Lossless ls,ScanRun progress,Action<Game> inspect){
+        MergeCore(null,games,items,ls,progress,inspect,0,Catalog.Under);
+    }
+#endif
+    static void MergeCore(string common,List<Game> games,List<SteamInstall> items,
+        Lossless ls,ScanRun progress,Action<Game> inspect,long started,Func<string,string,bool> under){
+        long loaded=System.Diagnostics.Stopwatch.GetTimestamp(),folders=0,ordered=0;
+        if(started==0)started=loaded;
         var result=new List<Game>(games);
         var pending=new List<Game>();
         if(progress!=null)progress.LauncherBatch(items.Count);
+        // Only overlap extra work for an unclaimed desktop scan on the system volume.
+        string system=Path.GetPathRoot(Environment.SystemDirectory);
+        bool local=progress!=null&&progress.CanOverlapLaunchers&&Environment.ProcessorCount>=4&&
+            items.All(item=>item.Root!=null&&Catalog.Under(item.Root,system));
+        var replacements=new Dictionary<Game,Game[]>();
         Action<Game> read=g=>{
             long at=System.Diagnostics.Stopwatch.GetTimestamp();
-            try{inspect(g);}
-            finally{if(progress!=null)progress.StoreFolders.Record(at);}
+            try{if(!g.StoreConflict)inspect(g);}
+            finally{if(progress!=null)progress.StoreFolders.Record(at,g);}
             if(progress!=null)progress.Advance();
         };
         Action<Game> match=g=>{
@@ -202,34 +272,58 @@ static class OtherStores {
         };
         Action flush=delegate{
             if(pending.Count==0)return;
-            Catalog.InspectGames(pending,read);
-            foreach(var g in pending){match(g);result.Add(g);}
+            bool active=local&&progress.CanOverlapLaunchers;
+            bool grouped=active&&pending.Count(g=>!g.StoreConflict)>1;
+            if(active&&pending.Count>1)progress.LauncherGroup(grouped&&pending.Count<6,replacements.Count);
+            long before=System.Diagnostics.Stopwatch.GetTimestamp();
+            if(!active&&replacements.Count!=0){
+                foreach(var g in pending)read(g);
+            }else Catalog.InspectGames(pending,read,launcherGroup:grouped?progress:null);
+            long joined=System.Diagnostics.Stopwatch.GetTimestamp();
+            folders+=joined-before;
+            // Publish in original order. Never share the profile reader or remove
+            // an existing entry before rechecking its preservation requirements.
+            foreach(var g in pending){
+                match(g);
+                Game[] prior;
+                if(replacements.TryGetValue(g,out prior)){
+                    if(prior.Any(old=>!CanReplacePlaceholder(old,g)))continue;
+                    foreach(var old in prior)result.Remove(old);
+                }
+                result.Add(g);
+            }
+            ordered+=System.Diagnostics.Stopwatch.GetTimestamp()-joined;
+            replacements.Clear();
             pending.Clear();
         };
         foreach(var item in items){
             // Resolve duplicates and nested roots against the actual winning entry.
             if(pending.Any(g=>g.AppId==item.Id||Eq(g.Root,item.Root)||
-                Catalog.Under(item.Root,g.Root)||Catalog.Under(g.Root,item.Root)))flush();
-            if(result.Any(g=>g.AppId==item.Id||g.AppId!=null&&g.Root!=null&&(Eq(g.Root,item.Root)||Catalog.Under(item.Root,g.Root)))){if(progress!=null)progress.Advance();continue;}
-            var overlap=result.Where(g=>g.AppId==null&&g.Root!=null&&(Eq(g.Root,item.Root)||g.Deferred&&Catalog.Under(g.Root,item.Root))).ToArray();
+                under(item.Root,g.Root)||under(g.Root,item.Root)))flush();
+            if(result.Any(g=>g.AppId==item.Id||g.AppId!=null&&g.Root!=null&&(Eq(g.Root,item.Root)||under(item.Root,g.Root)))){if(progress!=null)progress.Advance();continue;}
+            var overlap=result.Where(g=>g.AppId==null&&g.Root!=null&&(Eq(g.Root,item.Root)||g.Deferred&&under(g.Root,item.Root))).ToArray();
             if(overlap.Any(g=>!Placeholder(g,item))){if(progress!=null)progress.Advance();continue;}
             var changed=Create(common,item,false);
-            if(!overlap.Any()){pending.Add(changed);continue;}
-            flush();
-            read(changed);
-            match(changed);
-            if(overlap.Any(g=>!CanReplacePlaceholder(g,changed)))continue;
-            foreach(var old in overlap)result.Remove(old);
-            result.Add(changed);
+            if(overlap.Length>0){
+                // A non-startup replacement stays a one-item barrier. Duplicate IDs
+                // and nested roots always drain the previous group above.
+                bool group=local&&progress.CanOverlapLaunchers;
+                if(!group)flush();
+                replacements.Add(changed,overlap);
+                pending.Add(changed);
+                if(!group)flush();
+            }else pending.Add(changed);
         }
         flush();
         games.Clear();
         games.AddRange(result);
+        if(progress!=null)progress.RecordMerge(loaded-started,folders,ordered,System.Diagnostics.Stopwatch.GetTimestamp()-started);
     }
 }
 
 partial class Game {
     internal LauncherEntry Launcher {get{return Install==null?null:Install.Launcher;}}
+    internal bool StoreConflict { get { return Launcher!=null&&Launcher.Conflict; } }
     internal string Platform {get{return RecompListing?"RecompLauncher":Launcher!=null?Launcher.Store:AppId==null?"Local":"Steam";}}
     // Discovery and Recomp both populate this list. Keep the scan order
     // (including duplicates) for discovery, and index only the filename.

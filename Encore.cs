@@ -138,7 +138,7 @@ static class Encore {
         using(var s=File.OpenRead(g.At(asi?Asi:Loader)))if(Hash(s)!=(asi?AsiHash:Payload))throw new IOException("Encore loader changed. Review files manually.");
         return lines[1]=="none"?null:g.At(lines[1]);
     }
-    public static string Install(Game g,string zip,bool coexist=false){
+    public static string Install(Game g,string zip,bool coexist=false,Action recheck=null){
         Hardware.RequireLegacy();
         bool asi=coexist&&g.AppId=="1903340";
         string hash=asi?AsiHash:Payload;
@@ -164,6 +164,7 @@ static class Encore {
             }
             using(var s=File.OpenRead(dll))if(Hash(s)!=hash)throw new IOException("Incorrect Encore payload.");
             File.WriteAllText(Path.Combine(stage,Config),Settings);
+            if(recheck!=null)recheck();
             if(prior){
                 if(Package.Verify(g)!=g.Current)throw new IOException("SM86 changed. Rescan.");
                 backup=Package.Remove(g);
@@ -172,6 +173,7 @@ static class Encore {
             if(g.Inferred||g.Watched)InstallWatch.RequireEvidence(g);
             g.GuardEncore(false,coexist);
             Lossless.CheckConflict(g);
+            if(recheck!=null)recheck();
             Transfer(stage,g.Dir,false,asi);
             try{
                 if(Verify(g)!=backup||File.ReadAllText(g.At(Config))!=Settings)throw new IOException("Encore verification failed.");

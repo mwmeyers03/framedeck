@@ -446,10 +446,10 @@ sealed partial class Longshot {
         return String.Equals(path,RendererPath,StringComparison.OrdinalIgnoreCase);
     }
     internal const string CounterHelp="Automatic Longshot counters need a supported managed RTX 30 setup. Use Sessions → Compare CSV for a local recording.";
-    internal string SessionMeasurement(int pid,long birth,out PerformancePoint point,out DateTime sampled,out bool measured,out bool available){
-        measured=available=false;
+    internal string SessionMeasurement(int pid,long birth,out PerformancePoint point,out RendererFG.CounterReading reading,out bool available){
+        available=false;
         point=null;
-        sampled=default(DateTime);
+        reading=default(RendererFG.CounterReading);
         if(!Hardware.Current.Legacy||!Managed)return "";
         string version=Identity(true);
         if(!TrialPresent(Saved("installed.txt"),At(Proxy)))return "";
@@ -458,10 +458,11 @@ sealed partial class Longshot {
         if(!SteamInstall.Regular(path))return "";
         var status=RendererFG.ReadStatus(path);
         var now=DateTime.UtcNow;
+        DateTime sampled;
         if(!RendererFG.SampleTime(status,birth,now,out sampled))return "";
         var profile=Read(settings);
-        var line=RendererFG.Measurement(status,pid,birth,now,false,FixedDlss(profile),out measured);
-        if(measured){
+        var line=RendererFG.DescribeCounter(status,pid,birth,now,false,FixedDlss(profile),out reading);
+        if(reading.Comparable){
             var exe=new FileInfo(At("longshot-game.exe"));
             var key=TrialOutput.Digest(id,version,exe.Length.ToString(),exe.LastWriteTimeUtc.Ticks.ToString());
             point=PerformancePoint.LongshotPoint(status,pid,birth,now,key,GraphicsSection(profile),Hardware.Current,DisplayTarget.Foreground(pid));

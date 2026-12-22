@@ -2123,6 +2123,19 @@ class BenchTests {
         Check(parse(log.Replace("sample=17 foreground=1 fg_actual_multiplier=4","sample=17 foreground=1 fg_actual_multiplier=2"))==null,"generation switch splits evidence");
         Check(parse(log.Replace("presents=300","presents=15")).Batches==0,"unsupported batches");
         Check(Insights.Parse(new StringReader(log),start,start.AddMinutes(5),start)==null,"stale snapshot age");
+        Check(parse(log.Replace("factor=4x","factor=4.5x")).Batches==0&&
+            parse(log.Replace("meanMs=","factor=4x meanMs=")).Batches==0,"reject fractional or duplicate factors");
+        var focus=lines.Where(x=>x.Contains("sample=")).ToArray();
+        var batch=lines.First(x=>x.Contains("window")&&x.StartsWith(focus[30].Substring(0,25)));
+        Check(parse(String.Join("\n",focus.Concat(Enumerable.Repeat(batch,9)))).Batches==1,"one stamp counts once");
+        var different=batch.Replace("meanMs=5.00","meanMs=3.00");
+        Check(different!=batch&&parse(String.Join("\n",focus.Concat(new[]{batch,different}))).Batches==0,"timestamp conflict");
+        Check(parse(log.Replace("sample=21 ","sample=20 "))==null,"replayed sample");
+        Check(parse(log.Replace("sample=21 ","sample=23 "))==null,"non-monotonic sample");
+        Check(parse(String.Join("\n",lines.Where(x=>!x.Contains("sample=21 "))))==null,"missing focused sample");
+        var lost=parse(log.Replace("sample=44 foreground=1","sample=44 foreground=0"));
+        Check(!report.Interrupted&&lost!=null&&lost.Interrupted,"late focus break holds previous sample");
+        Console.WriteLine("PASS Timing provider rejects fractional factors, replay and conflicting batches and marks interrupted focus");
         var src=String.Join("\n",Enumerable.Range(1,2500).Select(i=>i+","+(i*20)+",20,4,Ada,dlssg-getstate,NA,NA,NA,NA,NA"));
         Check(SessionChart.Parse(src.Split('\n'),report)!=null,"chart matches focused telemetry");
         report.Factor=2;Check(SessionChart.Parse(src.Split('\n'),report)==null,"unrelated graph withheld");
@@ -2133,6 +2146,19 @@ class BenchTests {
         var good=SessionChart.Parse(lines);
         var interval=new Insights{FromMs=0,ToMs=30000,Factor=4,Batches=3};
         Check(good!=null&&good.MatchesWindow(interval)==true,"matching 30 second software sample windows");
+        Func<Func<int,double>,SessionChart> shifted=clock=>SessionChart.Parse(lines.Select((row,index)=>{
+            var fields=row.Split(',');
+            fields[1]=clock(index+1).ToString("0.000",System.Globalization.CultureInfo.InvariantCulture);
+            return String.Join(",",fields);
+        }),interval);
+        Check(shifted(n=>30000-(1500-n)*19.9)==null,"cumulative drift cannot reconstruct an aligned window");
+        Check(shifted(n=>20*n+.1*Math.Min(n-1,1500-n))==null,"interior drift even with matching endpoints");
+        var rounded=shifted(n=>20*n+(n%2)*.4);
+        Check(rounded!=null&&rounded.MatchesWindow(interval)==true,"submillisecond rounding");
+        interval.FromMs=1.3;
+        Check(rounded.MatchesWindow(interval)==true,"first recorded frame anchors alignment");
+        interval.FromMs=0;
+        Console.WriteLine("PASS Frame evidence checks observed start, interior drift, cumulative drift and bounded rounding");
         interval.FromMs=75;
         Check(good.MatchesWindow(interval)==false,"shorter window cannot be treated as paired");
         interval.FromMs=0;interval.Factor=2;

@@ -34,16 +34,20 @@ sealed class WatchGuide {
             };
         }
         internal WatchGuide Describe(Game g,Hardware gpu,WatchNotice notice,DateTime now,bool failed=false,bool overdue=false,bool unavailable=false){
+        if(g.StoreConflict||notice==WatchNotice.StoreConflict)
+            return new WatchGuide(g.StoreConflict?g.Launcher.ConflictTitle:"Conflicting registrations",g.StoreConflict?g.Launcher.ConflictDetail:notice.Detail);
             if(notice==WatchNotice.BuildChanged)return new WatchGuide("New build detected",notice.Detail);
             if(g.Incomplete||g.Ambiguous||g.RecompCrash||g.RestoreOriginals||g.ReviewTrial||g.HasEncore&&!Deck.VerifiedEncore(g))
                 return new WatchGuide("Review installation","Resolve the installation or launch warning before automatic setup.");
             if(gpu.ReviewMod(g))return new WatchGuide("Check installed mod",gpu.Guide(g));
             if(gpu.Uncertain)return new WatchGuide("GPU check needed",gpu.Guide(g));
-            if(g.ReviewScaling&&g.FGState!=FgSetting.Conflict&&notice!=WatchNotice.Repair&&notice!=WatchNotice.SettingsChanged)
+            if(g.Scaling!=null&&g.Scaling.AutomaticRisk&&!EnhancementEvidence.Overlapping(g))
+                return new WatchGuide("Review Auto Scale",EnhancementEvidence.LaunchHold(g));
+            if(g.ReviewScaling&&!EnhancementEvidence.Overlapping(g)&&g.FGState!=FgSetting.Conflict&&notice!=WatchNotice.Repair&&notice!=WatchNotice.SettingsChanged)
                 return new WatchGuide("Review LSFG","Check the profile warning below before switching generators.");
             if(Monitor)return new WatchGuide("Monitoring only","Automatic tests and setup are paused for this game. Other safety pauses stay in place when you leave monitor mode.");
             if(Paused)return new WatchGuide("Automatic tests paused","A saved tuning pause blocks setup. Review the previous test before making changes.");
-            if(Choice==ScalingChoice.PreferGame)return new WatchGuide("Native  ·  In-game controls","FrameDeck leaves rendering to the game. Use Resume auto to let FrameDeck choose again.");
+            if(Choice==ScalingChoice.PreferGame)return new WatchGuide("In-game controls  ·  Manual","FrameDeck leaves rendering to the game. Use Resume auto to let FrameDeck choose again.");
             if(Choice==ScalingChoice.PreferExternal)return new WatchGuide("Keeping LSFG","This game keeps its saved LSFG preference. Resume auto lets FrameDeck choose again.");
             if(Choice!=ScalingChoice.Auto)return new WatchGuide("Paused for this game",Choice==ScalingChoice.PathChanged?
                 "The saved LSFG preference no longer matches the game path.":"A saved choice prevents automatic changes. Review this game’s options below.");
@@ -55,6 +59,7 @@ sealed class WatchGuide {
             if(!Included)return new WatchGuide("Outside Game watch","Review the watched drives and check the game’s installation.",Steam);
             if(failed||overdue)return new WatchGuide(failed?"Watch check failed":"Watch check overdue","Check the latest library status in Settings.",Steam);
             if(notice!=null){
+                if(notice==WatchNotice.HelperOpen)return new WatchGuide("Profile edit deferred",notice.Detail);
                 if(notice==WatchNotice.Repair)return new WatchGuide("Auto repair queued",notice.Detail);
                 if(notice==WatchNotice.SettingsChanged)return new WatchGuide("Refreshing settings",notice.Detail);
                 if(notice==WatchNotice.Unreadable)
@@ -64,6 +69,9 @@ sealed class WatchGuide {
                     notice==WatchNotice.Closing?"Waiting for exit":notice==WatchNotice.Queued?"Queued for review":"Retry pending";
                 return new WatchGuide(title,notice.Detail,null,later);
             }
+            var paths=new EnhancementEvidence(g,gpu);
+            if(paths.Conflict)return new WatchGuide(EnhancementEvidence.Overlap,EnhancementEvidence.ConflictDetail(g));
+            if(paths.Unavailable)return new WatchGuide(EnhancementEvidence.UnavailableTitle,EnhancementEvidence.UnavailableDetail);
             if(g.Recomp&&g.RecompMode=="native")return new WatchGuide("Built-in generation selected","Leave external generation off for this game.");
             if(g.Scaling!=null&&g.FGState==FgSetting.Conflict)
                 return new WatchGuide("Conflicting settings","Check the saved in-game generator before using the external profile.");
@@ -74,7 +82,13 @@ sealed class WatchGuide {
                 if(g.Preference!=null&&g.Preference.State==g.FGState&&g.Preference.ReaderIssue!="")
                     return new WatchGuide(g.Preference.Undo?"Override needs review":"Override unavailable",
                         g.Preference.ReaderIssue+(g.Preference.Undo?" Undo DLSS FG is still available.":""));
-                if(g.FGState==FgSetting.Saved)return new WatchGuide("DLSS FG requested","The saved setting is on. Actual generation depends on the game.");
+                if(g.FGState==FgSetting.Saved){
+                    if(!g.HasEncore&&paths.Native!=EnhancementSignal.Saved)
+                        return new WatchGuide("Recheck graphics settings","Rescan to confirm the saved game setting and adapter.");
+                    return new WatchGuide(g.HasEncore?"Encore FG requested":"DLSS FG requested",g.HasEncore?
+                        "Encore uses the game’s saved switch. Check Session report after play.":
+                        "The native NVIDIA setting is saved. Keep external generation off and verify output in motion.");
+                }
                 if(g.FGState==FgSetting.Conflict||g.FGState==FgSetting.Preserved)
                     return new WatchGuide("Settings preserved","Check the existing graphics choices above before making changes.");
                 if(g.FGState==FgSetting.Unsupported)return new WatchGuide("No verified switch","The detected file has no safe edit. FrameDeck checks again when supported settings appear.");
@@ -89,7 +103,10 @@ sealed class WatchGuide {
                 return new WatchGuide("Existing generator detected","Keep other generators off. Review the current installation before changing settings.");
             if(gpu.AvoidExternal(g))return new WatchGuide(gpu.Native?"Check in-game support":"LSFG setup held",
                 "DLSS FG files were found. FrameDeck can’t confirm a safe automatic switch and avoids adding another generator.");
-            if(g.Scaling!=null&&g.Scaling.Matched){
+            if(!Start&&g.Scaling!=null&&g.Scaling.ExternalOnly)
+                return new WatchGuide("Check LSFG startup","Automatic startup is off. Verify the renderer before relying on this external rule.",Startup);
+            if(paths.Matched){
+                if(paths.Optical==EnhancementSignal.ProfileOnly)return new WatchGuide("LSFG profile only","Check the renderer and startup manually. Capture and output are unknown.");
                 if(!Start)return new WatchGuide("LSFG profile matched","Automatic startup with games is off. Lossless Scaling can still use its own rules.",Startup);
                 return new WatchGuide("LSFG profile matched","Check startup on Overview. A saved match alone cannot confirm capture.");
             }

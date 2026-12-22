@@ -36,7 +36,7 @@ static class AdaptiveCoverage {
         return g.SuggestedRenderer();
     }
     internal static bool Eligible(string home,Game g,Hardware gpu){
-        return !g.BrowseOnly&&g.CanSelectExternal&&!g.RestoreOriginals&&
+        return !g.AutomaticSetupStopped&&!g.BrowseOnly&&g.CanSelectExternal&&!g.RestoreOriginals&&
             (String.Equals(g.Info.Type,"Game",StringComparison.OrdinalIgnoreCase)||String.Equals(g.Info.Type,"Demo",StringComparison.OrdinalIgnoreCase))&&
             !gpu.AvoidExternal(g)&&!(g.FoundFG&&!g.Blocked&&!g.Info.Protected&&(g.EncoreReady||g.Ready&&Encore.Candidate(g)||RuntimeSet.UpgradeCandidate(g)&&!AutoInstall.ExternalOnly(home))&&g.Info.Eligible)&&
             !g.TuningPaused&&!AutoInstall.Held(home,g)&&g.GenerationClear()&&!RuntimeSet.Active(g);
@@ -78,12 +78,11 @@ static class AdaptiveCoverage {
             throw new IOException("Automatic setup or generation settings changed before saving.");
         Lossless.CheckExe(g,exe);
     }
-    // A watch repair names exactly one renderer. Keep its file stable from
-    // the final validation through XML write and readback, without holding
-    // files during discovery, helper shutdown or ordinary batch setup.
-    internal static void SaveRules(Lossless ls,string repairRenderer,Action validate){
-        using(repairRenderer==null?null:HealthRepair.HoldRenderer(repairRenderer))
-            ls.Save(validate);
+    // Keep every selected renderer stable across final validation, write and
+    // readback. No file handles are retained during discovery or after failure.
+    internal static void SaveRules(Lossless ls,IEnumerable<string> renderers,Action validate){
+        foreach(var file in renderers.Distinct(StringComparer.OrdinalIgnoreCase))ls.BindRenderer(file);
+        ls.Save(validate);
     }
     internal static bool Scope(string home,InstallWatch watch,Game g,Lossless ls){
         if(watch==null||ls==null||!watch.Includes(g,true)||g.Deferred||
@@ -95,6 +94,30 @@ static class AdaptiveCoverage {
     internal static bool GroupNow(bool background,bool known,Func<bool> running){
         return !background&&known&&!running();
     }
+    // No display or process query when there is neither an addition nor
+    // an individual rule that could be combined. Never skip scope checks.
+    internal static bool NeedsProfileCheck(Lossless view,int additions,bool background){
+        return additions!=0||(!background&&!view.SharedOnly);
+    }
+
+#if FRAMEDECK_TEST
+    internal static Action SelectionReady;
+#endif
+    // A watch refresh can replace a snapshot of the same installation.
+    // Another installation claiming the same renderer must stay on hold.
+    static void RequireSingleOwner(IEnumerable<Game> inventory,Game game,string path){
+        foreach(var other in inventory){
+            if(other==game)continue;
+            bool sameId=String.Equals(other.AppId,game.AppId,StringComparison.OrdinalIgnoreCase);
+            if(sameId&&other.Install!=null&&other.Install.Root!=null&&game.Install!=null&&other.Install.Key==game.Install.Key&&
+                String.Equals(other.Root,game.Root,StringComparison.OrdinalIgnoreCase)&&
+                !other.Ambiguous&&!other.Incomplete&&!other.Deferred)continue;
+            if(sameId||String.Equals(other.Exe,path,StringComparison.OrdinalIgnoreCase)||
+                other.Root!=null&&other.HasBinary(path))
+                throw new IOException("Automatic scaling paused. Check duplicate installs or shared game files in Manage libraries, then scan again.");
+        }
+    }
+
     internal static int Apply(string home,InstallWatch watch,IEnumerable<Game> selected,List<Game> inventory,List<string> notes,bool background=false,string expectedRenderer=null,string expectedIdentity=null,InstallWatch.SetupBatch batch=null){
         if(!Active(home,watch)||!File.Exists(Lossless.FileName))return 0;
         // Use the exact-path index only for the read-only planning pass.
@@ -121,6 +144,7 @@ static class AdaptiveCoverage {
                 todo.Add(g,file);
             }
         }
+        if(!NeedsProfileCheck(ls,todo.Count,background))return 0;
 #if FRAMEDECK_TEST
         var display=new DisplayTarget("Fixture","Test",2560,1440,240);
 #else
@@ -131,23 +155,41 @@ static class AdaptiveCoverage {
         if(todo.Count==0&&!compact)return 0;
         if(!display.Known||ScalingApp.Pending||InstallWatch.ActiveGame(inventory.Concat(todo.Keys))||Lossless.ActiveProfileRunning())
             throw new IOException("Waiting for the display, games and Lossless Scaling to settle.");
-        using(var session=new Router.Session()){
-            // If a helper appeared after the initial check, the normal save
-            // guard will defer grouping. Never ask it to exit for grouping.
-            if(todo.Count!=0)session.Pause();
-            var stores=todo.Keys.Any(g=>g.Launcher!=null)?OtherStores.Read(Deck.DefaultRoot(),watch.Drives):new List<SteamInstall>();
-            ls=new Lossless(Lossless.FileName);
-            int grouped=compact?ls.GroupIdentical(selected,display.Target):0;
-            int target=ls.SharedTarget(display.Target);
-            var added=new List<Game>();
+        // If a helper appeared after the initial check, the normal save
+        // guard will defer grouping. Never ask it to exit for grouping.
+        if(todo.Count!=0){
+            try{Lossless.RequireProfileIdle();}
+            catch(Lossless.ProfileBusy){
+                foreach(var candidate in todo.Keys)candidate.DeferProfile();
+                throw;
+            }
+        }
+        var stores=todo.Keys.Any(g=>g.Launcher!=null)?OtherStores.Read(Deck.DefaultRoot(),watch.Drives):new List<SteamInstall>();
+        ls=new Lossless(Lossless.FileName);
+        int grouped=compact?ls.GroupIdentical(selected,display.Target):0;
+        int target=ls.SharedTarget(display.Target);
+        var added=new List<Game>();
+        // Initial discovery is advisory. Only lock new targets after store enumeration.
+        // Re-select with the renderer held and keep it stable through profile commit.
+        var holds=new List<FileStream>();
+        try {
             foreach(var pair in todo){
                 var g=pair.Key;
                 try{
                     if(g.Launcher==null)g.Install.RequireCurrent(g);
                     else if(stores.Count(e=>e.Id==g.AppId)!=1||!stores.Any(e=>e.Key==g.Install.Key&&String.Equals(e.Root,g.Root,StringComparison.OrdinalIgnoreCase)))
                         throw new IOException("Launcher record changed.");
-                    if(!Scope(home,watch,g,ls)||Candidate(home,g,Hardware.Current,ls)!=pair.Value)continue;
-                    ls.EditSelected(g,pair.Value,target);
+                    if(!Scope(home,watch,g,ls))continue;
+                    RequireSingleOwner(inventory,g,pair.Value);
+                    var handle=HealthRepair.HoldRenderer(pair.Value);
+                    try {
+                        HealthRepair.RequireHeldIdentity(handle,identities[g]);
+                        if(Candidate(home,g,Hardware.Current,ls)!=pair.Value)continue;
+                        if(SettingsSweep.Identity(pair.Value)!=identities[g])throw new IOException(HealthRepair.RendererChanged);
+                        ls.EditSelected(g,pair.Value,target);
+                        holds.Add(handle);
+                        handle=null;
+                    } finally { if(handle!=null)handle.Dispose(); }
                     added.Add(g);
                 }catch(Exception ex){
                     if(Game.DiskFault(ex)||background)throw;
@@ -156,23 +198,32 @@ static class AdaptiveCoverage {
             }
             if(added.Count==0&&grouped==0)return 0;
             if(!Active(home,watch)||InstallWatch.ActiveGame(inventory.Concat(added)))throw new IOException("Game or watch settings changed. Retrying later.");
-            SaveRules(ls,expectedRenderer,delegate{
-                foreach(var g in added)VerifyAddition(home,watch,g,ls,todo[g],identities[g]);
+#if FRAMEDECK_TEST
+            if(SelectionReady!=null)SelectionReady();
+#endif
+            // Avoid preparing a backup if ownership changed during selection.
+            foreach(var g in added)RequireSingleOwner(inventory,g,todo[g]);
+            SaveRules(ls,added.Select(g=>todo[g]),delegate{
+                foreach(var g in added){
+                    RequireSingleOwner(inventory,g,todo[g]);
+                    VerifyAddition(home,watch,g,ls,todo[g],identities[g]);
+                }
                 if(!Active(home,watch)||InstallWatch.ActiveGame(inventory.Concat(added)))
                     throw new IOException("Game or watch settings changed. Retrying later.");
             });
-            var check=new Lossless(Lossless.FileName);
-            foreach(var g in added){
-                if(check.OwnedTarget(g)!=target||check.OwnedPath(g)!=todo[g]||!check.Enabled(g))
-                    throw new IOException("Could not verify the new Auto Scale profile.");
-                g.ReadProfile(check);
-                g.Decision="LSFG Adaptive configured.";
-                if(batch!=null)batch.Record(g,InstallWatch.SetupBatch.RuleResult(g));
-            }
-            if(grouped>0)notes.Add("Combined "+grouped+" identical rules into the shared games profile.");
-            if(added.Count>0)notes.Add("Adaptive "+target+" FPS set for "+added.Count+" game"+(added.Count==1?"":"s")+".");
-            return added.Count;
+        } finally { foreach(var handle in holds)handle.Dispose(); }
+        var check=new Lossless(Lossless.FileName);
+        foreach(var g in added){
+            if(check.OwnedTarget(g)!=target||check.OwnedPath(g)!=todo[g]||!check.Enabled(g))
+                throw new IOException("Could not verify the new Auto Scale profile.");
+            g.ReadProfile(check);
+            g.ProfileDeferred=false;
+            g.Decision="LSFG Adaptive configured.";
+            if(batch!=null)batch.Record(g,InstallWatch.SetupBatch.RuleResult(g));
         }
+        if(grouped>0)notes.Add("Combined "+grouped+" identical rules into the shared games profile.");
+        if(added.Count>0)notes.Add("Adaptive "+target+" FPS set for "+added.Count+" game"+(added.Count==1?"":"s")+".");
+        return added.Count;
     }
 }
 
@@ -205,7 +256,7 @@ partial class Lossless {
     }
     internal bool Overlaps(Game g,string exe){
         var own=Own(g);
-        return Auto(defaults)||ForGame(g,exe).Any(p=>p!=own&&
+        return AmbiguousAuto(g)||Auto(defaults)||ForGame(g,exe).Any(p=>p!=own&&
             (Match(p,g)||Equal(Value(p,"Title"),Title(g))||FilterMatches(Value(p,"Path"),exe)));
     }
 }

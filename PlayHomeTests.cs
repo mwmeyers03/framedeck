@@ -219,6 +219,7 @@ partial class Deck {
         preview.StableStatus=false;reject();preview.StableStatus=true;
         preview.State.smoothMotion=new Live.Feature{state="active"};reject();preview.State.smoothMotion=null;
         preview.State.frameGeneration.multiplier=2;reject();preview.State.frameGeneration.multiplier=4;
+        preview.Scene.Interrupted=true;reject();preview.Scene.Interrupted=false;
         preview.Scene.Batches=4;reject();preview.Scene.Batches=18;
         preview.Scene.Samples=20;reject();preview.Scene.Samples=30;
         ExpectPlay(session.Capture(preview,91,now,g.AppId)&&session.ReadingNote==null,"recovery after failure");
@@ -287,6 +288,7 @@ partial class Deck {
         };
         for(int i=0;i<25;i++)cover.Refresh(now.AddSeconds(i),missing);
         ExpectPlay(requests==1,"no per-tick artwork lookup");
+        ExpectPlay(ContainsCopy(panel,"LOADING")&&!ContainsCopy(panel,"NO COVER"),"pending cover does not claim absence");
         cover.Refresh(now.AddSeconds(25),missing);
         ExpectPlay(requests==2,"retry after store download");
         var image=new DrawingImage();
@@ -299,6 +301,25 @@ partial class Deck {
         g.Install.Build="changed";paint(image);
         ExpectPlay(cover.Changed&&panel.Background==placeholder,"late artwork rejected after build change");
         g.Install.Build=build;
+        cover=new PlayCover(item,panel,false);
+        cover.Refresh(now,missing);
+        long tick=System.Diagnostics.Stopwatch.GetTimestamp();
+        var pageArt=new ScanRun.InitialArt(1,tick,0);
+        cover.Observe(pageArt,tick);
+        var missed=paint; missed(null);
+        var result=pageArt.Describe();
+        ExpectPlay(ContainsCopy(panel,"NO COVER")&&result.Contains("1 fallback"),"settled missing cover");
+        cover.Refresh(now.AddSeconds(25),missing);
+        missed(image);
+        ExpectPlay(ContainsCopy(panel,"LOADING"),"old reply cannot paint a retry");
+        paint(image);
+        ExpectPlay(panel.Child==null&&pageArt.Describe()==result,"retry image does not revise first outcome");
+        cover=new PlayCover(item,panel,false);
+        cover.Refresh(now,missing);
+        pageArt=new ScanRun.InitialArt(1,tick,0); cover.Observe(pageArt,tick);
+        cover.Retire(); paint(image);
+        ExpectPlay(pageArt.Describe().Contains("interrupted")&&panel.Child!=null,"navigation cuts off observation and paint");
+        Console.WriteLine("PASS Play pending, fallback, late reply, retry and interrupted page evidence");
         var partial=ExampleTitle(45);partial.Install=null;partial.Incomplete=true;partial.SteamBase=@"C:\Steam";
         var partialItem=DescribePlay(partial,null,shelf,launcherApps);
         var art=new PlayCover(partialItem,panel,false);
@@ -580,6 +601,25 @@ partial class Deck {
         results[2].Session="fixture";
         AcceptRenderers(results,true,false,TimeSpan.Zero);
         ExpectPlay(fourTrend.Text.StartsWith("Recent samples")&&fourTrend.Visibility==Visibility.Visible,"recent trend");
+        results[1].Session="fixture";
+        DateTime beforeCheck=DateTime.UtcNow;
+        results[1].SourceAt=beforeCheck.AddSeconds(-8);
+        AcceptRenderers(results,true,false,TimeSpan.Zero);
+        ExpireReadings(beforeCheck.AddSeconds(3));
+        ExpectPlay(launcherReading[1].Text.Contains("expired") && fourReading.Text=="portable log" &&
+            fourTrend.Visibility==Visibility.Visible,"expired counter does not retire a different source");
+        ExpireReadings(beforeCheck.AddSeconds(15));
+        ExpectPlay(fourReading.Text.Contains("unknown") && fourTrend.Text=="" && fourTrend.Visibility==Visibility.Collapsed,
+            "independent expiry removes old output even without another worker result");
+        results[1].SourceAt=DateTime.UtcNow.AddMinutes(1);
+        AcceptRenderers(results,true,false,TimeSpan.Zero);
+        ExpectPlay(launcherReading[1].Text.Contains("newer"),"future counter does not reach the launcher report");
+        results[1].SourceAt=default(DateTime);
+        results[1].Session=null;
+        AcceptRenderers(results,true,false,TimeSpan.Zero);
+        ExpireReadings(DateTime.UtcNow.AddMinutes(1));
+        ExpectPlay(launcherReading[1].Text=="standard log","expiry leaves non-session diagnostic text alone");
+        Console.WriteLine("PASS Launcher readings expire independently without a new poll, retract trends and preserve non-session diagnostics");
         AcceptRenderers(results,true,true,TimeSpan.FromSeconds(3));
         ExpectPlay(fourTrend.Text==""&&fourTrend.Visibility==Visibility.Collapsed,"expired trend suppressed");
         Console.WriteLine("PASS separate historic, recent and expired portable trend labels");
@@ -744,6 +784,15 @@ partial class Deck {
         replacement=new List<PlayItem>{items[29],items[2],items[2]};
         ExpectPlay(filter.Find(replacement,"Example 3",0,null,0)[0]==items[2]&&filter.Exact==2&&!filter.Outside,
             "duplicate exact promotion remains guarded");
+        var conflict=items[1];
+        conflict.ReadingIssue=true;
+        items[2].ReadingIssue=true;
+        var due=new PlayFilter();
+        var conflicts=due.Find(items,"",6,null,0);
+        ExpectPlay(due.Actions==31&&conflicts.Count==31&&conflicts.Take(2).Contains(conflict)&&conflicts.Take(2).Contains(items[2]),
+            "generator conflicts lead Next steps and do not double count setup advice");
+        ExpectPlay(due.Find(items,"",6,"Steam",0).Contains(conflict)&&due.Actions==16&&
+            !due.Find(items,"",6,"GOG",0).Contains(conflict)&&due.Actions==15,"conflicts respect the selected store");
         Console.WriteLine("PASS Play paging reuse, next step counts, exact titles and search invalidation");
     }
     void ExerciseTitleRanking(){
@@ -1336,12 +1385,19 @@ partial class Deck {
         Func<string,bool> matches=id=>RuntimeSet.Hash(Path.Combine(root,"lichii.exe"))==id&&
             RuntimeSet.Hash(Path.Combine(cache,"lichii.exe"))==id&&File.ReadAllText(prefsFile)=="unchanged";
         int confirms=0,checks=0,applies=0;
+        var previewTime=System.Diagnostics.Stopwatch.StartNew();
+        long inspectAt=-1,applyAt=-1,applyEnd=-1;
+        int checkpoints=0;
         bool accept=false,locked=false,change=false;
         var ui=Dispatcher.CurrentDispatcher;
         fixtureActions=new BuildActions{
             Active=()=>true,Options=()=>RendererFG.FourBuild.Options(root,catalog),
             Inspect=(path,choice,token)=>{
                 ExpectPlay(!ui.CheckAccess(),"inspect off UI");checks++;
+                System.Threading.Interlocked.Exchange(ref inspectAt,previewTime.ElapsedMilliseconds);
+                System.Threading.Interlocked.Exchange(ref applyAt,-1);
+                System.Threading.Interlocked.Exchange(ref applyEnd,-1);
+                System.Threading.Interlocked.Exchange(ref checkpoints,0);
                 return choice==null?RendererFG.FourBuild.Inspect(root,catalog,path,null,token.ThrowIfCancellationRequested):
                     choice.Recheck(root,catalog,token.ThrowIfCancellationRequested);
             },
@@ -1353,8 +1409,14 @@ partial class Deck {
             },
             Apply=(plan,gpu,token)=>{
                 ExpectPlay(!ui.CheckAccess(),"apply off UI");applies++;
-                if(locked)throw new IOException("Emulator busy");
-                return plan.Apply(root,catalog,token.ThrowIfCancellationRequested,token);
+                System.Threading.Interlocked.Exchange(ref applyAt,previewTime.ElapsedMilliseconds);
+                try{
+                    if(locked)throw new IOException("Emulator busy");
+                    return plan.Apply(root,catalog,delegate{
+                        token.ThrowIfCancellationRequested();
+                        System.Threading.Interlocked.Increment(ref checkpoints);
+                    },token);
+                }finally{System.Threading.Interlocked.Exchange(ref applyEnd,previewTime.ElapsedMilliseconds);}
             }
         };
         var prior=System.Threading.SynchronizationContext.Current;
@@ -1390,7 +1452,17 @@ partial class Deck {
             Func<Button> action=()=>fourBuilds.Children.OfType<Button>().Single();
             Func<string> label=()=>AutomationProperties.GetName(action());
             Action wait=delegate{
+                long waitingAt=previewTime.ElapsedMilliseconds;
                 pump(8000);
+                long returnedAt=previewTime.ElapsedMilliseconds;
+                long inspected=System.Threading.Interlocked.Read(ref inspectAt);
+                long started=System.Threading.Interlocked.Read(ref applyAt);
+                long ended=System.Threading.Interlocked.Read(ref applyEnd);
+                Console.WriteLine("TIMING preview check="+checks+" waitMs="+(returnedAt-waitingAt)+
+                    " inspectToApplyMs="+(started<0?-1:started-inspected)+
+                    " applyMs="+(started<0?-1:(ended<0?returnedAt:ended)-started)+
+                    " returnToUiMs="+(ended<0?-1:returnedAt-ended)+
+                    " checkpoints="+System.Threading.Interlocked.CompareExchange(ref checkpoints,0,0));
                 ExpectPlay(!fourChecking&&!fourPicking&&!fourRepairing&&fourStop==null,
                     "bounded preview completion, checks="+checks+" confirmations="+confirms+" applies="+applies+" applying="+fourRepairing);
             };
@@ -1450,6 +1522,196 @@ partial class Deck {
             }
         }
         Console.WriteLine("PASS portable build UI through isolated files, cancel, detached action, busy retry, drift, switch, undo, no-op and navigation");
+    }
+    void SessionReviewFixture(){
+        var hardware=Hardware.Current;
+        try{
+            Hardware.Current=Hardware.Classify("NVIDIA GeForce RTX 3080");
+            var game=ExampleTitle(23);
+            game.HasEncore=true;
+            var sample=PerformanceJournalTests.Fixture(PlayShelf.Key(game),1,0,221);
+            sample.Build=game.Install.Key;
+            var saved=new PerformanceJournal();
+            ExpectPlay(saved.Add(sample,sample.Point.At),"review sample");
+            var run=saved.Runs.Single();
+            Func<SessionReview> review=()=>SessionReview.For(run,game);
+            ExpectPlay(review().Tab==1&&review().Detail.Contains("sample coverage"),"matched session opens timing coverage");
+            var reloaded=PerformanceRun.Parse(run.Row());
+            var current=SessionReview.For(reloaded,game);
+            ExpectPlay(current.Tab==SetupTab&&current.Detail.Contains("unknown"),"unknown scope reviews only current settings");
+            for(int index=1;index<=2;index++){
+                var next=PerformanceJournalTests.Fixture(PlayShelf.Key(game),1,index,221);
+                next.Build=game.Install.Key;
+                ExpectPlay(saved.Add(next,next.Point.At),"add matching window");
+            }
+            ExpectPlay(review().Tab==1&&review().Detail.Contains("timing log"),"full window review");
+            game.SavedChoice=ScalingChoice.Paused;
+            ExpectPlay(review().Tab==SetupTab&&review().Label=="Review choice","keep manual pause");
+            game.SavedChoice=ScalingChoice.PathChanged;
+            ExpectPlay(review().Label=="Review path","saved renderer moved");
+            game.SavedChoice=ScalingChoice.Auto;
+            game.FGState=FgSetting.Conflict;
+            ExpectPlay(review().Tab==SetupTab&&review().Detail.Contains("generator"),"do not offer timing for a conflicting setup");
+            game.FGState=FgSetting.Unchecked;
+            game.ProfileDeferred=true;
+            ExpectPlay(review().Detail.Contains("deferred"),"deferred changes stay visible");
+            game.ProfileDeferred=false;
+            game.OtherGenerator=true;
+            ExpectPlay(review().Tab==SetupTab,"conflicting generator cannot route to timing");
+            game.OtherGenerator=false;
+            game.Install.Build="new";
+            ExpectPlay(review().Detail.Contains("Different build")&&review().Tab==SetupTab,"after update never reuse the timing route");
+            game.Install.Build="1";
+            game.Ambiguous=true;
+            ExpectPlay(review().Label==null,"unresolved install stays held");
+            game.Ambiguous=false;
+            run.Mixed=true;
+            ExpectPlay(review().Tab==SetupTab,"mixed run cannot guide tuning");
+            run.Counter=true;
+            ExpectPlay(review()==null,"do not send a renderer counter to Encore");
+        }finally{Hardware.Current=hardware;}
+        Console.WriteLine("PASS Session reviews distinguish matched, older and unknown builds, conflicts, holds and timing sources");
+    }
+    void SessionLinkFixture(){
+        SessionReviewFixture();
+        var game=games[0];var key=PlayShelf.Key(game);
+        var sample=PerformanceJournalTests.Fixture(key,0,0,212);
+        ExpectPlay(SessionsFor(game)==null&&journal.Add(sample,sample.Point.At),"no empty history link");
+        var link=SessionsFor(game);
+        ExpectPlay(link!=null&&link.Count==1&&link.Valid(this),"specific saved session");
+        var build=game.Install.Build;game.Install.Build="replaced";
+        ExpectPlay(!link.Valid(this),"link held after build replacement");
+        game.Install.Build=build;
+        var duplicate=ExampleTitle(1);
+        games.Add(duplicate);
+        ExpectPlay(!link.Valid(this)&&SessionsFor(game)==null,"duplicate history held");
+        games.Remove(duplicate);
+        game.Incomplete=true;
+        ExpectPlay(!link.Valid(this),"partial installation held");
+        game.Incomplete=false;
+        var competitor=ExampleTitle(998);
+        games.Add(competitor);
+        ExpectPlay(link.Valid(this),"same file name in a different install is independent");
+        competitor.Exe=game.Exe.ToUpperInvariant();
+        ExpectPlay(!link.Valid(this)&&SessionsFor(game)==null,"shared renderer blocks both session entry points");
+        competitor.Scaling=new ScalingLink{File=competitor.Root+@"\Other.exe"};
+        ExpectPlay(PlaySession.Exact(games,game.Exe)==null,"alternate renderer cannot hide an executable collision");
+        competitor.Scaling=null;
+        games.Remove(competitor);
+        game.Scaling=new ScalingLink{File=game.Root+@"\NewRenderer.exe"};
+        ExpectPlay(!link.Valid(this),"unchanged primary executable cannot hide a changed renderer");
+        game.Scaling=null;
+        string before=game.Install.FileName;
+        game.Install.FileName="changed.acf";
+        ExpectPlay(!link.Valid(this),"same key and build with changed store registration");
+        game.Install.FileName=before;
+        var reported=ExampleTitle(23);
+        reported.Install.Launcher=new LauncherEntry{Store="Epic",Root=reported.Root,Id="test",ConflictingStores=new[]{"GOG"}};
+        ExpectPlay(!CanOpenSessionSetup(new[]{reported},reported,PlayShelf.Key(reported),reported.Install.Key)&&
+            !PlaySession.Observable(reported),"store conflict blocks setup and observation even before a discovery snapshot");
+        page=0;filling=true;
+        try{list.ItemsSource=games;list.SelectedItem=game;}finally{filling=false;}
+        heroSlot=Put(body,Stack());
+        var pane=Put(heroSlot,new WrapPanel());
+        AddSessionLink(pane,game);
+        var first=ActionsIn(pane).Single();
+        heroSlot.Children.Clear();
+        InvokeControl(first);
+        ExpectPlay(!resultsOpen,"detached history entry");
+        pane=Put(heroSlot,new WrapPanel());
+        AddSessionLink(pane,game);
+        var button=ActionsIn(pane).Single();
+        ExpectPlay(AutomationProperties.GetName(button)=="Sessions for "+game.CardName,"history accessible label");
+        InvokeControl(button);LayoutForPlay(940,560);
+        ExpectPlay(resultsOpen&&resultGame==key&&HomeControl("Game setup").IsEnabled&&HomeControl("All games").IsEnabled,
+            "from library to filtered history with matching setup");
+        var reviewButton=HomeControl("Current setup for "+game.Name);
+        ExpectPlay(reviewButton!=null&&reviewButton.IsEnabled&&reviewButton.Focusable&&
+            AutomationProperties.GetHelpText(reviewButton).Contains("Different build"),"compact review explains the build difference");
+        game.Install.Build="late change";
+        InvokeControl(reviewButton);
+        ExpectPlay(resultsOpen&&resultGame==key,"changed install vetoes review");
+        game.Install.Build=build;
+        games.Add(duplicate);
+        InvokeControl(reviewButton);
+        ExpectPlay(resultsOpen&&resultGame==key,"duplicate vetoes review");
+        games.Remove(duplicate);
+        LaunchCheck hold=new LaunchCheck(page,null);
+        launchCheck=hold;InvokeControl(reviewButton);launchCheck=null;
+        ExpectPlay(resultsOpen&&resultGame==key,"launch check vetoes review");
+        var stale=HomeControl("All games");
+        InvokeControl(HomeControl("Play"));
+        InvokeControl(stale);
+        InvokeControl(reviewButton);
+        ExpectPlay(!resultsOpen,"retired history header cannot reopen Sessions");
+        OpenResults(key);LayoutForPlay(1240,804);
+        var oldSetup=HomeControl("Game setup");
+        var oldReview=HomeControl("Current setup for "+game.Name);
+        var oldVisit=HomeControl("Show in Play");
+        string exe=game.Exe;
+        game.Exe=game.Root+@"\Replacement.exe";
+        InvokeControl(oldSetup);InvokeControl(oldReview);InvokeControl(oldVisit);
+        ExpectPlay(resultsOpen&&page==PlayPage&&!link.Valid(this),"late executable replacement holds all navigation");
+        refreshHome();LayoutForPlay(940,560);
+        ExpectPlay(!oldSetup.IsEnabled&&oldVisit.Visibility!=Visibility.Visible&&
+            HomeControl("Current setup for "+game.Name)==null&&ContainsCopy(globalBody,"reopen Sessions"),
+            "an executable change invalidates visible actions without a journal edit");
+        ExpectPlay(oldSetup==HomeControl("Game setup"),"compact resize retains Sessions and its registration snapshot");
+        game.Exe=exe;
+        games.Add(competitor);
+        refreshHome();LayoutForPlay(940,560);
+        ExpectPlay(!oldSetup.IsEnabled&&ContainsCopy(globalBody,"Multiple games claim this executable")&&
+            AutomationProperties.GetHelpText(oldSetup).Contains("F5")&&ContainsCopy(globalBody,"1 launch"),
+            "shared executable keeps the historical card and explains how to resolve ownership");
+        Notify("");
+        RenderCheck(view,Environment.GetEnvironmentVariable("FRAMEDECK_PREVIEWS"),"Sessions-Shared-150",940,560,1.5);
+        games.Remove(competitor);
+        game.Install.FileName="another.acf";
+        refreshHome();
+        ExpectPlay(!oldSetup.IsEnabled&&ContainsCopy(globalBody,"Store registration changed"),
+            "a reassigned manifest under the same key holds the old session");
+        game.Install.FileName=before;
+        refreshHome();LayoutForPlay(1240,804);
+        ExpectPlay(oldSetup.IsEnabled&&oldVisit.Visibility==Visibility.Visible&&link.Valid(this),"matching snapshot restores navigation");
+        InvokeControl(oldReview);
+        ExpectPlay(resultsOpen&&page==PlayPage,"retired action stays detached after recovery");
+        Console.WriteLine("PASS Sessions recheck renderer and store ownership with unchanged history and hold shared executables");
+        game.Exe=game.Root+@"\Reassigned.exe";
+        PlayHome();LayoutForPlay(940,560);
+        ExpectPlay(!HomeControl("Game setup").IsEnabled&&ContainsCopy(globalBody,"reopen Sessions")&&
+            HomeControl("Current setup for "+game.Name)==null,"redrawing Sessions cannot adopt an unreviewed executable");
+        game.Exe=exe;
+        refreshHome();LayoutForPlay(1240,804);
+        var valid=HomeControl("Current setup for "+game.Name);
+        InvokeControl(valid);
+        ExpectPlay(!resultsOpen&&page==0&&Selected==game&&profile==game&&section==SetupTab,"session opens exact current game");
+        var back=historyVisit.Back;
+        var counts=fullPlayBuilds;
+        ExpectPlay(back!=null&&back.Focusable&&AutomationProperties.GetName(back)=="Return to run"&&
+            AutomationProperties.GetHelpText(back).Contains("filters"),"history return keyboard and assistive copy");
+        Section(SetupTab);
+        InvokeControl(back);
+        ExpectPlay(page==0&&!resultsOpen&&historyVisit.Back!=back,"retired return cannot replace the new route");
+        InvokeControl(historyVisit.Back);LayoutForPlay(940,560);
+        ExpectPlay(resultsOpen&&resultGame==key&&historyVisit==null&&historyLanding==null&&fullPlayBuilds==counts,
+            "direct return to the filtered history never builds the intermediate Play grid");
+        InvokeControl(HomeControl("Game setup"));LayoutForPlay(940,560);
+        var invalid=historyVisit.Back;
+        game.Exe=game.Root+@"\Reassigned.exe";
+        InvokeControl(invalid);game.Exe=exe;
+        ExpectPlay(page==0&&historyVisit==null&&!resultsOpen,"late renderer replacement refuses a history return");
+        InvokeControl(invalid);
+        ExpectPlay(!resultsOpen,"retired return cannot rebind to a restored executable");
+        OpenResults(key);LayoutForPlay(940,560);
+        var erased=HomeControl("Current setup for "+game.Name);
+        var erasedHeader=HomeControl("Game setup");
+        journal.Clear();
+        InvokeControl(erased);InvokeControl(erasedHeader);
+        ExpectPlay(resultsOpen&&resultGame==key&&!link.Valid(this),"erased history retires attached setup controls");
+        InvokeControl(HomeControl("Play"));
+        ExpectPlay(!link.Valid(this),"history link retired on erase");
+        Console.WriteLine("PASS Compact and normal session review links recheck edits, duplicates, launch, attachment and erasure");
+        Console.WriteLine("PASS Installation-bound Sessions entry, history erasure, compact return and retired actions");
     }
     void ExerciseRescan(){
         var primary=ExampleTitle(1);var other=ExampleTitle(2);other.Name=primary.Name;
@@ -1737,6 +1999,30 @@ partial class Deck {
         }
         ExpectPlay(ticket.Ready(this,direct,true)&&selection.Ready(this,picker,false)&&
             !ticket.Ready(this,direct,false)&&!selection.Ready(this,direct,true),"bind launch route and game");
+        var priorLink=direct.Scaling;
+        string priorExternal=direct.External;
+        var priorSetting=direct.FGState;
+        try{
+            direct.External="LSFG";
+            direct.Scaling=new ScalingLink{File=direct.Exe,Target=144,Stamp="fixture"};
+            direct.FGState=FgSetting.Saved;
+            var conflict=play();
+            ExpectPlay(conflict.Review&&!conflict.Ready(this,direct,true,true)&&
+                !PlayDispatchAllowed(direct,PlayShelf.Key(direct),direct.Install.Key,steamWatch,true),
+                "Library manual launch cannot bypass a second generator");
+            direct.FGState=FgSetting.Conflict;
+            ExpectPlay(!play().Ready(this,direct,true,true),"conflicting game switch cannot bypass manual launch");
+            direct.FGState=FgSetting.Unchecked;
+            direct.Scaling=new ScalingLink{AutomaticRisk=true}.Block(EnhancementEvidence.UnknownAuto);
+            var risk=play();
+            ExpectPlay(risk.Review&&!risk.Ready(this,direct,true,true)&&!checkingLaunch&&lastLaunch==default(DateTime),
+                "unverified automatic generator is held even through manual Play");
+            direct.Scaling.AutomaticRisk=false;
+            ExpectPlay(!risk.Ready(this,direct,true,true),"risk change retires prior action");
+        }finally{
+            direct.Scaling=priorLink;direct.External=priorExternal;direct.FGState=priorSetting;
+        }
+        Console.WriteLine("PASS Library manual Play respects overlap and unknown automatic rules without consuming stale actions");
         direct.OtherGenerator=true;picker.FGState=FgSetting.Conflict;
         var review=play();var check=open();
         ExpectPlay(!ticket.Ready(this,direct,true,true)&&!selection.Ready(this,picker,false,true)&&
@@ -1764,7 +2050,49 @@ partial class Deck {
         ExpectPlay(lastLaunch==default(DateTime)&&!checkingLaunch,"no store contact");
         Console.WriteLine("PASS Quick Find direct and picker review routing, exact titles, audit, build and late shortcut changes");
     }
+    static void ExerciseScalingFocus(){
+        var g=ExampleTitle(712);
+        var inventory=new List<Game>{g};
+        var now=DateTime.UtcNow;
+        var born=now.AddMinutes(-3);
+        var link=g.Scaling=new ScalingLink{File=g.Exe,Target=144,Stamp=TrialOutput.Digest("renderer")};
+        var session=new ScalingSession{Key="71|"+born.Ticks,Seen=now};
+        var active=new PlaySession{Pid=71,Started=born,Seen=now,Run="71-"+born.Ticks,
+            Key=PlayShelf.Key(g),Build=g.Install.Key,RendererPath=g.Exe};
+        var focus=ScalingFocus.Capture(g,session);
+        Func<bool> live=()=>focus.Matches(g,inventory,now,active);
+        ExpectPlay(focus!=null&&live()&&focus.Matches(g,inventory,now.AddSeconds(11),null),
+            "direct foreground and matching session have a short lifetime");
+        ExpectPlay(!focus.Matches(g,inventory,now.AddTicks(-1),active)&&!focus.Matches(g,inventory,now.AddSeconds(12),active)&&
+            !ScalingFocus.Fresh(now,now,12L*System.Diagnostics.Stopwatch.Frequency)&&!ScalingFocus.Fresh(now,now,-1),
+            "rollback and monotonic expiry hold focus evidence");
+        var second=ExampleTitle(713);
+        second.Exe=g.Exe;second.Deferred=true;
+        inventory.Add(second);ExpectPlay(!live(),"even an offline second claimant withholds the live detail");inventory.Remove(second);
+        inventory.Add(ExampleTitle(712));ExpectPlay(!live(),"same store and root are not a unique focus");inventory.RemoveAt(1);
+        var build=g.Install.Build;g.Install.Build="changed";ExpectPlay(!live(),"changed build");g.Install.Build=build;
+        var file=g.Install.FileName;g.Install.FileName="moved.acf";ExpectPlay(!live(),"store moved");g.Install.FileName=file;
+        var choice=g.SavedChoice;g.SavedChoice=ScalingChoice.Paused;ExpectPlay(!live(),"manual choice changed");g.SavedChoice=choice;
+        g.Scaling=ScalingLink.ForDispatch(g);ExpectPlay(!live(),"rebound rule");g.Scaling=link;
+        var stamp=link.Stamp;link.Stamp=TrialOutput.Digest("replacement");ExpectPlay(!live(),"renderer stamp changed");link.Stamp=stamp;
+        link.Target=240;ExpectPlay(!live(),"target changed");link.Target=144;
+        var key=session.Key;session.Key="external|71";
+        ExpectPlay(!live()&&ScalingFocus.Capture(g,session)==null,"a name-only match never supplies recent game status");
+        session.Key=key;
+        active.Started=born.AddSeconds(1);active.Run="71-"+active.Started.Ticks;
+        ExpectPlay(!live()&&focus.Matches(g,inventory,now,null),"PID reuse changes the run");
+        session.Sent(now,true);session.Observe(now,true);session.Observe(now,HelperPresence.Unknown);
+        ExpectPlay(session.Consumed&&!session.Due(now.AddHours(1))&&ScalingStatus.Recent(session,now).Contains("unknown")&&
+            ScalingStatus.Dashboard(link,"",HelperPresence.Unknown,session,true,now).Title.Contains("unknown"),
+            "unverifiable helper cannot be reported closed or restarted");
+        session.Observe(now,false);
+        ExpectPlay(session.Running&&!session.Due(now.AddHours(1))&&ScalingStatus.Recent(session,now).Contains("restart is held")&&
+            ScalingStatus.Dashboard(link,"",HelperPresence.Absent,null,true,now).Title.Contains("fresh match"),
+            "expired details preserve the manual close and cannot promise another start");
+        Console.WriteLine("PASS Focus identity guards process start, profile drift, duplicate ownership, freshness and no restart");
+    }
     void ExerciseQueue(){
+        ExerciseScalingFocus();
         Func<string,Tuple<SearchKey,Action>> option=label=>Tuple.Create(new SearchKey(label),(Action)(()=>{}));
         var playOnce=option("Play once   ·   Find renderers and create settings");
         var queue=option("Watch queue   ·   Pending checks");
@@ -1776,6 +2104,7 @@ partial class Deck {
         var all=games;
         games=games.Take(4).ToList();
         var g=games[0];var other=games[1];
+        g.Scaling.Stamp=TrialOutput.Digest("matched scaling game");
         var watch=steamWatch=new InstallWatch();
         healthQuery="no matches";healthGroup=(int)SetupGroup.Other;healthOffset=24;
         bool hold=false;
@@ -1793,10 +2122,29 @@ partial class Deck {
             HomeControl("Watch queue for Example 1")!=null&&HasNote(globalBody,"Retry pending")&&
             HomeControl("Setup health, 0 to review, 1 queued")!=null,"refresh without launching or changing the spotlight");
         hold=false;
-        scalingSessions[g.Exe]=new ScalingSession{Seen=DateTime.UtcNow,Running=true,Message="Helper detected"};
+        var now=DateTime.UtcNow;
+        var focused=scalingSessions[g.Exe]=new ScalingSession{Seen=now,Key="31|"+now.AddMinutes(-1).Ticks};
+        focused.Observe(now,true);focused.Message="private fixture error";
+        refreshHome();
+        ExpectPlay(!HasNote(globalBody,"LSFG status")&&RunningGame()==null,"a bare executable cache entry is not game evidence");
+        lastScalingFocus=ScalingFocus.Capture(g,focused);
         refreshHome();
         ExpectPlay(HasNote(globalBody,"LSFG status")&&HomeControl("Watch queue for Example 1")==null,
             "fresh helper message takes priority without claiming frames");
+        ExpectPlay(RunningGame()==g&&ContainsCopy(globalBody,"Capture and generated FPS are unknown")&&
+            !ContainsCopy(globalBody,"private fixture error"),"Play and Library agree on a recent helper without showing raw errors");
+        RenderCheck(view,Environment.GetEnvironmentVariable("FRAMEDECK_PREVIEWS"),"Helper-recent-150",955,550,1.5);
+        focused.Observe(now,HelperPresence.Unknown);refreshHome();
+        ExpectPlay(ContainsCopy(globalBody,"Helper state unknown")&&!ContainsCopy(globalBody,"Helper seen recently"),
+            "inaccessible helper is not treated as closed");
+        focused.Observe(now,false);refreshHome();
+        ExpectPlay(ContainsCopy(globalBody,"restart is held")&&!focused.Due(now.AddMinutes(1)),"manual helper exit stays closed");
+        var activeRule=g.Scaling;
+        g.Scaling=ScalingLink.ForDispatch(g);
+        ExpectPlay(RunningGame()==null&&lastScalingFocus==null,"new rule with same path retires focus");
+        g.Scaling=activeRule;
+        ExpectPlay(RunningGame()==null,"restored path cannot revive stale evidence");
+        lastScalingFocus=ScalingFocus.Capture(g,focused);
         scalingSessions[g.Exe].Seen=DateTime.UtcNow.AddSeconds(-15);refreshHome();
         ExpectPlay(HomeControl("Watch queue for Example 1")!=null,"return to retry details when helper message expires");
         homeSearch.Text="queued provide game details";
@@ -1979,12 +2327,285 @@ partial class Deck {
         ExpectPlay(!readingApps&&!checkingLaunch&&!probePending&&lastLaunch==default(DateTime),"no launcher or watcher activity");
         Console.WriteLine("PASS Health watch queue, delayed launcher, direct and picker guards, retry deadline, hardware, profile, conflict and audit changes");
     }
+    static bool HasSessionMetric(DependencyObject root,string value){
+        var text=root as TextBlock;
+        if(text!=null&&text.Text==value)return true;
+        return LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>().Any(child=>HasSessionMetric(child,value));
+    }
+    void ExerciseSessionBrowser(){
+        var game=games[1];
+        var other=games[0];
+        Func<Game,int,int,double,PlaySession> add=(g,index,points,value)=>{
+            PlaySession sample=null;
+            for(int i=0;i<points;i++){
+                sample=PerformanceJournalTests.Fixture(PlayShelf.Key(g),index,i,value);
+                sample.Build=g.Install.Key;
+                ExpectPlay(journal.Add(sample,sample.Point.At),"history browser fixture");
+            }
+            return sample;
+        };
+        var focus=add(game,1,3,211);
+        bool reading=true;
+        OpenResults(null);PlayHome(()=>reading);LayoutForPlay(940,560);
+        var first=HomeControl("Sessions for "+game.Name);
+        var rate=211d.ToString("F1")+" FPS";
+        ExpectPlay(first!=null&&HasSessionMetric(globalBody,rate),"ready rate present before interaction");
+        add(other,2,1,178);
+        focus.ChangedProfile=true;
+        ExpectPlay(journal.Add(focus,focus.Point.At),"foreground source changed");
+        refreshHome();LayoutForPlay(940,560);
+        ExpectPlay(HomeControl("Sessions for "+game.Name)==first&&HomeControl("New sessions")!=null,
+            "session order held during interaction");
+        ExpectPlay(!HasSessionMetric(globalBody,rate),"held session list left a revoked rate on screen");
+        reading=false;
+        refreshHome();LayoutForPlay(940,560);
+        ExpectPlay(HomeControl("Sessions for "+other.Name)!=null,"session order catches up after interaction");
+        string shots=Environment.GetEnvironmentVariable("FRAMEDECK_PREVIEWS");
+        var basis=add(game,3,3,200);
+        var repeat=add(game,4,3,212);
+        var oldInstall=ExampleTitle(74);
+        add(oldInstall,5,3,197);
+        oldInstall.Root=oldInstall.Install.Root=@"D:\Moved\74";
+        oldInstall.Exe=oldInstall.Root+@"\Game.exe";
+        games.Add(oldInstall);
+        OpenResults(null);LayoutForPlay(940,560);
+        var input=historySearch;
+        ExpectPlay(input!=null&&AutomationProperties.GetAcceleratorKey(input)=="Ctrl+F"&&input.Focusable,
+            "sessions owns a keyboard search");
+        Action<string> select=label=>{
+            var button=HomeControl("Filter sessions by "+label);
+            ExpectPlay(button!=null&&button.IsEnabled&&button.Focusable,"session filter "+label);
+            InvokeControl(button);LayoutForPlay(940,560);
+            ExpectPlay(AutomationProperties.GetItemStatus(button)=="Selected","active session filter "+label);
+        };
+        select("Unlinked");
+        var outside=HomeControl("Sessions for Game outside this library");
+        ExpectPlay(outside!=null&&HomeControl("Sessions for "+oldInstall.Name)==null&&
+            HomeControl("Sessions for "+game.Name)==null,"moved installation is not rebound");
+        var obsolete=HomeControl("Filter sessions by Excluded");
+        InvokeControl(outside);LayoutForPlay(940,560);
+        ExpectPlay(!HomeControl("Game setup").IsEnabled&&HomeControl("Show in Play")==null,
+            "no action on a moved installation");
+        input.Text="ignored";InvokeControl(obsolete);
+        ExpectPlay(historySearch!=input&&historyQuery==""&&historyView==HistoryView.All,"detached history controls ignored");
+        InvokeControl(HomeControl("All games"));LayoutForPlay(940,560);
+        input=historySearch;
+        ExpectPlay(historyView==HistoryView.Unlinked&&HomeControl("Sessions for Game outside this library")!=null,
+            "All games restores filtered position from a moved game");
+        select("Excluded");
+        ExpectPlay(HomeControl("Sessions for "+game.Name)!=null&&HomeControl("Sessions for "+other.Name)==null&&
+            !HasSessionMetric(globalBody,rate),"excluded launch has no stale rate");
+        select("Short runs");
+        ExpectPlay(HomeControl("Sessions for "+game.Name)==null&&HomeControl("Sessions for "+other.Name)!=null,"short launch filter");
+        select("Comparable");
+        input.Text=game.Name+" "+game.Platform;LayoutForPlay(940,560);
+        ExpectPlay(HomeControl("Compare runs for "+game.Name)!=null&&HasSessionMetric(globalBody,212d.ToString("F1")+" FPS")&&
+            !HasSessionMetric(globalBody,200d.ToString("F1")+" FPS"),"search shows matching comparison with baseline retained");
+        RenderCheck(view,shots,"Sessions-search-150",940,560,1.5);
+        var retained=HomeControl("Compare runs for "+game.Name);
+        string query=input.Text;
+        input.Text+=" ";
+        ExpectPlay(HomeControl("Compare runs for "+game.Name)==retained&&FocusSessionSearch()&&
+            input.SelectionLength==input.Text.Length,"refining equivalent matches preserves focus targets and Ctrl F selects the query");
+        input.Text=query;
+        InvokeControl(HomeControl("Sessions for "+game.Name));LayoutForPlay(940,560);
+        ExpectPlay(historySearch.Text==""&&historyView==HistoryView.All&&resultGame==PlayShelf.Key(game)&&
+            HasSessionMetric(globalBody,200d.ToString("F1")+" FPS"),"title opens its full history");
+        InvokeControl(HomeControl("All games"));LayoutForPlay(940,560);
+        input=historySearch;
+        ExpectPlay(historyView==HistoryView.Comparable&&input.Text==query&&
+            HomeControl("Compare runs for "+game.Name)!=null,"back to original query and filter");
+        var priorBuilds=fullPlayBuilds;
+        InvokeControl(HomeControl("Current setup for "+game.Name));LayoutForPlay(940,560);
+        ExpectPlay(page==0&&section==SetupTab&&Selected==game&&historyVisit!=null&&
+            historyVisit.Anchor.Target==journal.ForLaunch(repeat),"card remembers the specific launch behind the query");
+        RenderCheck(view,shots,"Sessions-return-150",940,560,1.5);
+        InvokeControl(historyVisit.Back);LayoutForPlay(940,560);
+        input=historySearch;
+        ExpectPlay(resultsOpen&&historyVisit==null&&historyLanding==null&&resultGame==null&&
+            historyView==HistoryView.Comparable&&input.Text==query&&HomeControl("Compare runs for "+game.Name)!=null&&
+            fullPlayBuilds==priorBuilds,"card return restores the same query and comparison without building Play");
+        InvokeControl(HomeControl("Sessions for "+game.Name));LayoutForPlay(940,560);
+        InvokeControl(HomeControl("Game setup"));LayoutForPlay(940,560);
+        InvokeControl(historyVisit.Back);LayoutForPlay(940,560);
+        ExpectPlay(resultGame==PlayShelf.Key(game)&&historyReturn!=null,"setup from a single game keeps the parent view");
+        InvokeControl(HomeControl("All games"));LayoutForPlay(940,560);
+        input=historySearch;
+        ExpectPlay(input.Text==query&&historyView==HistoryView.Comparable,"nested return restores the parent search");
+        input.Text="not a title";LayoutForPlay(940,560);
+        var reset=HomeControl("Clear session filters");
+        ExpectPlay(reset!=null&&ContainsCopy(globalBody,"No matching sessions")&&
+            HomeControl("Compare runs for "+game.Name)==null,"recoverable empty session search");
+        ExpectPlay(ClearHistoryFilter()&&input.Text==""&&historyView==HistoryView.Comparable&&
+            ClearHistoryFilter()&&historyView==HistoryView.All&&!ClearHistoryFilter(),"escape clears query then scope");
+        input.Text=basis.Started.ToLocalTime().ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture);
+        LayoutForPlay(1180,720);
+        ExpectPlay(HomeControl("Sessions for "+game.Name)!=null,"local date search");
+        string day=input.Text;
+        input.Text=game.Name+" "+day;LayoutForPlay(940,560);
+        ExpectPlay(HomeControl("Sessions for "+game.Name)!=null&&HomeControl("Sessions for "+other.Name)==null,
+            "a sequel number cannot match a digit from the date");
+        input.Text=day.Substring(0,7)+" "+game.Name+" "+day;LayoutForPlay(940,560);
+        ExpectPlay(HomeControl("Sessions for "+game.Name)!=null,"compatible month and day filters combine with title");
+        input.Text=day+" 1900-01-01";LayoutForPlay(940,560);
+        ExpectPlay(ContainsCopy(globalBody,"No matching sessions"),"contradictory dates cannot widen results");
+        input.Text="nothing-here";LayoutForPlay(1180,720);InvokeControl(HomeControl("Clear session filters"));
+        LayoutForPlay(1180,720);
+        ExpectPlay(input.Text==""&&HomeControl("Sessions for "+other.Name)!=null,"clear restores current view");
+        RenderCheck(view,shots,"Sessions-browser",1180,720,1);
+        select("Comparable");
+        var changed=HomeControl("Compare runs for "+game.Name);
+        repeat.ChangedProfile=true;
+        ExpectPlay(journal.Add(repeat,repeat.Point.At),"revoke pair");
+        refreshHome();LayoutForPlay(940,560);
+        ExpectPlay(changed!=null&&HomeControl("Compare runs for "+game.Name)==null&&
+            ContainsCopy(globalBody,"No matching sessions"),"comparison filter refreshes when the evidence changes");
+        RenderCheck(view,shots,"Sessions-no-match",940,560,1);
+        var inspect=HomeControl("Review excluded runs");
+        ExpectPlay(inspect!=null&&ContainsCopy(globalBody,"No two launches"),"missing comparison links to the recorded reason");
+        input.Text="missing";LayoutForPlay(940,560);
+        ExpectPlay(HomeControl("Review excluded runs")==null&&ContainsCopy(globalBody,"Try another title"),
+            "search advice replaces unavailable comparison guidance");
+        InvokeControl(inspect);
+        ExpectPlay(historyView==HistoryView.Comparable,"detached filter suggestion cannot redirect");
+        input.Clear();LayoutForPlay(940,560);
+        InvokeControl(HomeControl("Review excluded runs"));LayoutForPlay(940,560);
+        ExpectPlay(historyView==HistoryView.Excluded&&HomeControl("Sessions for "+game.Name)!=null,
+            "missing comparison opens affected launches");
+        select("All");
+        for(int n=6;n<=10;n++)add(other,n,1,170+n);
+        refreshHome();LayoutForPlay(940,560);
+        InvokeControl(HomeControl("Next"));LayoutForPlay(940,560);
+        ExpectPlay(resultOffset==6,"next session page");
+        InvokeControl(HomeControl("Sessions for "+game.Name));LayoutForPlay(940,560);
+        InvokeControl(HomeControl("All games"));LayoutForPlay(940,560);
+        ExpectPlay(resultOffset==6&&HomeControl("Previous")!=null,"return preserves session page");
+        InvokeControl(HomeControl("Current setup for "+game.Name));LayoutForPlay(940,560);
+        var anchor=historyVisit.Anchor.Target as PerformanceRun;
+        ExpectPlay(anchor!=null,"later page has a launch anchor");
+        for(int n=11;n<=16;n++)add(other,n,1,170+n);
+        InvokeControl(historyVisit.Back);LayoutForPlay(940,560);
+        ExpectPlay(resultOffset==12&&journal.Runs.Skip(resultOffset).Take(ResultPageSize).Contains(anchor)&&
+            HomeControl("Sessions for "+game.Name)!=null,"incoming launches move the anchored return to its new page");
+        var late=add(game,17,1,176);
+        OpenResults(null);LayoutForPlay(940,560);
+        select("Short runs");historySearch.Text=game.Name;LayoutForPlay(940,560);
+        InvokeControl(HomeControl("Current setup for "+game.Name));LayoutForPlay(940,560);
+        ExpectPlay(historyVisit!=null&&historyVisit.Anchor.Target==journal.ForLaunch(late),"short launch selected for setup");
+        late.ChangedProfile=true;
+        ExpectPlay(journal.Add(late,late.Point.At),"launch invalidated while away");
+        InvokeControl(historyVisit.Back);LayoutForPlay(940,560);
+        LayoutForPlay(1180,720);
+        ExpectPlay(historyView==HistoryView.Short&&historySearch.Text==game.Name&&
+            HomeControl("Sessions for "+game.Name)==null&&ContainsCopy(globalBody,"No matching sessions")&&
+            Get<TextBlock>("notice").Text.Contains("no longer matches"),"withdrawn evidence is not restored into a filtered view");
+        RenderCheck(view,shots,"Sessions-return-withdrawn",1180,720,1);
+        OpenResults(PlayShelf.Key(game));LayoutForPlay(940,560);
+        InvokeControl(HomeControl("Current setup for "+game.Name));LayoutForPlay(940,560);
+        var removed=historyVisit.Back;
+        journal.Clear();InvokeControl(removed);
+        ExpectPlay(historyVisit==null&&!resultsOpen&&page==0,"a cleared journal has no return to a removed session");
+        OpenResults(null);
+        CloseResults();
+        ExpectPlay(!FocusSessionSearch()&&historySearch==null&&historyReturn==null,"retired history releases query and focus");
+        Console.WriteLine("PASS Sessions returns directly to the reviewed launch, keeps nested filters and retires invalid links");
+        Console.WriteLine("PASS Session browser excludes moved installs, filters and retires stale rates while reading");
+
+    }
+    void ExerciseReadingConflict(){
+        var g=games[1];g.HasEncore=true;g.FGEditsPaused=true;games=new List<Game>{g};
+            g.CheckedFiles=TrialOutput.Digest("binding");
+        var now=DateTime.UtcNow;
+        var watch=new InstallWatch{Drives=new[]{@"C:\"}};
+        string shots=Environment.GetEnvironmentVariable("FRAMEDECK_PREVIEWS");
+        var live=Evidence(g,now.AddSeconds(-100),now);
+        live.Headline="233 FPS median";live.Detail="Fixture only";live.Sampled=now.AddSeconds(-5);
+        for(int i=0;i<3;i++){
+            live.Point=new PerformancePoint{Scope=TrialOutput.Digest("agreement"),At=live.Started.AddSeconds(35+i*30),
+                Base=60,Output=233,Target=240,Tail=22,Hit=90,Factor=4};
+            ExpectPlay(journal.Add(live,live.Point.At),"eligible before provider change");
+        }
+        ExpectPlay(timeline.Match(live,timeline.Probe(games,watch),now),"matched foreground");
+        played=live;refreshHome();
+        var run=journal.ForLaunch(live);
+        var current=journal.EvidenceCheck(run,now);
+        string[] metrics={"Mean P99","Game mean","Presentation¹",run.Output.ToString("F1")+" FPS",
+            run.Base.ToString("F1")+" FPS",run.Tail.ToString("F1")+" ms"};
+        var baseline=Stack();
+        ResultNumbers(baseline,run,null,"",false);
+        ExpectPlay(metrics.All(value=>HasSessionMetric(baseline,value)),"all displayed metrics visible before conflict");
+        ExpectPlay(run.Eligible&&HasNote(globalBody,live.Headline),"initial rate before overlap");
+        using(var panel=new ReportPreview(new CheckReport(run,now),()=>current(DateTime.UtcNow),true)){
+            var save=ActionsIn(panel.Root).Single(b=>Object.Equals(b.Content,"Save text…"));
+            ExpectPlay(panel.Recheck()&&save.IsEnabled,"review originally valid");
+            var next=Evidence(g,live.Started,now);
+            next.ContinueRun(live);
+            var p=new TimingPreview{Running=true,StableStatus=true,State=new Live{state="running",
+                frameGeneration=new Live.Feature{state="active",multiplier=4},smoothMotion=new Live.Feature{state="active"},
+                process=new Live.Owner{id=next.Pid,startedAt=next.Started.ToString("o")}},
+                Scene=new Insights{End=now,Factor=4,Samples=30,Batches=18,Target=240,BatchFps=233,HitRate=91},
+                Chart=new SessionChart{Min=4,Max=4,Real=60,Tail=22}};
+            ExpectPlay(!next.Capture(p,next.Pid,now,g.AppId,TrialOutput.Digest("binding"))&&
+                timeline.Match(next,timeline.Probe(games,watch),now)&&journal.Add(next,now),"active generator collision");
+            played=next;refreshHome();LayoutForPlay(940,560);
+            ExpectPlay(!HasNote(globalBody,live.Headline)&&HasNote(globalBody,"Conflicting readings")&&
+                ContainsCopy(globalBody,"Smooth Motion"),"Play withdraws the old reading");
+            ExpectPlay(!panel.Recheck()&&!save.IsEnabled&&!ContainsCopy(panel.Root,"Mean game rate"),"active report withdrawn");
+            Func<int,bool> nextCount=n=>ActionsIn(globalBody).Any(b=>Object.Equals(b.Content,"Next steps   "+n));
+            ExpectPlay(nextCount(1),"live conflict appears in Next steps without a library change");
+            InvokeControl(ActionsIn(globalBody).Single(b=>Object.Equals(b.Content,"Next steps   1")));
+            LayoutForPlay(940,560);
+            ExpectPlay(homeGroup==6&&nextCount(1)&&ContainsCopy(globalBody,"Conflicting readings"),"next steps opens the affected game");
+            InvokeControl(HomeControl("All"));
+            LayoutForPlay(940,560);
+            RenderCheck(view,shots,"Play-dispute-150",940,560,1.5);
+                var item=DescribePlay(g,null,shelf,new Dictionary<string,string>());
+                ExpectPlay(DisputedOutput(item,now)==next&&ContainsCopy(globalBody,"Conflicting readings  ›"),"Play card names the active conflict");
+                var check=ReportFor(item,null,false,null,false,true,next.Dispute);
+                ExpectPlay(check.Text.Contains("Timing".PadRight(21)+"conflicting readings")&&
+                    check.Text.Contains("Next".PadRight(21)+SessionSource.Explain(SourceDispute.OtherGenerator))&&
+                    check.Text.Contains("Generated FPS".PadRight(21)+"unknown (")&&!check.Text.Contains("matched sample at preview")&&
+                    !check.Text.Contains("Rates".PadRight(21)),"Play diagnostic names the conflict without rates");
+                using(var output=BuildOutputReview(item,null,null,false,next.Dispute)){
+                    ExpectPlay(ContainsCopy(output.Root,"Smooth Motion")&&ContainsCopy(output.Root,"Conflicting readings"),"Output check explains the conflict");
+                    RenderCheck(output.Root,shots,"Play-dispute-output",650,460,1);
+                }
+                using(var preview=new ReportPreview(check,()=>SameDispute(item,next),true)){
+                    var pulse=Evidence(g,next.Started,now);
+                    pulse.ContinueRun(next);
+                    ExpectPlay(timeline.Match(pulse,timeline.Probe(games,watch),now)&&preview.Recheck()&&
+                        DisputedOutput(item,now.AddSeconds(11))==null,"same reading survives a pulse but expires independently");
+                    g.CheckedFiles=TrialOutput.Digest("other");
+                    ExpectPlay(!preview.Recheck()&&!ContainsCopy(preview.Root,"Smooth Motion"),"changed renderer files withdraw the output report");
+                refreshHome();LayoutForPlay(940,560);
+                ExpectPlay(nextCount(0)&&!ContainsCopy(globalBody,"Conflicting readings"),"changed renderer receipt withdraws the action");
+                    g.CheckedFiles=TrialOutput.Digest("binding");
+                refreshHome();LayoutForPlay(940,560);
+                ExpectPlay(nextCount(1),"current exact match restores the action");
+                    var fresh=Evidence(g,next.Started,now);
+                    fresh.ContinueRun(pulse);
+                    ExpectPlay(!fresh.Capture(null,next.Pid,now,g.AppId,g.CheckedFiles)&&fresh.Dispute==SourceDispute.None,"a new check clears the previous warning");
+                }
+        }
+        steamWatch=watch;
+        try{
+            InvokeControl(HomeControl("View sessions for Example 2"));
+            LayoutForPlay(1180,720);
+            RenderCheck(view,shots,"Sessions-dispute",1180,720,1);
+            ExpectPlay(resultsOpen&&ContainsCopy(globalBody,"Comparison paused")&&ContainsCopy(globalBody,"Smooth Motion"),
+                "Sessions explains the disputed launch");
+            ExpectPlay(ContainsCopy(globalBody,"Mean P99 averages")&&!metrics.Any(value=>HasSessionMetric(globalBody,value)),
+                "Sessions suppresses conflicting rate labels and values while retaining help");
+        }finally{steamWatch=null;}
+        Console.WriteLine("PASS Play next steps follows generator conflicts, store filters and withdrawn receipts");
+        Console.WriteLine("PASS Provider UI withdraws Play reading, session comparison and open export after a second generator");
+    }
     void ExerciseEvidence(){
         var g=games[1];g.HasEncore=true;g.FGEditsPaused=true;games=new List<Game>{g};
         var now=DateTime.UtcNow;
         var watch=new InstallWatch{Drives=new[]{@"C:\"}};
         Action<string,string> accept=(headline,reason)=>{
-            var s=Evidence(g,now.AddMinutes(-1),now);
+            var s=Evidence(g,now.AddSeconds(-90),now);
             s.Headline=headline;s.ReadingNote=reason;
             if(headline!=null){s.Sampled=now;s.Detail="Sample details";}
             ExpectPlay(timeline.Match(s,timeline.Probe(games,watch),now),"isolated session");
@@ -2016,6 +2637,42 @@ partial class Deck {
                     journal.ForLaunch(active).Progress.Contains("2 of 3 samples"),"partial progress");
             }
             ExpectPlay(HasNote(globalBody,"Baseline ready   ·   Example 2"),"eligible launch");
+            var observed=journal.ForLaunch(active);
+            var stamp=active.Seen;
+            ExpectPlay(CollectionStatus.Check(active,observed,stamp.AddSeconds(12).AddTicks(-1))==CollectionStatus.Freshness.Current&&
+                CollectionStatus.Check(active,observed,stamp.AddSeconds(12))==CollectionStatus.Freshness.Foreground&&
+                CollectionStatus.Check(active,observed,stamp.AddTicks(-1))==CollectionStatus.Freshness.Clock,"foreground expiry boundaries");
+            active.Seen=observed.Last.AddMinutes(1).AddTicks(-1);
+            ExpectPlay(CollectionStatus.Check(active,observed,active.Seen)==CollectionStatus.Freshness.Current,"sample still inside its minute");
+            active.Seen=observed.Last.AddMinutes(1);
+            var delayed=CollectionStatus.Check(active,observed,active.Seen);
+            var paused=CollectionStatus.Describe(active,journal,observed,delayed);
+            ExpectPlay(delayed==CollectionStatus.Freshness.OldSample&&paused.Paused&&!paused.Ready&&
+                paused.Detail.Contains("Current output is unknown"),"new foreground check cannot validate an old reading");
+            active.Seen=stamp.AddSeconds(-13);
+            ExpectPlay(observed.Last<active.Seen,"sample precedes last foreground check");
+            refreshHome();LayoutForPlay(940,560);
+            ExpectPlay(ContainsCopy(globalBody,"Foreground check paused")&&!ContainsCopy(globalBody,"Baseline ready")&&
+                ContainsCopy(globalBody,"Current output is unknown")&&ContainsCopy(globalBody,"Encore setting")&&
+                journal.ForLaunch(active)==observed,"stale status preserves earlier evidence");
+            string shots=Environment.GetEnvironmentVariable("FRAMEDECK_PREVIEWS");
+            RenderCheck(view,shots,"Sessions-Freshness-150",940,560,1.5);
+            active.Seen=stamp;
+            refreshHome();
+            ExpectPlay(ContainsCopy(globalBody,"Baseline ready")&&!ContainsCopy(globalBody,"Foreground check paused"),
+                "same launch resumes after a fresh check");
+            var accepted=journal.EvidenceCheck(observed,now);
+            using(var panel=new ReportPreview(new CheckReport(observed,now),()=>accepted(DateTime.UtcNow),true)){
+                var save=ActionsIn(panel.Root).Single(b=>Object.Equals(b.Content,"Save text…"));
+                ExpectPlay(panel.Recheck()&&save.IsEnabled&&ContainsCopy(panel.Root,"Mean game rate"),"current session export available");
+                observed.Mixed=true;
+                ExpectPlay(!panel.Recheck()&&!save.IsEnabled&&ContainsCopy(panel.Root,"Session changed")&&
+                    !ContainsCopy(panel.Root,"Mean game rate"),"changed evidence withdraws report before saving");
+                observed.Mixed=false;
+                ExpectPlay(!panel.Recheck()&&!save.IsEnabled,"expired report cannot silently resume");
+                RenderCheck(panel.Root,shots,"Session-Expired",610,570,1);
+            }
+            Console.WriteLine("PASS Sessions expire foreground and sample status independently, recover focus and retire an old report");
             watch.Drives=new[]{@"D:\"};refreshHome();
             ExpectPlay(!HasNote(globalBody,"Baseline ready   ·   Example 2"),"drive scope withdrawn");
             watch.Drives=new[]{@"C:\"};refreshHome();
@@ -2024,6 +2681,75 @@ partial class Deck {
         }finally{steamWatch=null;}
         Console.WriteLine("PASS Sessions progress before a journal row, partial span, baseline, active filter, drive withdrawal and exit");
         Console.WriteLine("PASS offscreen Play replaces old FPS with current sampling reason and restores the next valid reading");
+    }
+    void ExercisePickerRefresh(){
+        games=Enumerable.Range(1,51).Select(ExampleTitle).ToList();
+        var client=games[0];client.Name="Shared Alpha";
+        client.Install.Launcher=new LauncherEntry{Store="Epic",Root=client.Root};
+        var direct=games[1];direct.Name="Shared Bravo";
+        shotAvailable=false;
+        bool interacting=false;
+        homeQuery="Shared";
+        launcherApps=new Dictionary<string,string>();
+        PlayHome(()=>interacting);
+        // The spotlight follows the top result. Track the card separately and check both actions.
+        Func<string,Button[]> actions=name=>ActionsIn(globalBody).Where(b=>AutomationProperties.GetName(b)==name).ToArray();
+        var control=actions("Play Shared Bravo").Last();
+        var initialSpotlight=HomeControl("Play Shared Bravo");
+        var preview=HomeControl("Show Shared Bravo");
+        ExpectPlay(control!=null&&control.IsEnabled&&preview!=null&&HomeControl("Open Shared Alpha")==null,"picker starts unavailable");
+        int builds=fullPlayBuilds,bindings=reboundPickers;
+        var first=new Dictionary<string,string>{{"Steam","fixture"}};
+        interacting=true;
+        ExpectPlay(AcceptAppRefresh(first,true,DateTime.UtcNow),"unrelated shortcut accepted");
+        refreshHome();
+        ExpectPlay(control.IsEnabled&&actions("Play Shared Bravo").Last()==control&&HomeControl("Open Steam")!=null&&HomeControl("Play Shared Bravo")==initialSpotlight,
+            "unrelated launcher discovery cannot disable direct play under focus");
+        interacting=false;refreshHome();
+        ExpectPlay(fullPlayBuilds==builds&&reboundPickers==bindings&&HomeControl("Show Shared Bravo")==preview,
+            "unrelated shortcut needs no title rebind");
+        var linked=new Dictionary<string,string>(first){{"Epic Games","fixture-one"}};
+        ExpectPlay(AcceptAppRefresh(linked,true,DateTime.UtcNow),"picker added");
+        refreshHome();
+        var open=actions("Open Shared Alpha").Last();
+        InvokeControl(HomeControl("Show Shared Alpha"));
+        var oldPrimary=HomeControl("Open Shared Alpha");
+        ExpectPlay(oldPrimary!=open&&oldPrimary.IsEnabled&&actions("Open Shared Alpha").Length==2,
+            "separate spotlight and card actions for the same launcher");
+        var shown=DescribePlay(client,null,shelf,launcherApps);
+        ExpectPlay(open!=null&&open.IsEnabled&&reboundPickers==bindings+1&&fullPlayBuilds==builds&&shown.TargetMatches(linked),
+            "only the title that needs this launcher gains Open");
+        var moved=new Dictionary<string,string>(first){{"Epic Games","fixture-two"}};
+        interacting=true;
+        ExpectPlay(!shown.TargetMatches(moved)&&AcceptAppRefresh(moved,true,DateTime.UtcNow),"new file cannot reuse the original action");
+        refreshHome();refreshHome();
+        var heldActions=actions("Open Shared Alpha");
+        ExpectPlay(heldActions.Length==2&&heldActions.Contains(open)&&heldActions.All(x=>!x.IsEnabled)
+            &&!ActivePlayButton(oldPrimary),"both current Open actions held and prior spotlight withdrawn");
+        ExpectPlay(!open.IsEnabled&&control.IsEnabled&&actions("Play Shared Bravo").Last()==control&&reboundPickers==bindings+1,
+            "changed picker alone remains held through repeated refreshes");
+        interacting=false;refreshHome();
+        var replacement=actions("Open Shared Alpha").Last();
+        ExpectPlay(actions("Open Shared Alpha").All(x=>x.IsEnabled)&&!ActivePlayButton(oldPrimary),"only current controls are enabled");
+        ExpectPlay(replacement!=null&&replacement!=open&&replacement.IsEnabled&&!ActivePlayButton(open)
+            &&reboundPickers==bindings+2&&HomeControl("Show Shared Bravo")==preview,"moved target retires the old button");
+        launcherApps["Epic Games"]="FIXTURE-TWO";refreshHome();
+        ExpectPlay(actions("Open Shared Alpha").Last()==replacement&&reboundPickers==bindings+2,"case alone keeps a target");
+        launcherApps.Remove("Epic Games");refreshHome();
+        ExpectPlay(!ActivePlayButton(replacement)&&HomeControl("Open Shared Alpha")==null&&control.IsEnabled
+            &&fullPlayBuilds==builds&&reboundPickers==bindings+3,"removed picker cannot retire direct launch");
+        homeSearch.Text="Ubisoft Connect";
+        ExpectPlay(HomeControl("Reset Play filters")!=null,"no game or app match");
+        launcherApps["Ubisoft Connect"]="fixture-client";refreshHome();
+        ExpectPlay(HomeControl("Reset Play filters")==null&&HomeControl("Open Ubisoft Connect")!=null,"app-only results replace empty state");
+        launcherApps.Remove("Ubisoft Connect");refreshHome();
+        ExpectPlay(HomeControl("Reset Play filters")!=null&&fullPlayBuilds==builds,"app removal restores empty state without rebuilding titles");
+        homeSearch.Text="Shared";
+        direct.OtherGenerator=true;launcherApps["Epic Games"]="fixture-three";refreshHome();
+        ExpectPlay(fullPlayBuilds==builds+1&&HomeControl("Play Shared Bravo")==null&&HomeControl("Open Shared Alpha")!=null,
+            "concurrent setup conflict takes the full refresh path");
+        ExpectPlay(!checkingLaunch&&lastLaunch==default(DateTime),"refresh never dispatches");
+        Console.WriteLine("PASS Play shortcut refresh across 51 titles, zero full rebuilds for launcher-only changes, three affected rebinds and conflict fallback");
     }
     void ExerciseAppRefresh(){
         DateTime now=new DateTime(2026,12,19,10,0,0,DateTimeKind.Utc);
@@ -2128,6 +2854,30 @@ partial class Deck {
         portable.Pair=null;portable.DisplayNote=null;
         OfferPlayReadings(receive,reports,now,TimeSpan.Zero);
         Console.WriteLine("PASS Play separates a single interval, measured pair and zero generated, with updated accessible hints");
+        var window=new RendererMonitor.DisplayWindow(now,TimeSpan.FromSeconds(2),default(DateTime));
+        ExpectPlay(!window.Expired(now.AddSeconds(8).AddTicks(-1),TimeSpan.Zero) &&
+            window.Expired(now.AddSeconds(8),TimeSpan.Zero) && window.Expired(now,TimeSpan.FromSeconds(8)) &&
+            window.Expired(now.AddTicks(-1),TimeSpan.Zero),"wall and elapsed clocks bound renderer age including worker delay");
+        var stamped=new RendererMonitor.DisplayWindow(now,TimeSpan.FromSeconds(2),now.AddSeconds(-9));
+        ExpectPlay(!stamped.Expired(now,TimeSpan.Zero) && stamped.Expired(now.AddSeconds(1),TimeSpan.Zero) &&
+            stamped.Expired(now,TimeSpan.FromSeconds(1)) &&
+            new RendererMonitor.DisplayWindow(now,TimeSpan.Zero,now.AddTicks(1)).Expired(now) &&
+            new RendererMonitor.DisplayWindow(now,TimeSpan.Zero,now.AddSeconds(-10)).Expired(now),
+            "original counter age limits display even after another read");
+        reports[0].SourceAt=now.AddSeconds(-7);
+        OfferPlayReadings(receive,reports,now,TimeSpan.Zero);
+        ExpectPlay(strip.Text!="","valid stamped reading displayed");
+        ExpireReadings(now.AddSeconds(3));
+        ExpectPlay(strip.Text=="" && strip.ToolTip==null && AutomationProperties.GetName(strip)=="" &&
+            readingExpiry!=null && !readingExpiry.Enabled,"combined renderer strip and accessible evidence expire at oldest source");
+        OfferPlayReadings(receive,reports,now.AddSeconds(4),TimeSpan.Zero);
+        ExpectPlay(strip.Text=="","repeat poll cannot renew old evidence");
+        reports[0].SourceAt=default(DateTime);
+        OfferPlayReadings(receive,reports,now,TimeSpan.Zero);
+        ExpireReadings(now.AddTicks(-1));
+        ExpectPlay(strip.Text=="","backward clock withdraws reading");
+        OfferPlayReadings(receive,reports,now,TimeSpan.Zero);
+        Console.WriteLine("PASS Play renderer evidence withdraws on aging counters, stalled UI clocks, repeated polls and clock reversal");
         held=true;launchCheck=new LaunchCheck(page,null);
         Notify("Keep this warning");
         ExpirePlayReadings(now.AddSeconds(12));
@@ -2433,6 +3183,25 @@ partial class Deck {
         ExpectPlay(!gridOnly&&HomeControl("Review Example 1")!=null&&lastLaunch==default(DateTime),"restore spotlight without launching");
         var button=HomeControl("Play Example 1");
         ExpectPlay(button!=null&&button.TranslatePoint(new Point(0,button.ActualHeight),view).Y<550,"first row visible");
+        var oldReview=HomeControl("Review Example 1");
+        var oldPin=HomeControl("Pin Example 1");
+        int withSpotlight=ActionsIn(globalBody).Count();
+        InvokeControl(HomeControl("Hide spotlight for more games"));
+        int skippedButtons=withSpotlight-ActionsIn(globalBody).Count();
+        ExpectPlay(skippedButtons>=4&&HomeControl("Review Example 1")==null&&HomeControl("Show Example 1")==artButton,
+            "hiding spotlight retires its controls without losing cards");
+        InvokeControl(oldReview);InvokeControl(oldPin);
+        ExpectPlay(page==PlayPage&&gridOnly&&!shelf.Pinned(PlayShelf.Key(g)),"retired spotlight actions are inert");
+        homeSearch.Text="Example 2";
+        ExpectPlay(HomeControl("Show Example 2")!=null&&HomeControl("Review Example 2")==null,"collapsed search skips spotlight");
+        PlayHome();
+        ExpectPlay(gridOnly&&HomeControl("Review Example 2")==null,"collapsed rebuild skips spotlight");
+        InvokeControl(HomeControl("Show spotlight"));
+        ExpectPlay(HomeControl("Review Example 2")!=null&&HomeControl("Review Example 1")==null&&lastLaunch==default(DateTime),
+            "reopen uses current search without dispatch");
+        homeSearch.Clear();
+        InvokeControl(HomeControl("Show Example 1"));
+        Console.WriteLine("PASS Play skips "+skippedButtons+" spotlight buttons while folded and restores the current search without launch");
         InvokeControl(HomeControl("Pin Example 1"));
         InvokeControl(HomeControl("Pinned"));
         ExpectPlay(HomeControl("Show Example 1")!=null&&HomeControl("Show Longshot")==null,"pin filter");
@@ -2509,6 +3278,14 @@ partial class Deck {
         ExpectPlay(HomeControl("Clear sample").TranslatePoint(new Point(),view).Y>
             HomeControl("Sessions for Example 2").TranslatePoint(new Point(),view).Y,"normal Sessions order restored");
         var titleButton=HomeControl("Sessions for Example 2");
+        var repeated=reviewTargets[PlayShelf.Key(games[0])];
+        var separate=reviewTargets[PlayShelf.Key(games[1])];
+        int oldRepeated=repeated.Inspections,oldSeparate=separate.Inspections;
+        for(int paint=0;paint<8;paint++)refreshHome();
+        ExpectPlay(repeated.Inspections-oldRepeated==8&&separate.Inspections-oldSeparate==8&&
+            journal.Runs.Take(ResultPageSize).Count(r=>r.GameKey==repeated.Key)==5,
+            "one check per visible installation per refresh, never reused across refreshes");
+        Console.WriteLine("PASS Eight refreshes of six session cards made 16 installation checks for two distinct games");
         var update=PerformanceJournalTests.Fixture(PlayShelf.Key(games[1]),7,1,224);
         journal.Add(update,update.Point.At);refreshHome();
         ExpectPlay(titleButton!=null&&HomeControl("Sessions for Example 2")==titleButton,"live updates keep focus targets");
@@ -2538,6 +3315,14 @@ partial class Deck {
         InvokeControl(kept);
         ExpectPlay(!resultsOpen&&HomeControl("Sessions")!=null,"retired session title cannot reopen history");
         InvokeControl(HomeControl("Show Example 1"));
+        ExpectPlay(HomeControl("View sessions for Example 1")!=null&&HomeControl("Compare sessions for Example 1")==null,
+            "short launches do not promise a comparison");
+        for(int launch=5;launch<=6;launch++)for(int point=1;point<=2;point++){
+            var extra=PerformanceJournalTests.Fixture(PlayShelf.Key(g),launch,point,221);
+            ExpectPlay(journal.Add(extra,extra.Point.At),"qualify matching launches");
+        }
+        refreshHome();LayoutForPlay(940,560);
+        ExpectPlay(HomeControl("View sessions for Example 1")==null,"fresh matching history enables comparison");
         InvokeControl(HomeControl("Compare sessions for Example 1"));
         ExpectPlay(resultsOpen&&resultGame==PlayShelf.Key(g),"featured game history link");
         InvokeControl(HomeControl("Play"));
@@ -2545,6 +3330,7 @@ partial class Deck {
         ExpectPlay(journal.Runs.Count()==8&&shelf.Remember,"clearing recents preserves summaries");
         ExpectPlay(SaveResults(true),"save opt in");ClearPlay(true);
         ExpectPlay(!journal.Persistent&&!journal.Runs.Any()&&captures==null,"erase stored summaries and CSV set");
+        using(var sessionView=new Deck(Home,true))sessionView.SessionLinkFixture();
         using(var reopened=new Deck(Home,true)){
             reopened.shelf=null;reopened.LoadShelf();
             ExpectPlay(!reopened.shelf.Remember,"disabled after restart");
@@ -2568,6 +3354,24 @@ partial class Deck {
         using(var later=new Deck(Home,true)){
             later.shelf=null;later.LoadShelf();
             ExpectPlay(!later.shelf.Remember&&!later.journal.Persistent&&!later.journal.Runs.Any(),"no silent opt in on second restart");
+            later.OpenResults(null);later.LayoutForPlay(940,560);
+            var cleanupReviewFile=later.HomeControl("Review file…");
+            ExpectPlay(cleanupReviewFile!=null&&cleanupReviewFile.IsEnabled&&cleanupReviewFile.Focusable,"history cleanup reachable while remembering off");
+            bool cleanupShown=false;
+            string cleanupSavedPath=Path.Combine(Home,"performance-v1.txt");
+            var cleanupBefore=File.ReadAllText(cleanupSavedPath);
+            Func<bool> cleanupAttached=()=>later.resultsOpen&&later.globalBody.IsAncestorOf(cleanupReviewFile);
+            ExpectPlay(!later.ReviewHistoryFile(cleanupAttached,s=>{cleanupShown=s.Contains("1 summary");return false;})&&cleanupShown&&
+                File.ReadAllText(cleanupSavedPath)==cleanupBefore&&!later.journal.Runs.Any(),"cancel review leaves hidden history intact");
+            ExpectPlay(!later.ReviewHistoryFile(cleanupAttached,s=>{later.CloseResults();return true;})&&File.ReadAllText(cleanupSavedPath)==cleanupBefore,
+                "detached consent cannot erase");
+            later.OpenResults(null);later.LayoutForPlay(1240,804);
+            cleanupReviewFile=later.HomeControl("Review file…");
+            ExpectPlay(later.ReviewHistoryFile(cleanupAttached,s=>true)&&!later.shelf.Remember&&!later.journal.Persistent&&
+                !later.journal.Runs.Any()&&!PlayShelf.Load(Home).Remember,"review resolves incomplete erasure without enabling collection");
+            var cleanupAfter=new PerformanceJournal();cleanupAfter.Load(Home,false);
+            ExpectPlay(!cleanupAfter.Persistent&&!cleanupAfter.Runs.Any(),"cleanup compatible with off state");
+            Console.WriteLine("PASS Sessions cleanup preview, cancel, stale dialog and explicit erase keep collection off");
         }
         Console.WriteLine("PASS Sessions offscreen WPF empty state, automatic refresh, compact view, title filter, previous launches and back navigation");
         ExpectPlay(!probePending&&!shotPending&&!readingApps&&steamWatch==null,"isolated");
@@ -2599,6 +3403,21 @@ partial class Deck {
         ExpectPlay(DisplayKey(second)!=prior&&DisplayKey(second).Key==prior.Key,"distinct records never share a slot");
         Console.WriteLine("PASS display identity reuse and invalidation on root, store, build, ID, record and removal");
     }
+    internal static string ProfileProbe(Game game,Lossless.SurveyCache cache,bool hashOnly=false){
+        if(hashOnly)return ScalingStamp();
+        var before=new LaunchProfiles(cache);
+        before.Check(game,null);
+        return before.Stamp;
+    }
+    internal static void CheckFixtureDispatch(Game game,string home,Action afterCheck) {
+        using(var ticket=new StoreTicket(StoreAdapter.Steam,game)) {
+            var command=new System.Diagnostics.ProcessStartInfo(GamePlay.Route(game)){UseShellExecute=true};
+            ticket.Recheck(game);
+            var proof=new DispatchProof(game,home,new LaunchProfiles(),ticket);
+            afterCheck();
+            proof.Verify(game,home,command);
+        }
+    }
     static void PreviewIndexTests(string home){
         var dir=Directory.CreateDirectory(Path.Combine(home,"Index")).FullName;
         var now=DateTime.UtcNow;
@@ -2623,26 +3442,29 @@ partial class Deck {
         ExpectPlay(!File.Exists(file),"opt-out never repopulates");
         g.Root=g.Install.Root=dir;g.Exe=Path.Combine(dir,"Preview.exe");
         File.WriteAllText(g.Exe,"first");
-        var proof=new DispatchProof(g,dir,ScalingStamp(),new StoreTicket(StoreAdapter.Steam,g));
+        var proof=new DispatchProof(g,dir,new LaunchProfiles(),new StoreTicket(StoreAdapter.Steam,g));
         File.WriteAllText(g.Exe,"changed renderer");
         bool refused=false;
-        try{proof.Verify(g,dir);}catch(IOException ex){refused=ex.Message.StartsWith("Game or scaling");}
+        try{proof.Verify(g,dir,new System.Diagnostics.ProcessStartInfo());}catch(IOException ex){refused=ex.Message.StartsWith("Game or scaling");}
         ExpectPlay(refused,"late renderer change rejected at handoff");
         // Exercise both real boundaries without dispatching the returned command.
         var steamRoot=Directory.CreateDirectory(Path.Combine(dir,@"steamapps\common\Future")).FullName;
         var manifest=Path.Combine(dir,@"steamapps\appmanifest_987654321.acf");
         DiscoveryTests.Manifest(manifest,"1");
         var live=SteamInstall.Read(manifest);
-        var picked=new Game{Install=live,AppId=live.Id,Root=steamRoot,Blocked=true};
+        var picked=new Game{Install=live,AppId=live.Id,Root=steamRoot,SteamBase=dir,Blocked=true};
+        GamePlayTests.LibraryIndex(dir);
         string route;
         StoreTicket ticket;
         var command=GamePlay.Prepare(picked,new[]{Path.GetPathRoot(dir)},out route,out ticket);
         ExpectPlay(ticket!=null&&route=="steam://rungameid/987654321"&&command.FileName==route,"prepare a verified store request");
-        var dispatch=new DispatchProof(picked,dir,ScalingStamp(),ticket);
-        DiscoveryTests.Manifest(manifest,"2");
-        refused=false;
-        try{dispatch.Verify(picked,dir);}catch(IOException ex){refused=ex.Message.StartsWith("Steam install changed");}
-        ExpectPlay(refused,"replace manifest between worker check and dispatch");
+        using(ticket){
+            var dispatch=new DispatchProof(picked,dir,new LaunchProfiles(),ticket);
+            DiscoveryTests.Manifest(manifest,"2");
+            refused=false;
+            try{dispatch.Verify(picked,dir,command);}catch(IOException ex){refused=ex.Message.StartsWith("Steam install changed");}
+            ExpectPlay(refused,"replace manifest between worker check and dispatch");
+        }
         Console.WriteLine("PASS Play rejects a Steam update after command preparation without dispatch");
         Console.WriteLine("PASS private name preview, invalidation, scope, opt-out, no routes and final renderer drift");
     }
@@ -2678,6 +3500,335 @@ partial class Deck {
         ExpectPlay(scan.FoundFG&&scan.Blocked&&scan.OtherGenerator&&scan.Shipping.Distinct().Count()==80,"wide probe preserves markers and renderers");
         Console.WriteLine("PASS recommendation evidence, holds, priority, responsive columns and wide scan");
     }
+    static void RefusePreference(Action action,string reason){
+        try {action();}
+        catch(IOException){return;}
+        throw new Exception("Play accepted "+reason);
+    }
+    static void PreferenceTests(string parent){
+        string dir=Directory.CreateDirectory(Path.Combine(parent,"Preferences")).FullName;
+        string path=PlayShelf.Location(dir);
+        var first=PlayShelf.Load(dir);
+        var second=PlayShelf.Load(dir);
+        var beforeFirst=second.Audit(dir);
+        string one=PlayShelf.Key(ExampleTitle(1)),two=PlayShelf.Key(ExampleTitle(2));
+        first.Toggle(one);first.Save(dir);
+        RefusePreference(beforeFirst,"unexpected preference creation on probe");
+        RefusePreference(()=>second.Save(dir),"stale first save");
+        var old=PlayShelf.Load(dir);
+        var audit=old.Audit(dir);
+        var changed=PlayShelf.Load(dir);
+        changed.Toggle(one);changed.Toggle(two);changed.Save(dir);
+        RefusePreference(audit,"pin changed after probe began");
+        old.SetRemember(false);
+        RefusePreference(()=>old.Save(dir),"stale edit to different pins");
+        var current=PlayShelf.Load(dir);
+        ExpectPlay(current.Pinned(two)&&!current.Pinned(one)&&current.Remember,"external pins survive");
+        var when=File.GetLastWriteTimeUtc(path);
+        var text=File.ReadAllText(path).Replace(two,one);
+        File.WriteAllText(path,text,new System.Text.UTF8Encoding(false));
+        File.SetLastWriteTimeUtc(path,when);
+        RefusePreference(()=>current.Save(dir),"equal length equal timestamp edit");
+        ExpectPlay(File.ReadAllText(path)==text,"never overwrite external bytes");
+        current=PlayShelf.Load(dir);
+        File.Move(path,path+".prior");
+        RefusePreference(()=>current.Save(dir),"removed preferences");
+        File.Copy(path+".prior",path);
+        RefusePreference(()=>current.Save(dir),"same bytes under a different identity");
+        File.Delete(path+".prior");
+        current=PlayShelf.Load(dir);
+        using(current.Guard(dir,true)){
+            RefusePreference(()=>File.WriteAllText(path,"off"),"write during a history save");
+            RefusePreference(()=>File.Move(path,path+".moved"),"rename during a history save");
+        }
+        current.SetRemember(false);current.Save(dir);
+        RefusePreference(()=>current.Guard(dir,true),"journal opt-in while paused");
+        foreach(bool optIn in new[]{false,true})foreach(int step in new[]{0,1,2,3}){
+            File.WriteAllText(path,(optIn?"off":"on")+"\r\n"+one+" 1 0\r\n");
+            var test=PlayShelf.Load(dir);
+            test.Toggle(two);test.SetRemember(optIn);
+            bool stopped=false;
+            test.Interruption=n=>{
+                if(n!=step)return;
+                RefusePreference(()=>File.WriteAllText(path,"on"),"writer during preferences commit");
+                stopped=true;throw new IOException("interrupted");
+            };
+            RefusePreference(()=>test.Save(dir),"interrupted change");
+            ExpectPlay(stopped,"interruption stage "+step);
+            var fresh=PlayShelf.Load(dir);
+            ExpectPlay(fresh.Pinned(one)&&fresh.Pinned(two)==(step!=0)&&fresh.Recovered==(step==1||step==2)&&
+                fresh.Remember==(step==0?!optIn:step==3&&optIn),"recovery never replays an incomplete opt-in");
+            if(fresh.Recovered){
+                var raw=File.ReadAllBytes(path);
+                ExpectPlay(raw.Length>16384,"earlier reader refuses pending intent");
+                raw[raw.Length-1]^=1;File.WriteAllBytes(path,raw);
+                RefusePreference(()=>PlayShelf.Load(dir),"corrupt pending record");
+                RefusePreference(()=>fresh.Save(dir),"pending record changed after review");
+                raw[raw.Length-1]^=1;File.WriteAllBytes(path,raw);
+                fresh=PlayShelf.Load(dir);fresh.Save(dir);
+                var rows=File.ReadAllLines(path);
+                ExpectPlay(rows[0]=="off"&&rows.Length==3&&rows.Skip(1).All(r=>r.EndsWith(" 1 0"))&&
+                    !PlayShelf.Load(dir).Recovered,"completed old-reader compatible recovery");
+            }
+        }
+        Console.WriteLine("PASS Play preferences exact bytes and identity, probe consent, locks and interrupted off and on saves");
+    }
+    void ExercisePreferenceConflict(){
+        string key=PlayShelf.Key(games[0]),other=PlayShelf.Key(games[1]);
+        Pin(key);
+        ExpectPlay(shelf.Pinned(key)&&!shelfLocked&&SaveResults(true),"fixture preference saved");
+        var external=PlayShelf.Load(Home);
+        external.Toggle(other);external.SetRemember(false);external.Save(Home);
+        string journalFile=Path.Combine(Home,"performance-v1.txt");
+        var sessions=File.ReadAllBytes(journalFile);
+        ExpectPlay(!SaveResults(true)&&shelfLocked&&!shelf.Remember&&resultsLocked&&!journal.Persistent&&
+            !journal.Runs.Any()&&sessions.SequenceEqual(File.ReadAllBytes(journalFile)),"external opt-out stops history");
+        string screenshots=Environment.GetEnvironmentVariable("FRAMEDECK_PREVIEWS");
+        LayoutForPlay(940,560);
+        RenderCheck(view,screenshots,"Preferences-Compact",940,560,1);
+        var retired=HomeControl("Reload preferences");
+        ExpectPlay(retired!=null&&retired.Focusable&&retired.IsEnabled&&
+            retired.TranslatePoint(new Point(retired.ActualWidth,retired.ActualHeight),view).X<=940&&
+            retired.TranslatePoint(new Point(0,retired.ActualHeight),view).Y<560,"compact recovery button visible");
+        OpenResults(null);LayoutForPlay(1240,804);
+        RenderCheck(view,screenshots,"Preferences-Sessions",1240,804,1);
+            Func<DependencyObject,string,bool> hasText=null;
+            hasText=(root,prefix)=>{
+                var t=root as TextBlock;
+                return (t!=null&&t.Text.StartsWith(prefix,StringComparison.Ordinal))||
+                    LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>().Any(child=>hasText(child,prefix));
+            };
+            ExpectPlay(hasText(globalBody,"Choose Reload preferences")&&!hasText(globalBody,"Return to Play and choose Remember"),
+                "locked Sessions explains recovery without prompting a change in consent");
+            InvokeControl(retired);
+        ExpectPlay(shelfLocked&&!shelf.Remember,"detached reload cannot change preferences");
+        var reload=HomeControl("Reload preferences");
+        ExpectPlay(reload!=null&&reload.IsEnabled&&reload.Focusable,"keyboard recovery action");
+        InvokeControl(reload);
+        CloseResults();
+        ExpectPlay(!shelfLocked&&!shelf.Remember&&shelf.Pinned(key)&&shelf.Pinned(other)&&!SaveResults(true),
+            "reload external choices without enabling history");
+        external.Toggle(key);external.Save(Home);
+        Pin(other);
+        ExpectPlay(shelfLocked&&!shelf.Remember&&PlayShelf.Load(Home).Pinned(other)&&!PlayShelf.Load(Home).Pinned(key),
+            "stale UI pin rejected");
+        var pending=PlayShelf.Load(Home);
+        pending.Toggle(key);
+        pending.Interruption=i=>{if(i==1)throw new IOException("interrupted");};
+        RefusePreference(()=>pending.Save(Home),"pending recovery preview");
+        var original=File.ReadAllBytes(PlayShelf.Location(Home));
+        ExpectPlay(!ReloadShelf(message=>false)&&shelfLocked&&original.SequenceEqual(File.ReadAllBytes(PlayShelf.Location(Home))),
+            "declined preference recovery");
+        ExpectPlay(ReloadShelf(message=>true)&&!shelf.Remember&&shelf.Pinned(key)&&shelf.Pinned(other)&&
+            !shelf.Recovered&&sessions.SequenceEqual(File.ReadAllBytes(journalFile)),"explicit recovery keeps pins and reviews history separately");
+        Console.WriteLine("PASS Play preference conflict pauses Sessions, prevents stale pin confirmation and offers keyboard recovery");
+    }
+    void ExerciseReloadHistory(){
+        var key=PlayShelf.Key(games[0]);
+        Pin(key);
+        string path=Path.Combine(Home,"performance-v1.txt");
+        var sample=PerformanceJournalTests.Fixture(key,0,0,215);
+        var next=PerformanceJournalTests.Fixture(key,0,1,216);
+        ExpectPlay(journal.Add(sample,sample.Point.At),"reload sample");
+        OpenResults(null);LayoutForPlay(940,560);
+        Func<bool> attached=()=>resultsOpen&&page==PlayPage;
+        ExpectPlay(!ReviewRetention(attached,(body,title)=>{
+            ExpectPlay(body.Contains("1 summary")&&journal.Add(next,next.Point.At),"late summary");
+            return true;
+        })&&!journal.Persistent&&!File.Exists(path),"stale opt-in cannot publish a later sample");
+        ExpectPlay(ReviewRetention(attached,(body,title)=>true)&&journal.Persistent,"reviewed opt-in");
+        var initial=File.ReadAllBytes(path);
+        ExpectPlay(!ReviewRetention(attached,(body,title)=>{CloseResults();return true;})&&
+            journal.Persistent&&File.ReadAllBytes(path).SequenceEqual(initial),"detached erase cannot clear current history");
+        var writer=new PerformanceJournal();writer.Load(Home);writer.Clear();
+        var external=PerformanceJournalTests.Fixture(PlayShelf.Key(games[1]),1,0,224);
+        ExpectPlay(writer.Add(external,external.Point.At),"external sample");
+        writer.Save(Home,true);
+        var saved=File.ReadAllBytes(path);
+        var third=PerformanceJournalTests.Fixture(key,0,2,222);
+        ExpectPlay(journal.Add(third,third.Point.At)&&!SaveResults(true)&&resultsLocked,"different file pauses saving");
+        OpenResults(null);LayoutForPlay(940,560);
+        var button=HomeControl("Review file…");
+        ExpectPlay(button!=null&&button.Focusable&&button.IsEnabled&&ContainsCopy(globalBody,"Saving paused"),
+            "review reachable after external save");
+        Notify("");
+        RenderCheck(view,Environment.GetEnvironmentVariable("FRAMEDECK_PREVIEWS"),"Sessions-Reload-150",940,560,1.5);
+        bool offered=false;
+        ExpectPlay(!ReviewHistoryFile(attached,text=>{
+            offered=text.Contains("1 saved summary")&&text.Contains("1 local summary")&&text.Contains("resume local saving")&&
+                !text.Contains(key)&&!text.Contains(Home);
+            return false;
+        })&&offered&&resultsLocked&&journal.Runs.Single().Count==3,"review shows loss and permits cancel");
+        ExpectPlay(!ReviewHistoryFile(attached,text=>{CloseResults();return true;})&&resultsLocked,"detached reload");
+        OpenResults(null);
+        ExpectPlay(!ReviewHistoryFile(attached,text=>{shelf.Toggle(key);return true;})&&resultsLocked,"changed preference review");
+        shelf.Toggle(key);
+        ExpectPlay(ReviewHistoryFile(attached,text=>true)&&!resultsLocked&&journal.Persistent&&
+            journal.Runs.Single().GameKey==external.Key&&journal.Runs.Single().ObservedBuild==null&&
+            PlayShelf.Load(Home).Pinned(key)&&saved.SequenceEqual(File.ReadAllBytes(path)),
+            "confirmed reload respects pins, build uncertainty and untouched disk");
+        var more=PerformanceJournalTests.Fixture(external.Key,1,1,223);
+        ExpectPlay(journal.Add(more,more.Point.At)&&SaveResults(true),"saving resumes against the reviewed copy");
+        var read=new PerformanceJournal();read.Load(Home);
+        ExpectPlay(read.Runs.Single().Count==2&&read.Runs.Single().GameKey==external.Key,"old summaries stay retired");
+        read.Save(Home,false);
+        var late=PerformanceJournalTests.Fixture(external.Key,1,2,221);
+        ExpectPlay(journal.Add(late,late.Point.At)&&!SaveResults(true)&&resultsLocked,"external opt-out protected");
+        ExpectPlay(ReviewHistoryFile(attached,text=>text.Contains("saving off"))&&!resultsLocked&&
+            !journal.Persistent&&!journal.Runs.Any()&&PlayShelf.Load(Home).Remember,"off reload leaves Play preference unchanged");
+        Console.WriteLine("PASS Sessions previews reload loss, cancels stale retention prompts and resumes only against the reviewed copy");
+    }
+    void ExercisePlayVisit(){
+        string screenshots=Environment.GetEnvironmentVariable("FRAMEDECK_PREVIEWS");
+        var target=games.Last();
+        target.Name="Zenith";
+        games[1].Name=target.Name;
+        string key=PlayShelf.Key(target);
+        homeOrder=1;homeStore="Steam";homeQuery="Example";homeOffset=PlayBatch;gridOnly=true;
+        PlayHome();LayoutForPlay(1240,804);
+        var find=ActionsIn(Get<StackPanel>("utilities")).Single(x=>AutomationProperties.GetName(x)=="Quick find");
+        var findContent=(StackPanel)find.Content;
+        ExpectPlay(AutomationProperties.GetAcceleratorKey(find)=="Ctrl+K"&&
+            findContent.Children[0].Visibility==Visibility.Collapsed&&findContent.Children[1].Visibility==Visibility.Visible&&
+            findContent.ActualWidth<=find.ActualWidth,"quick find label and shortcut fit on the full rail");
+        ExpectPlay(homeOffset==PlayBatch,"non-default prior page");
+        ShowGame(target,SetupTab);LayoutForPlay(1240,804);
+        Func<Button> library=()=>ActionsIn(heroSlot).Single(b=>AutomationProperties.GetName(b)=="Show in Play");
+        var button=library();
+        ExpectPlay(button.IsEnabled&&button.Focusable&&AutomationProperties.GetHelpText(button).Contains("without launching"),"library to Play link");
+        RenderCheck(view,screenshots,"Visit-Library",1240,804,1);
+        string build=target.Install.Build;
+        target.Install.Build="other";InvokeControl(button);target.Install.Build=build;
+        ExpectPlay(page==0&&visit==null,"late update refused");
+        ExpectPlay(Get<TextBlock>("notice").Text.Contains("no longer unique"),"explain blocked installation");
+        var duplicate=ExampleTitle(18);
+        games.Add(duplicate);InvokeControl(button);games.Remove(duplicate);
+        ExpectPlay(page==0&&visit==null,"duplicate install refused");
+        var pending=new LaunchCheck(page,target);
+        launchCheck=pending;InvokeControl(button);launchCheck=null;
+        ExpectPlay(page==0&&visit==null,"busy launch refused");
+        InvokeControl(button);LayoutForPlay(1240,804);
+        var prior=visit;
+        var back=HomeControl("Back to results");
+        ExpectPlay(page==PlayPage&&!resultsOpen&&prior!=null&&prior.Key==key&&
+            homeOffset==PlayBatch&&!gridOnly&&homeQuery==""&&homeStore==null&&
+            featured==key&&back!=null&&back.Focusable&&AutomationProperties.GetAcceleratorKey(back)=="Esc"&&
+            ContainsCopy(globalBody,"From Library")&&lastLaunch==default(DateTime),"specific game beyond the first page");
+        var rows=HomeItems(new List<PlayRow>());
+        var sorted=new PlayFilter().Find(rows,homeQuery,homeGroup,homeStore,homeOrder);
+        int slot=prior.Locate(this,sorted);
+        ExpectPlay(slot>=PlayBatch&&sorted[slot].Game==target&&HomeControl("Review "+sorted[slot].ActionName)!=null,
+            "same title, distinct installation in spotlight");
+        ExpectPlay(!Get<TextBlock>("notice").Text.Contains("no longer unique"),"successful retry retires only its warning");
+        RenderCheck(view,screenshots,"Visit-Play",1240,804,1);
+        InvokeControl(button);
+        ExpectPlay(visit==prior,"stale Library control");
+        InvokeControl(back);LayoutForPlay(940,560);
+        ExpectPlay(visit==null&&homeSearch.Text=="Example"&&homeStore=="Steam"&&homeOrder==1&&
+            homeOffset==PlayBatch&&gridOnly&&HomeControl("Back to results")==null,"previous search, filters, page and collapsed layout restored");
+        ExpectPlay(findContent.Children[0].Visibility==Visibility.Visible&&findContent.Children[1].Visibility==Visibility.Collapsed&&
+            findContent.Children[2].Visibility==Visibility.Collapsed,"compact quick find icon");
+        Console.WriteLine("PASS Show in Play opens only the selected installation, protects a busy launch and restores the prior filtered page");
+
+        var sample=PerformanceJournalTests.Fixture(key,0,0,225);
+        ExpectPlay(journal.Add(sample,sample.Point.At),"retained selection fixture");
+        OpenResults(key);LayoutForPlay(940,560);
+        var session=HomeControl("Show in Play");
+        ExpectPlay(session!=null&&session.Focusable&&session.TranslatePoint(new Point(session.ActualWidth,session.ActualHeight),view).X<=940,
+            "compact Sessions action fits");
+        ExpectPlay(sorted[slot].Installation.Contains("#2")&&ContainsCopy(globalBody,sorted[slot].ActionName),
+            "session identifies the same duplicate installation as Play");
+        RenderCheck(view,screenshots,"Visit-Sessions-150",940,560,1.5);
+        journal.Clear();InvokeControl(session);
+        ExpectPlay(resultsOpen&&visit==null,"removed history cannot navigate");
+        ExpectPlay(journal.Add(sample,sample.Point.At),"retained again");
+        OpenResults(key);LayoutForPlay(940,560);
+        InvokeControl(session);
+        ExpectPlay(resultsOpen&&visit==null,"detached session button");
+        Notify("Independent status");
+        InvokeControl(HomeControl("Show in Play"));LayoutForPlay(940,560);
+        ExpectPlay(Get<TextBlock>("notice").Text=="Independent status","visit preserves independent notices");
+        Notify("");
+        ExpectPlay(!resultsOpen&&visit!=null&&visit.Key==key&&ContainsCopy(globalBody,"From Sessions"),"session to matching Play item");
+        var active=visit;
+        InvokeControl(back);
+        ExpectPlay(visit==active,"old return button cannot dismiss the new visit");
+        ExpectPlay(HomeControl("View sessions for Zenith")!=null&&HomeControl("Compare sessions for Zenith")==null,
+            "one sample opens history without promising a comparison");
+        RenderCheck(view,screenshots,"Visit-Compact-150",940,560,1.5);
+        var fresh=ExampleTitle(18);fresh.Name=target.Name;
+        games=new List<Game>(games);games[games.Count-1]=fresh;
+        refreshHome();LayoutForPlay(940,560);
+        ExpectPlay(ContainsCopy(globalBody,"From Sessions")&&visit==active,"same installation survives refresh");
+        fresh.Install.Build="updated";refreshHome();LayoutForPlay(940,560);
+        ExpectPlay(ContainsCopy(globalBody,"Installation changed")&&!ActionsIn(globalBody).Any(b=>
+            AutomationProperties.GetName(b).StartsWith("Review Zenith"))&&lastLaunch==default(DateTime),
+            "changed build does not feature the other copy");
+        RestorePlayResults();
+        ExpectPlay(visit==null&&homeSearch.Text=="Example"&&homeOffset==PlayBatch,"keyboard return restores results");
+        ShowGame(fresh,SetupTab);LayoutForPlay(940,560);
+        InvokeControl(library());LayoutForPlay(940,560);
+        homeSearch.Text="Example 3";
+        ExpectPlay(visit==null&&homeQuery=="Example 3"&&featured==null&&homeOffset==0,"new search takes precedence");
+        Console.WriteLine("PASS Sessions to Play holds stale controls, survives matching refresh and withdraws a changed installation");
+    }
+    void ExerciseReopen(){
+        LayoutForPlay(1240,804);
+        homeSearch.Text="Example 2";
+        LayoutForPlay(1240,804);
+        var searchBox=homeSearch;
+        var original=refreshHome;
+        var command=HomeControl("Show Example 2");
+        ExpectPlay(searchBox!=null&&original!=null&&command!=null,"reopen fixture initialized");
+        for(int i=0;i<12;i++)OpenTrayPlay();
+        ExpectPlay(homeSearch==searchBox&&refreshHome==original&&HomeControl("Show Example 2")==command&&
+            homeSearch.Text=="Example 2"&&lastLaunch==default(DateTime),"Play tray requests preserve controls, query and action");
+        OpenResults(null);OpenTrayPlay();
+        ExpectPlay(page==PlayPage&&!resultsOpen&&homeSearch.Text=="Example 2","tray Play exits history with the current query");
+        Navigate(0);
+        var current=Selected;
+        var first=games[0];var game=games[1];game.HasEncore=true;
+        var probe=new LibraryFollow(games,current,section);
+        ExpectPlay(probe.Any,"eligible status check");
+        int inspected=0;
+        probe.Read(copy=>{inspected++;return copy.Exe==game.Exe&&copy!=game&&copy.Dir==game.Dir;});
+        ExpectPlay(inspected>0&&probe.Resolve(games,current,section)==game&&
+            probe.Resolve(new List<Game>(games),current,section)==null&&probe.Resolve(games,current,section+1)==null&&
+            probe.Resolve(games,current==game?first:game,section)==null,"late profile follows only the original view and selection");
+        string path=game.Exe;
+        game.Exe=game.Dir+@"\Moved.exe";
+        ExpectPlay(probe.Resolve(games,current,section)==null,"new renderer invalidates background match");
+        game.Exe=path;
+        following=probe;
+        search.Text="Example";
+        ExpectPlay(probe.Cancelled&&probe.Resolve(games,current,section)==null,"typing withdraws follow before a stale result");
+        var cancelled=new LibraryFollow(games,current,section);
+        following=cancelled;
+        OpenTrayPlay();
+        int afterCancel=0;
+        cancelled.Read(copy=>{afterCancel++;return true;});
+        ExpectPlay(afterCancel==0&&cancelled.Cancelled&&page==PlayPage&&homeSearch.Text=="Example 2"&&lastLaunch==default(DateTime),
+            "tray navigation cancels pending work without launching");
+        following=null;
+        Console.WriteLine("PASS Tray Play reuses 12 requests without replacing search or cards and holds stale Library activity");
+        long hz=System.Diagnostics.Stopwatch.Frequency;
+        var result=PlayReopen.Finish(true,false,true,hz,hz+hz/10,hz+hz/2,hz*2);
+        ExpectPlay(result!=null&&result.Queue>=99&&result.Queue<=100&&result.Restore+result.Queue==500&&
+            result.Ready==1000&&result.Surface=="Prepared view"&&result.Limits.Contains("Shortcut startup"),
+            "resident activation boundaries");
+        ExpectPlay(PlayReopen.Finish(true,false,true,hz,0,hz,hz)==null&&
+            PlayReopen.Finish(false,true,true,hz,hz,hz,hz)==null&&PlayReopen.Finish(false,false,false,hz,hz,hz,hz*122)==null,
+            "reversed, impossible and suspended activation timings withheld");
+        var report=new ScanRun();
+        report.Finish(null,new List<string>());
+        report.Reopen=PlayReopen.Finish(false,false,false,hz,hz,hz+hz/50,hz+hz/20);
+        using(var dlg=new ScanDetailsDialog(report)){
+            ExpectPlay(ContainsCopy(dlg.Root,"Last Play activation")&&ContainsCopy(dlg.Root,"to search")&&
+                ContainsCopy(dlg.Root,"resident app")&&!report.HasStartup,"activation stays separate from desktop startup");
+            RenderCheck(dlg.Root,Environment.GetEnvironmentVariable("FRAMEDECK_PREVIEWS"),"Play-Reopen-150",690,730,1.5);
+        }
+        Console.WriteLine("PASS Resident wake and tray timing exclude startup, distinguish queue and restore, reject incomplete timestamps");
+    }
     internal static void TestPlay(){
         // The nested switch/recovery fixture also creates sibling backups.
         // Long AppContainer temp prefixes can exhaust .NET Framework MAX_PATH.
@@ -2691,6 +3842,11 @@ partial class Deck {
         try{
             Hardware.Current=Hardware.Classify("NVIDIA GeForce RTX 3080");RuntimeSet.Home=home;
             PreviewIndexTests(home);GuidanceTests(home);IdentityTests(home);EvidenceTests();LaunchTests();ScopeTests();
+            PreferenceTests(home);
+            using(var deck=new Deck(Directory.CreateDirectory(Path.Combine(home,"PreferenceUI")).FullName,true))
+                deck.ExercisePreferenceConflict();
+            using(var deck=new Deck(Directory.CreateDirectory(Path.Combine(home,"ReloadUI")).FullName,true))
+                deck.ExerciseReloadHistory();
             using(var deck=new Deck(home,true)){deck.ExerciseDisplayKeys();deck.CoverTests();deck.HoldTests();}
             ExerciseSearchVariants();ExercisePlayFilter();ExercisePlayKeys();
             using(var deck=new Deck(home,true))deck.ExerciseHealth();
@@ -2698,11 +3854,14 @@ partial class Deck {
             using(var deck=new Deck(home,true))deck.ExerciseQueue();
             using(var deck=new Deck(home,true))deck.ExerciseOffers();
             using(var deck=new Deck(home,true))deck.ExerciseFinderSelection();
+            using(var deck=new Deck(home,true))deck.ExerciseReopen();
             using(var deck=new Deck(home,true))deck.ExerciseTitleRanking();
             using(var deck=new Deck(home,true))deck.ExerciseInstallations();
             using(var deck=new Deck(home,true))deck.ExerciseFinderCache();
+            using(var deck=new Deck(home,true))deck.ExercisePickerRefresh();
             using(var deck=new Deck(home,true))deck.ExerciseEarlyFinder();
             using(var deck=new Deck(home,true))deck.ExerciseRescan();
+        using(var deck=new Deck(home,true))deck.ExercisePlayVisit();
             using(var deck=new Deck(home,true))deck.ExerciseFourSummary();
             using(var deck=new Deck(home,true))deck.ExerciseEditionTargets();
             using(var deck=new Deck(Directory.CreateDirectory(Path.Combine(home,"choice-fixture")).FullName,true))deck.ExerciseLibraryChoice();
@@ -2715,6 +3874,8 @@ partial class Deck {
             using(var deck=new Deck(home,true))deck.ExerciseStreamPanel();
             using(var deck=new Deck(home,true))deck.ExerciseWatchContinuity();
             using(var deck=new Deck(home,true))deck.ExerciseEvidence();
+            using(var deck=new Deck(home,true))deck.ExerciseSessionBrowser();
+            using(var deck=new Deck(home,true))deck.ExerciseReadingConflict();
             using(var deck=new Deck(home,true))deck.ExerciseRefresh();
             using(var deck=new Deck(home,true))deck.ExerciseAppSearch();
             using(var deck=new Deck(home,true))deck.ExercisePlayReadings();

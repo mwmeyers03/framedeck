@@ -83,7 +83,8 @@ static class GameFrameSettings {
         if(restore!=File.Exists(backup))return false;
         byte[] before=Bytes(path);
         string input=Read(before);
-        string result=Edit(input,target,restore?Read(Bytes(backup)):null);
+        byte[] prior=restore?Bytes(backup):null;
+        string result=Edit(input,target,restore?Read(prior):null);
         if(input==result)return false;
         if(!restore&&Game.Exists(backup))return false;
         string tmp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
@@ -92,7 +93,7 @@ static class GameFrameSettings {
             using(var stream=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write))
             using(var writer=new StreamWriter(stream,new UTF8Encoding(bom,true)))writer.Write(result);
             recheck();
-            if(!before.SequenceEqual(Bytes(path))||!restore&&Game.Exists(backup))throw new IOException("Settings changed. Retry after exit.");
+            if(!before.SequenceEqual(Bytes(path))||(restore?!prior.SequenceEqual(Bytes(backup)):Game.Exists(backup)))throw new IOException("Settings changed. Retry after exit.");
             File.Replace(tmp,path,restore?tmp+".bak":backup);
             if(Read(Bytes(path))!=result)throw new IOException("Could not verify the graphics setting. Check the saved backup.");
             if(restore)File.Move(backup,backup+"."+Guid.NewGuid().ToString("N"));
@@ -120,6 +121,14 @@ static class GameFrameSettings {
             return other!=null&&Undo==other.Undo&&Request==other.Request&&Held==other.Held&&
                 State==other.State&&Text==other.Text&&Binding==other.Binding&&File==other.File&&ReaderIssue==other.ReaderIssue&&
                 Inputs.SequenceEqual(other.Inputs,StringComparer.OrdinalIgnoreCase);
+        }
+        // Actions can stay the same after an unrelated edit. Evidence tied to
+        // an earlier input must still be invalidated.
+        internal bool SameSnapshot(Preference other) {
+            return Same(other) && Fingerprint==other.Fingerprint;
+        }
+        internal void RequireSnapshot(Preference other) {
+            if(!SameSnapshot(other))throw new IOException("Settings changed during refresh. Check again before using this result.");
         }
     }
     internal static Preference Capture(Game g){
@@ -167,7 +176,7 @@ static class GameFrameSettings {
             return DescribeSwitch(g,entry,snapshot);
         }
         snapshot.File=ControlFile;
-        if(!File.Exists(ControlFile)){
+        if(!new SettingsPathProbe().FilePresent(ControlFile)){
             snapshot.State=FgSetting.WaitingFile;
             return "Waiting for the game's first graphics settings file.";
         }
@@ -215,7 +224,7 @@ static class GameFrameSettings {
                 return State(entry,GraphicsSwitch.Pending(entry,g.AppId),g.AppId);
             }catch(GraphicsSwitch.SettingsConflict){return FgSetting.Conflict;}
         }
-        if(!File.Exists(ControlFile))return FgSetting.WaitingFile;
+        if(!new SettingsPathProbe().FilePresent(ControlFile))return FgSetting.WaitingFile;
         var mode=ControlMode(Read(Bytes(ControlFile)));
         return mode=="1"?FgSetting.Saved:mode=="0"&&BackupRate()==0?FgSetting.Ready:FgSetting.Preserved;
     }
@@ -269,14 +278,14 @@ static class GameFrameSettings {
             return status;
         }catch(Exception ex){if(Game.DiskFault(ex))throw;retry=true;return "Graphics settings unchanged or need review. "+ex.Message;}
     }
-    internal static void RequireExternalClear(Game g){
+    internal static void RequireExternalClear(Game g,int budget=Int32.MaxValue){
         if(!Known(g))return;
         if(Control(g)){
-            if(!File.Exists(ControlFile))return;
+            if(!new SettingsPathProbe().FilePresent(ControlFile))return;
             string input=Read(Bytes(ControlFile));
             if(Value(input,"m_eDLSSFGMode")=="0"&&Value(input,"m_eFSRFGMode")=="0")return;
         }else{
-            var entry=GraphicsSwitch.Find(g);
+            var entry=GraphicsSwitch.Find(g,GraphicsSwitch.PlayerFiles(g,budget).ToArray());
             if(!entry.GeneratorRisk)return;
             if(entry.Conflict)throw new IOException(entry.Problem);
             if(GraphicsSwitch.CanRestore(entry,g.AppId))
@@ -286,23 +295,148 @@ static class GameFrameSettings {
     }
     // A settings-only rollback is available even after a GPU change. Leave
     // existing generator choices intact and pause before changing the file.
-    internal static string Undo(Game g,string home){
-        if(!Known(g))throw new IOException("Rescan this game before restoring settings.");
-        Check(g,true,null);
-        var entry=Control(g)?null:GraphicsSwitch.Find(g);
-        int rate=entry==null?BackupRate():0;
-        if(entry!=null?!GraphicsSwitch.CanRestore(entry,g.AppId):rate==0||!File.Exists(ControlFile))
-            throw new IOException("No matching FrameDeck edit remains. Settings preserved.");
-        AutoInstall.HoldGraphics(home,g,true);
-        try{
-            if(entry==null?Apply(g,rate,true):Change(g,entry,true,null))
-                return "Previous DLSS FG setting restored. Automatic setting edits are paused for this game.";
-            return "Your current setting was preserved. Automatic DLSS FG edits are paused for this game.";
-        }catch(Exception ex){
-            if(Game.DiskFault(ex))throw;
-            throw new IOException("DLSS FG edits are paused. Check the saved setting. "+ex.Message,ex);
-        }
+    static string ControlRestoreDetail(int rate,out string receipt){
+        if(rate==0||rate!=BackupRate())throw new IOException("No matching FrameDeck edit remains. Settings preserved.");
+        string backup=ControlFile+".FrameDeck-DLSS-"+rate+".bak";
+        byte[] current=Bytes(ControlFile),prior=Bytes(backup);
+        string text=Read(current),after=Edit(text,rate,Read(prior));
+        const string target="m_fDLSSFGTargetFrameRate";
+        if(after==text||!Regex.IsMatch(Value(after,target),@"\A[0-9]+(?:\.[0-9]+)?\z"))
+            throw new IOException("The saved graphics values cannot be restored safely.");
+        receipt=TrialOutput.Digest(ControlFile,SettingsSweep.Identity(ControlFile),Convert.ToBase64String(current),
+            backup,SettingsSweep.Identity(backup),Convert.ToBase64String(prior));
+        return "m_eDLSSFGMode   1 → 0\n"+target+"   "+Value(text,target)+" → "+Value(after,target);
     }
+    static void RequireReviewTarget(Game game,string build,string exe){
+        if(!Known(game)||game.Install.Key!=build||String.IsNullOrWhiteSpace(game.Install.Build)||
+            !String.Equals(game.Install.Root,game.Root,StringComparison.OrdinalIgnoreCase)||game.Info.DuplicateRecord||
+            game.Exe!=exe||InstallWatch.ActiveGame(new[]{game}))
+            throw new IOException("The installation changed or the game is running. Close it and rescan.");
+        Check(game,true,null);
+    }
+    internal sealed class ResumeReview:IDisposable {
+        readonly Game game;
+        readonly string home,build,exe;
+        readonly AutoInstall.GraphicsPauseReview pause;
+        readonly AutoInstall.ReviewedChoice choice;
+        readonly Preference current;
+        readonly string settingIdentity;
+        static string SettingIdentity(Preference state){
+            if(state.State==FgSetting.Conflict||state.State==FgSetting.Unsupported||!String.IsNullOrEmpty(state.ReaderIssue))
+                throw new IOException("The graphics setting could not be verified. Resolve the conflict or access issue before removing the pause.");
+            return state.State==FgSetting.WaitingFile||String.IsNullOrEmpty(state.File)?null:SettingsSweep.Identity(state.File);
+        }
+        readonly bool automatic;
+        internal readonly RendererReceipt Renderer;
+        internal readonly string Description;
+        const string Changed="The pause, game or setup changed. Refresh Game setup and review the pause again.";
+        internal ResumeReview(Game g,string folder,bool dialog=true){
+            if(!Known(g)||folder!=RuntimeSet.Home)throw new IOException(Changed);
+            game=g;home=folder;build=g.Install.Key;exe=g.Exe;
+            RequireReviewTarget(game,build,exe);
+            pause=new AutoInstall.GraphicsPauseReview(home,g);
+            if(!pause.Held)throw new IOException(Changed);
+            choice=new AutoInstall.ReviewedChoice(home,g,exe);
+            current=Capture(g);
+            if(!current.Held)throw new IOException(Changed);
+            settingIdentity=SettingIdentity(current);
+            automatic=Automatic(home);
+            string effect=choice.Value==ScalingChoice.PreferGame?
+                "In-game controls stay manual. Use Enable DLSS FG for a one-time change.":
+                choice.Value!=ScalingChoice.Auto?"Your other setup preference stays in effect.":
+                automatic?"Game watch can edit supported settings after the game closes if this game is included.":
+                "Automatic graphics edits are off. This removes the game pause for any future checks.";
+            Description=g.Name+"\n"+exe+"\n\nDLSS FG edits for this game    Remove pause\n"+
+                effect+"\n\nOnly the pause is removed. This action leaves game settings, backups, generator choice and scaling profiles in place.";
+            Renderer=new RendererReceipt(exe,SettingsSweep.Identity(exe),dialog);
+        }
+        internal void Apply(){
+            using(Renderer.Require()){
+                if(home!=RuntimeSet.Home||automatic!=Automatic(home))throw new IOException(Changed);
+                RequireReviewTarget(game,build,exe);
+                var latest=Capture(game);
+                current.RequireSnapshot(latest);
+                if(SettingIdentity(latest)!=settingIdentity||InstallWatch.ActiveGame(new[]{game}))throw new IOException(Changed);
+                choice.Require(choice.FileName);
+                pause.Set(home,game,false);
+            }
+        }
+        public void Dispose(){Renderer.Dispose();}
+    }
+    internal sealed class UndoReview:IDisposable {
+        readonly Game game;
+        readonly string home,build,exe,receipt;
+        readonly AutoInstall.GraphicsPauseReview pause;
+        readonly int rate;
+        readonly GraphicsSwitch.MatchFile entry;
+        readonly AutoInstall.ReviewedChoice choice;
+        internal readonly RendererReceipt Renderer;
+        internal readonly string Description;
+        const string Changed="The game, settings or backup changed. Review undo again.";
+        internal UndoReview(Game g,string folder,bool dialog=true,bool fromSession=false){
+            if(!Known(g))throw new IOException("Rescan this game before restoring settings.");
+            game=g;home=folder;build=g.Install.Key;exe=g.Exe;
+            CheckCurrent();
+            choice=new AutoInstall.ReviewedChoice(home,g,exe);
+            pause=new AutoInstall.GraphicsPauseReview(home,g);
+            bool paused=pause.Held;
+            if(fromSession&&(paused||choice.Value!=ScalingChoice.Auto))
+                throw new IOException("A manual choice or pause is active. Review the current setting in Setup.");
+            entry=Control(g)?null:GraphicsSwitch.Find(g);
+            rate=entry==null?BackupRate():0;
+            string detail=entry==null?ControlRestoreDetail(rate,out receipt):GraphicsSwitch.RestoreDetail(entry,g.AppId,out receipt);
+            Description=Describe(g.Name,exe,entry==null?ControlFile:entry.Path,detail,paused);
+            Renderer=new RendererReceipt(exe,SettingsSweep.Identity(exe),dialog);
+        }
+        internal static string Describe(string title,string executable,string file,string detail,bool held){
+            return title+"\n"+executable+"\n\nGame settings\n"+file+"\n"+detail+
+                "\n\nAutomatic edits to this switch   "+(held?"Stay paused":"Pause for this game")+
+                "\nOther graphics values, mods and scaling profiles stay as they are. Backup files are archived."+
+                "\nIf saving stops after the pause, the pause stays on. Use Allow edits in Setup to resume.";
+        }
+        void CheckCurrent(){RequireReviewTarget(game,build,exe);}
+        void CheckFiles(){
+            choice.Require(choice.FileName);
+            string current;
+            if(entry==null)ControlRestoreDetail(rate,out current);
+            else GraphicsSwitch.RestoreDetail(entry,game.AppId,out current);
+            if(current!=receipt)throw new IOException(Changed);
+        }
+        internal string Apply(){
+            using(Renderer.Require()){
+                CheckCurrent();
+                if(entry!=null){
+                    var now=GraphicsSwitch.Find(game);
+                    RequireSame(entry,now);
+                    if(!entry.Inputs.SequenceEqual(now.Inputs,StringComparer.OrdinalIgnoreCase)||entry.ReaderIssue!=now.ReaderIssue)
+                        throw new IOException(Changed);
+                }
+                CheckFiles();
+                pause.Set(home,game,true);
+                try{
+                    Action verify=delegate{
+                        if(!Known(game)||game.Install.Key!=build||game.Exe!=exe||InstallWatch.ActiveGame(new[]{game}))
+                            throw new IOException(Changed);
+                        using(Renderer.Require())CheckFiles();
+                    pause.RequirePause(home,game);
+                    };
+                    bool restored=entry==null?GameFrameSettings.Apply(game,rate,true,null,verify):
+                        Change(game,entry,true,null,false,null,verify);
+                    return restored?"Previous DLSS FG setting restored. Automatic setting edits are paused for this game.":
+                        "Your current setting was preserved. Automatic DLSS FG edits are paused for this game.";
+                }catch(Exception ex){
+                    if(Game.DiskFault(ex))throw;
+                    throw new IOException("Check the graphics pause and saved setting. "+ex.Message,ex);
+                }
+            }
+        }
+        public void Dispose(){Renderer.Dispose();}
+    }
+#if FRAMEDECK_TEST
+    internal static string Undo(Game g,string home){
+        using(var review=new UndoReview(g,home,false))return review.Apply();
+    }
+#endif
     // Check before pausing Lossless Scaling. If removing an added setting,
     // carry the expected post-undo layout and default through the whole switch.
     internal static GraphicsSwitch.MatchFile PreviewFallback(Game g){
@@ -386,10 +520,16 @@ static class GameFrameSettings {
     static bool Change(Game g,GraphicsSwitch.MatchFile entry,bool restore,string autoHome,bool fallback=false,GraphicsSwitch.MatchFile plan=null,Action verifyChoice=null){
         return GraphicsSwitch.Write(entry,g.AppId,restore,delegate{
             Check(g,restore,autoHome);
-            if(verifyChoice!=null)verifyChoice();
+            if(!restore&&verifyChoice!=null)verifyChoice();
             var current=GraphicsSwitch.Find(g);
             RequireSame(entry,current);
             if(fallback)RequirePlan(plan,GraphicsSwitch.RequireDeclaredOff(g,current));
+            if(restore&&verifyChoice!=null){
+                if(entry.ReaderIssue!=current.ReaderIssue||entry.Inputs==null||current.Inputs==null||
+                    !entry.Inputs.SequenceEqual(current.Inputs,StringComparer.OrdinalIgnoreCase))
+                    throw new IOException("The game settings search changed. Review undo again.");
+                verifyChoice();
+            }
         });
     }
     internal static void RequireSame(GraphicsSwitch.MatchFile entry,GraphicsSwitch.MatchFile current){

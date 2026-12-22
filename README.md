@@ -12,6 +12,44 @@ A Windows game library, graphics compatibility and performance helper. Runs loca
 
 Keep **FrameDeck.exe** in one permanent folder and point shortcuts there. Exit FrameDeck from its tray menu before replacing that file. Windows may warn about an unsigned download. Verify the release hash before opening it. FrameDeck does not download or run updates in the background.
 
+## FrameDeck 2.6.0
+
+### Review a game before you change it
+
+- **Play and Setup health** separate LSFG rules linked to a game from profiles that still need a manual check. Choose a group in Coverage to see the games. A profile or target cannot confirm capture or generated frames. Native NVIDIA DLSS FG needs a supported game switch and hardware. Lossless Scaling uses an optical-flow fallback.
+- **Launch checks** hold conflicting store registrations and recheck the selected installation before dispatch. If two stores claim the same folder, confirm their install locations and rescan. A cached listing is never launch authorization.
+- **Scan details** shows the slowest folder check and time spent waiting for each launcher index. When both drive groups have folder timings, compare the system drive with other drives. Their checks can overlap. A repeat scan can start one long local check earlier if the previous scan showed that group finishing later.
+- **Sessions** compares compatible runs side by side. Review which build a sample belongs to and what the counters measured. Frame time, displayed output, generated frames and input latency are different quantities.
+- **Safer changes** recheck the renderer and previously reviewed files before applying supported changes. If Play preferences change or become unreadable, history pauses. Choose **Reload preferences** to read the current pins and choice. A recoverable interrupted save keeps history off until you choose otherwise.
+- **Incomplete scans** now distinguish missing, linked, offline and inaccessible folders when the cause is known. Review the affected games in Play or Setup health. After correcting the problem, choose **Rescan (F5)** from the partial report. This repeats the ordinary library scan using your existing automatic setup preferences.
+- **Compare starts** in Scan details separates the first available controls from the full Play callback and cover loading. Compare similar starts with the same library size and scan status. These timings cannot tell you when a game finished launching.
+- **Manage libraries** keeps exclusions for disconnected drives. Clear **Save drive choices on this PC** for a one-time scan that leaves your saved choices intact. Auto setup rechecks the reviewed settings before saving.
+- **Timing checks** reject drifting frame timestamps and repeated samples. If you lose focus, the dashboard can show the last focused reading. Play waits for a new focused sample. A software presentation rate cannot establish generated FPS or display output.
+
+### Return to a game and check the evidence
+
+- **Show in Play** takes you from the library to the selected installation. Reopening an already loaded Play page from the tray keeps your search and game cards.
+- **Scan details** separates reopening Play from a new startup. If the last cover takes a while, you can see how long it waited for the worker, lookup and decoding, and delivery to the interface. The times cover work inside FrameDeck and exclude screen presentation.
+- **Launch checks** recheck recognized in-game settings and competing generators before starting a game with a matched automatic optical-flow rule. If the check stops a launch, review the in-game setting and Lossless Scaling rule, then press **F5**. Missing files and unreadable locations need different attention.
+- **Sessions** shows when FrameDeck last checked the foreground game and when it last accepted a sample. A changed history file pauses saving. Choose **Review file** to compare the counts before reloading. Reopen a report preview if its source changed.
+- **Renderer readings** expire independently of the next poll. For a log without a reliable sample timestamp, the check time tells you when FrameDeck read it. A fresh check alone cannot establish current output.
+
+If FrameDeck reports an interrupted settings save, close the app. Keep both the settings file and its pending copy. Review the choices in both before restoring a file. Recheck Auto setup, Game watch and the selected drives after recovery. Rolling back the executable does not undo preference changes.
+
+### Find a launch and investigate a delay
+
+1. In **Play**, choose **Last launch timing** within five minutes of a launch request. Look for time spent checking the installation, waiting for Play or handing the request to Windows. A launcher can open before you select a game. FrameDeck reports game and helper activity only when it can link those events to the request.
+2. In **Sessions**, press **Ctrl+F** and enter a title, store, installation number or local date (YYYY-MM-DD). Use **Comparable** to find runs with an earlier match. Clear the search to return to the full list. Short runs, excluded readings and unlinked records have separate filters.
+3. If two frame generators appear to be active, open **Output check** from the game card. Check the in-game switch and the scaling profile before keeping one generator. FrameDeck withdraws conflicting rates from comparisons and reports. A launch request, helper window or presentation rate alone cannot prove generated frames.
+
+**While loading**, use **Ctrl+F** to search. A cached or incoming title fills the search field. Only **Check & play** starts a fresh launch check. For Steam, FrameDeck checks the chosen library for games sharing the same folder and checks other selected libraries for the same Steam ID. If a move is in progress, let Steam finish, check Storage in Steam and press **F5**. Press **Esc** to cancel a pending check before dispatch. A request already sent to a launcher cannot be recalled.
+
+**Output check** can preview a local text report. When the current sample matches the game and route, the preview can show software render and presentation rates, frame times and long intervals. It identifies separate or uncertain sampling windows and leaves generated FPS, display output and latency unknown without a suitable measurement.
+
+**Game setup** previews what resuming automatic graphics checks will allow. Removing a pause leaves the game settings and shared scaling profile untouched. For a proposed automatic generator change, FrameDeck checks the chosen executable again before writing. An executable over 128 MiB needs manual review on this path. If a switch fails and the old rule cannot be restored safely, check Game setup and the current scaling profile before enabling one generator.
+
+Keep your existing settings and shortcuts. Resolve interrupted history or preference saves before downgrading. An earlier release may rebuild the cached library preview. [Rolling back the executable](#update-or-roll-back-in-the-same-folder) does not undo settings changes.
+
 ## FrameDeck 2.5.1
 
 ### Check the right installation
@@ -73,7 +111,7 @@ Play, Library and Health distinguish Encore installations from verified saved FG
 
 **Settings → General → Background only for Lossless Scaling** is on by default. Matching games still request automatic FG with **Start Lossless Scaling with games** enabled. FrameDeck uses the installed Steam helper’s verified minimized command. If it cannot verify a quiet start it leaves the helper closed. Use the LSFG button or tray menu for a manual request. The helper may briefly show its window before minimizing. Leave it in the tray to avoid repeated starts. FrameDeck does not force-hide windows or override an explicit open. A running process cannot confirm capture or generated FPS.
 
-The same default applies to **Open Lossless Scaling with FrameDeck**, which remains a separate opt-in. **Auto LSFG for all games** manages profiles independently. FrameDeck defers profile maintenance if it cannot safely restart an open helper in the background. To allow a Steam window fallback, turn off background only and confirm. FrameDeck leaves the helper’s own Windows startup and tray settings unchanged.
+The same default applies to **Open Lossless Scaling with FrameDeck**, which remains a separate opt-in. **Auto LSFG for all games** manages profiles independently. Profile edits wait while the helper is open or starting. FrameDeck leaves existing sessions alone. To allow a Steam window fallback, turn off background only and confirm. FrameDeck leaves the helper’s own Windows startup and tray settings unchanged.
 
 ### Release identity · Review build 148
 
@@ -553,6 +591,16 @@ Open **Health** in the header or **Setup health** in the tray. Search by game, s
 
 ![FrameDeck Setup health with simulated library data](health-preview.png)
 
+## Update or roll back in the same folder
+
+Exit FrameDeck from its tray menu and finish any game session before changing files. Run the local `Install-FrameDeck.ps1` with PowerShell in your desktop user session. Use SHA-256 digests from the release and your verified installation records. A digest taken only from an unexpected file cannot establish its origin.
+
+- **Upgrade** with `-Folder $app -Source $candidate -Sha256 $newHash -PreviousSha256 $currentHash -BackupSha256 $olderHash`. Here `$app` is the existing application directory and `$candidate` is the reviewed executable elsewhere. Omit the backup digest only when no backup exists. The former executable becomes `FrameDeck.previous`.
+- **Roll back** with `-Rollback -Folder $app -Sha256 $previousHash -PreviousSha256 $currentHash`. The first digest identifies the older release you want to restore. The second identifies the current executable. The displaced version becomes the backup. Normal upgrades refuse downgrades.
+- **Recover a stopped move** only after checking the files. When the executable is missing, the old executable should be at `FrameDeck.previous`. If only the backup moved, the executable should still be in place. Use `-Recover -Folder $app -Sha256 $originalHash` and include `-BackupSha256 $originalBackupHash` when `FrameDeck.previous.pending` holds the original backup. If all three files exist after a completed move, verify each digest first. Use `-Recover -Folder $app -Sha256 $installedHash -BackupSha256 $previousHash -RetiredSha256 $pendingHash` only to retire that exact pending file.
+
+The installer locks individual files and moves them without overwriting occupied destinations. Multiple moves leave a brief interval when the executable may be absent. An interruption can leave a staging file. Preserve unexpected files for review. No command launches the game or app, downloads a release or rolls back user data. Finish any pending session history recovery in the newer version before reverting to an older reader.
+
 ## Build
 
 Download the source ZIP from GitHub, extract it, and run **build.cmd** on 64-bit Windows with .NET Framework 4.x. Open **FrameDeck.exe** as a standard user. The build uses Windows' Framework C# compiler. No third-party binary or mod is included.
@@ -754,7 +802,7 @@ Press **Ctrl+K** and search for **Shared games**, or open **Settings → Librari
 - FrameDeck compares filters with the current library scan. It leaves paths outside the scan intact, including excluded drives. Use **Open Lossless Scaling** to review those paths.
 - To undo a per-game target override, choose **Shared** with the group's FPS target and save. Settings such as the FPS counter and scaling type are preserved. The game rejoins automatically when all options match.
 - External scaling excludes known anti-cheat services and files inside their component folders. A separate game executable can still use a window profile where permitted.
-- Custom wildcard filters and disabled rules stay under your control. FrameDeck defers restarting Lossless Scaling if a filter could match a running program or a window title it cannot verify. Exit the helper from its tray when finished to allow edits.
+- Custom wildcard filters and disabled rules stay under your control. FrameDeck leaves Lossless Scaling running. Exit it from the tray when convenient, then rescan to retry pending profile edits. Exit the helper from its tray when finished to allow edits.
 - **Use LSFG** previews the new rule before removing Encore and repeats the check after Lossless Scaling exits. Conflicting or read-only settings stop the switch. If a later change prevents confirmation, FrameDeck shows the backup location and leaves Encore off.
 - A saved rule can still work while automatic setup is paused. Open Lossless Scaling directly to keep that choice. **Resume auto** allows FrameDeck to select a generator again.
 
@@ -785,7 +833,7 @@ With **Auto LSFG for all games** and **Start Lossless Scaling with games** on, F
 
 The new option defaults to off. It adds a full-path Auto Scale rule for each verified renderer that needs external generation. Adaptive targets the primary display’s refresh rate, including 240 FPS on a 240 Hz display. DLSS upscaling alone does not provide frame generation. On RTX 30, a game that ships DLSS-G files can still need an external fallback. On RTX 40 and 50, FrameDeck prioritizes native DLSS-G where detected.
 
-Online games can receive external profiles. For protected games, Lossless Scaling matches the game window itself. FrameDeck avoids installing mods and keeps these games out of renderer learning. Existing profiles, global Auto Scale, conflicting generators, unknown loaders, manual exclusions, incomplete installs and ambiguous launchers can prevent new rules. When settings change, FrameDeck saves a backup next to the settings file and verifies the new rules. Lossless Scaling may close and reopen while games are idle.
+Online games can receive external profiles. For protected games, Lossless Scaling matches the game window itself. FrameDeck avoids installing mods and keeps these games out of renderer learning. Existing profiles, global Auto Scale, conflicting generators, unknown loaders, manual exclusions, incomplete installs and ambiguous launchers can prevent new rules. When settings change, FrameDeck saves a backup next to the settings file and verifies the new rules. Profile edits wait for Lossless Scaling to exit.
 
 **Auto Scale** means the rule is saved. Check the Lossless Scaling overlay in borderless or windowed gameplay to verify actual generated FPS. Leave other frame generators off and follow publisher rules. Turning the option off stops this automatic setup and leaves saved profiles in place. Removing a profile in FrameDeck pauses automatic setup for that game.
 
@@ -1099,7 +1147,7 @@ Enable **Auto setup** once with the trusted Encore ZIP. A manual **Rescan** appl
 
 * **Encore Dynamic** takes priority for verified offline games with an eligible DLSS-G and Streamline pair. An existing managed LSFG rule can be retired during this switch. Enable DLSS Frame Generation in game and leave Smooth Motion off. Check **Performance** during play for activation, render input, display output, multiplier and estimated FPS. A lower input resolution is normal with upscaling. Neural Rendering is a separate, optional effect.
 * **Runtime upgrade** checks installed components across eligible titles on watched drives. FrameDeck downloads the [NVIDIA Streamline 2.14.16 SDK](https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16) from GitHub if missing, checks archive and DLL hashes, saves the originals in `%LOCALAPPDATA%\FrameDeck\RuntimeBackups` and replaces the matched set. This is experimental. A file match cannot guarantee gameplay compatibility. Keep the backup. Close the game and select **Restore originals** before updating, verifying files or uninstalling the game. Recovery refuses to overwrite unrelated changes. DLL swaps cannot add missing game integration.
-* **LSFG Adaptive** uses a separate full-path profile when the rendering executable is unambiguous and no conflicting generator is detected. Protected games require the external-only option or an explicit profile. Requires Lossless Scaling with saved settings. Auto setup may ask the running utility to exit normally and restart it to load changes. Turn off in-game generation for these profiles. Keep Lossless Scaling running and play windowed or borderless where external capture is permitted.
+* **LSFG Adaptive** uses a separate full-path profile when the rendering executable is unambiguous and no conflicting generator is detected. Protected games require the external-only option or an explicit profile. Requires Lossless Scaling with saved settings. Auto setup leaves the running utility alone. Exit it from the tray before editing profiles. Turn off in-game generation for these profiles. Keep Lossless Scaling running and play windowed or borderless where external capture is permitted.
 * **Skip or keep** covers excluded drives, uncertain installations, existing SM86 installations and custom profiles. Automatic game modifications require offline evidence. LSFG works externally and has separate compatibility requirements. For an installed Encore title that fails in play, exit the game and choose **LSFG Adaptive** to switch on eligible setups. FrameDeck does not infer failure from a temporary menu state. **Resume auto** clears a manual pause and rescans. A settings or profile backup is local to the computer.
 
 ## Library status

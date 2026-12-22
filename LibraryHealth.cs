@@ -12,7 +12,7 @@ using System.Windows.Media;
 enum SetupGroup { Review, Play, Configured, Other }
 
 // Presentation copy can change without changing which actions qualify.
-enum SetupFinding { None, Stale, Pending, Unreadable, Conflict, CheckInGame, SwitchOff, Unverified }
+enum SetupFinding { None, Stale, Pending, Unreadable, Conflict, CheckInGame, SwitchOff, ProfileDeferred, Unverified, StoreChanged, StoreConflict, AutomaticHold,RecoveryHeld }
 
 sealed class SetupResult {
     internal readonly SetupFinding Finding;
@@ -21,7 +21,21 @@ sealed class SetupResult {
     internal readonly string Title,Detail;
     internal readonly string PlayRoute;
     internal bool CanPlay {get{return PlayRoute!=null;}}
-    SetupResult(Game game,SetupGroup group,string title,string detail,SetupFinding finding=SetupFinding.None){
+    internal readonly EnhancementSignal Optical;
+    internal bool ProfileOnly {get{return Optical==EnhancementSignal.ProfileOnly;}}
+    internal readonly string ProfileCheck;
+    static string OpticalCheck(Game g){
+      if(g.Blocked||g.Info.Protected||g.Info.Multiplayer||g.Info.NeedsNetwork)
+        return "Check publisher rules before using external scaling.";
+      if(g.UnresolvedLoader)
+        return "Check the loader for another generator before using LSFG.";
+      if(g.Scaling!=null&&g.Scaling.ExternalOnly)
+        return "External rule only. Verify the game executable in Lossless Scaling.";
+      return "Manual check needed. Confirm the renderer and Auto Scale rule in Lossless Scaling.";
+    }
+    SetupResult(Game game,SetupGroup group,string title,string detail,SetupFinding finding=SetupFinding.None,EnhancementSignal optical=EnhancementSignal.Unknown){
+      Optical=optical;
+      if(ProfileOnly)ProfileCheck=OpticalCheck(game);
         Finding=finding;Game=game;Group=group;Title=title;Detail=detail;
         if(group==SetupGroup.Play||group==SetupGroup.Configured)PlayRoute=GamePlay.Route(game);
     }
@@ -30,10 +44,16 @@ sealed class SetupResult {
     }
     internal static SetupResult Describe(Game g,Hardware gpu,WatchNotice notice,bool unreadable=false){
         const SetupGroup review=SetupGroup.Review,play=SetupGroup.Play,ok=SetupGroup.Configured,other=SetupGroup.Other;
+        if(g.StoreConflict||notice==WatchNotice.StoreConflict)
+            return new SetupResult(g,review,g.StoreConflict?g.Launcher.ConflictTitle:"Conflicting registrations",g.StoreConflict?g.Launcher.ConflictDetail:notice.Detail,SetupFinding.StoreConflict);
         if(notice==WatchNotice.BuildChanged)return new SetupResult(g,review,"Game updated",notice.Detail,SetupFinding.Stale);
         if(g.RecompListing&&g.Deferred)return new SetupResult(g,other,"Shared location",
             "The launcher lists this title in a shared or unmanaged location. Open it in the launcher. Automatic changes stay off.");
         if(g.Deferred)return new SetupResult(g,other,"Cached entry","Include the game’s drive in Settings to check this installation.");
+        if(StoreDiscovery.Changed(g))return new SetupResult(g,review,"Store registration changed",
+            "The current store record differs from the one scanned. Press F5 to rescan before launching.",SetupFinding.StoreChanged);
+        if(g.Gap!=null&&!g.Ambiguous)
+            return new SetupResult(g,review,g.Gap.Title,g.Gap.Detail);
         if(g.ReviewLaunch||g.Ambiguous||g.Incomplete||g.RecompCrash||g.RecompListing)
             return new SetupResult(g,review,"Check installation",gpu.ReviewMod(g)?gpu.Guide(g):
                 g.RecompCrash?"The last launch failed. Check the launcher report.":"Review the installation and renderer in Game setup.");
@@ -43,37 +63,57 @@ sealed class SetupResult {
         if(notice==WatchNotice.Repair)return new SetupResult(g,review,"Auto repair queued",notice.Detail,SetupFinding.Pending);
         if(g.FGState==FgSetting.Conflict)
             return new SetupResult(g,review,"Conflicting settings",g.Preference!=null&&g.Preference.State==g.FGState?g.Preference.Text:"Review the existing generators before switching.",SetupFinding.Conflict);
+        if(EnhancementEvidence.Overlapping(g)&&!g.BrowseOnly&&!g.Info.DuplicateRecord)
+            return new SetupResult(g,review,EnhancementEvidence.Overlap,EnhancementEvidence.ConflictDetail(g),SetupFinding.Conflict);
         if(g.RuleChanged)return new SetupResult(g,review,"Recheck LSFG rule","The saved filter or executable changed or couldn’t be read. Check the path and target in Lossless Scaling, then check LSFG again.");
+        if(g.Scaling!=null&&g.Scaling.AutomaticRisk)
+            return new SetupResult(g,review,"Review Auto Scale",EnhancementEvidence.LaunchHold(g));
         if(g.ReviewScaling)return new SetupResult(g,review,"Check LSFG",g.Scaling.Issue);
+        if(g.SetupBlocked==Game.SetupBlock.Recovery)
+            return new SetupResult(g,review,"Check interrupted switch",
+                "The previous LSFG rule could not be safely restored. Check Game setup and the scaling profile.",SetupFinding.RecoveryHeld);
         if(g.BrowseOnly)return new SetupResult(g,other,"Library only","Include the game’s launcher in Game watch to check this installation.");
         if(gpu.Uncertain)return new SetupResult(g,review,"Check graphics adapter",gpu.Guide(g));
         bool restricted=g.Blocked||g.Info.Protected||g.Info.Multiplayer||g.Info.NeedsNetwork;
         bool saved=!restricted&&g.FGState==FgSetting.Saved;
         bool external=g.External!=""||g.Scaling!=null;
-        if(external&&(g.FGState==FgSetting.Saved||g.HasEncore||g.OtherGenerator||g.ListedManaged||g.Recomp&&g.RecompMode=="native"))
-            return new SetupResult(g,review,"Two generation paths","Check the in-game generator and Auto Scale rule. Keep only one active.",SetupFinding.Conflict);
+        var paths=new EnhancementEvidence(g,gpu);
+        if(paths.Unavailable)
+            return new SetupResult(g,review,EnhancementEvidence.UnavailableTitle,EnhancementEvidence.UnavailableDetail,SetupFinding.Unreadable);
         if(g.Scaling!=null&&gpu.AvoidExternal(g))
             return new SetupResult(g,review,"Check in-game FG","DLSS FG files found. FrameDeck won’t start LSFG for this game. A saved rule can still activate if Lossless Scaling is open.",SetupFinding.CheckInGame);
         if(g.Scaling!=null&&g.Scaling.NeedsProof)
             return new SetupResult(g,play,"Find renderer","Play through your launcher so FrameDeck can identify the game window.");
-        if(g.Scaling!=null&&g.Scaling.Matched&&!String.IsNullOrEmpty(g.Scaling.File)){
-            return new SetupResult(g,ok,"LSFG"+(g.Scaling.Target>0?"  ·  "+g.Scaling.Target+" target":""),
-                (g.Scaling.Shared?"Shared profile. ":"External profile. ")+(restricted?"Check publisher rules before use.":"Use borderless or windowed mode. Check capture in play."));
-        }
+        if(paths.Matched)
+            return new SetupResult(g,ok,(paths.Optical==EnhancementSignal.ProfileOnly?"LSFG profile only":"LSFG")+(g.Scaling.Target>0?"  ·  "+g.Scaling.Target+" target":""),
+          (g.Scaling.Shared?"Shared":"Individual")+" optical-flow profile. "+
+          (paths.Optical==EnhancementSignal.ProfileOnly?OpticalCheck(g):
+          restricted?"Check publisher rules before use.":"Capture unknown. Check the overlay in motion."),optical:paths.Optical);
         if(external)return new SetupResult(g,review,"Unverified LSFG rule","Check the executable and profile in Lossless Scaling.");
         if(restricted)return new SetupResult(g,other,"Online or protected","Use in-game controls or a permitted external profile. No automatic mod installation.");
         if(g.Recomp&&g.RecompMode=="native")return new SetupResult(g,ok,"Built-in FG","The game has its own generator selected. Keep external scaling off.");
         if(GraphicsSwitch.CheckInGame(g))return new SetupResult(g,review,"Check FG in game",GraphicsSwitch.RebirthGuide,SetupFinding.CheckInGame);
         if(g.Preference!=null&&g.Preference.ReaderIssue!="")return new SetupResult(g,review,"Override unavailable",g.Preference.ReaderIssue);
         if(saved){
-            if(!GameFrameSettings.RouteAvailable(g,gpu))
+            if(!GameFrameSettings.RouteAvailable(g,gpu)||!g.HasEncore&&paths.Native!=EnhancementSignal.Saved)
                 return new SetupResult(g,review,"Check DLSS FG support","A saved switch was found. This hardware or plugin setup still needs review.");
-            return new SetupResult(g,ok,g.HasEncore?"Encore  ·  FG saved":"Native FG saved",
-                g.HasEncore?"Use Session report after play to check observed frames.":"Confirm generation in the game’s overlay.");
+            return new SetupResult(g,ok,g.HasEncore?"Encore  ·  FG saved":"Native DLSS FG saved",
+                g.HasEncore?"Use Session report after play to check observed frames.":"Saved in game. Keep external FG off and check output in motion.");
         }
         if(g.FGEditsPaused||g.FGState==FgSetting.Preserved)
             return new SetupResult(g,other,"Choice preserved","Automatic preference edits are on hold. Review your choice in Game setup.");
+        if((notice==WatchNotice.HelperOpen||notice==null&&g.ProfileDeferred)&&g.ManualStatus==""&&!g.TuningPaused&&
+            !g.HasEncore&&!g.ListedManaged&&!g.OtherGenerator)
+            return new SetupResult(g,other,"Profile edit deferred","Lossless Scaling was open or starting at the last check. The profile was left unchanged.",SetupFinding.ProfileDeferred);
         if(notice!=null)return new SetupResult(g,other,"Game watch",notice.Detail);
+        if(g.AutomaticSetupStopped&&g.ManualStatus==""&&!g.TuningPaused&&!g.HasEncore&&!g.ListedManaged&&!g.OtherGenerator){
+            if(g.SetupBlocked==Game.SetupBlock.LargeFile)
+                return new SetupResult(g,review,"Review game setup",
+                    "The game EXE exceeds the 128 MiB automatic verification limit.",SetupFinding.AutomaticHold);
+            if(g.SetupBlocked==Game.SetupBlock.Changed)
+                return new SetupResult(g,review,"Game executable changed",
+                    "The executable no longer matched the automatic setup check.",SetupFinding.AutomaticHold);
+        }
         if(GameFrameSettings.RouteAvailable(g,gpu)){
             if(g.HasEncore&&g.FGState==FgSetting.WaitingFile)
                 return new SetupResult(g,play,"Settings file missing","No supported graphics file found. Check DLSS Frame Generation in the game, save the graphics settings and exit normally.");
@@ -82,7 +122,7 @@ sealed class SetupResult {
             if(g.FGState==FgSetting.Unsupported)return new SetupResult(g,other,"No verified switch","Use the in-game graphics menu. FrameDeck checks for supported settings after exit.");
         }
         if(g.HasEncore||g.ListedManaged||g.OtherGenerator)return new SetupResult(g,review,"Check generator","Generator files were found. Confirm the in-game setting before enabling another.",SetupFinding.CheckInGame);
-        if(gpu.Native&&g.FoundFG)return new SetupResult(g,review,"Check native DLSS FG","Check the in-game option first. Native DLSS FG is preferred on this adapter.",SetupFinding.CheckInGame);
+        if(gpu.Native&&g.FoundFG)return new SetupResult(g,review,"Check in-game support","DLSS FG files alone cannot confirm support. Prefer native NVIDIA DLSS FG if offered in Graphics. Keep external FG off while checking.",SetupFinding.CheckInGame);
         if(gpu.Legacy&&g.Info.Eligible&&(g.EncoreReady||g.Upgrade!=null))return new SetupResult(g,review,"Review Encore","Open Game setup for plugin compatibility, backups and available actions.");
         return new SetupResult(g,other,"No verified profile",gpu.Guide(g),SetupFinding.Unverified);
     }
@@ -106,8 +146,8 @@ sealed class PreferenceAudit {
     }
     internal bool Apply(InstallWatch watch,Action<Game> changed=null){
         if(Failed||Result==null||watch!=monitor||!Current()||
-            watch!=null&&watch.Notice(key)==WatchNotice.BuildChanged)return false;
-        if(!Result.Same(prior)){
+            watch!=null&&WatchNotice.Invalidates(watch.Notice(key)))return false;
+        if(!Result.SameSnapshot(prior)){
             Game.ShowPreference(Result);
             if(changed!=null)changed(Game);
         }
@@ -147,13 +187,14 @@ partial class Deck {
         WatchResult LastCheck(Game g){
             return watch!=null&&!g.Deferred&&!g.Incomplete&&!g.Ambiguous&&g.Install!=null&&
                 g.AppId==g.Install.Id&&String.Equals(g.Root,g.Install.Root,StringComparison.OrdinalIgnoreCase)&&
-                Row.Notice!=WatchNotice.BuildChanged?watch.Result(Row.Build):null;
+                !WatchNotice.Invalidates(Row.Notice)?watch.Result(Row.Build):null;
         }
         internal bool CanOpen {get{return Picker!=null&&!String.IsNullOrEmpty(File);}}
         internal static string QueueText(WatchNotice note,bool later){
-            if(note==null||note==WatchNotice.Unreadable||note==WatchNotice.BuildChanged)return "";
+            if(note==null||note==WatchNotice.Unreadable||WatchNotice.Invalidates(note))return "";
             if(note==WatchNotice.Repair)return "Auto repair queued";
             if(note==WatchNotice.SettingsChanged)return "Refreshing settings";
+            if(note==WatchNotice.HelperOpen)return "Profile edit deferred";
             if(note==WatchNotice.Closing)return "Waiting for exit";
             if(note==WatchNotice.Queued)return "Check queued";
             // Early retries have no deadline until repeated failures trigger backoff.
@@ -210,6 +251,7 @@ partial class Deck {
     void LaunchFromHealth(HealthEntry entry){
         if(page!=HealthPage||checkingLaunch||busy||diskStopped)return;
         if(auditToken!=null){Notify("Finish checking DLSS settings before launching.");return;}
+        var trace=LaunchTrace.BeginCheck();
         var g=entry.Setup.Game;
         if(!entry.Ready(this,g,entry.Setup.CanPlay)){
             Notify("Setup changed. Check the refreshed launch option.");
@@ -217,8 +259,8 @@ partial class Deck {
             return;
         }
         if(LaunchHeld(entry.Row.Key,entry.Row.Build))return;
-        if(entry.Setup.CanPlay)PlayGame(g,entry);
-        else OpenApp(new KeyValuePair<string,string>(entry.Picker,entry.File),g,entry);
+        if(entry.Setup.CanPlay)PlayGame(g,entry,null,trace);
+        else OpenApp(new KeyValuePair<string,string>(entry.Picker,entry.File),g,entry,null,trace);
     }
     const int HealthPage=3;
     const int HealthBatch=12;
@@ -512,7 +554,7 @@ partial class Deck {
         }));
         AutomationProperties.SetName(open,"Game setup for "+g.Name+entry.Installation);
         var text=Stack();text.Margin=new Thickness(12,0,14,0);
-        var accent=item.Group==SetupGroup.Review?Amber:item.Group==SetupGroup.Configured?Green:item.Group==SetupGroup.Play?Purple:Subtle;
+        var accent=item.ProfileOnly||item.Group==SetupGroup.Review?Amber:item.Group==SetupGroup.Configured?Green:item.Group==SetupGroup.Play?Purple:Subtle;
         var heading=Txt(g.Name,15,White,true);heading.TextWrapping=TextWrapping.NoWrap;heading.TextTrimming=TextTrimming.CharacterEllipsis;
         heading.ToolTip=g.Name+entry.Installation;
         Put(text,heading);Gap(text,4);

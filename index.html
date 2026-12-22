@@ -8,23 +8,23 @@
 <h1><img src="FrameDeck.ico" alt="">FrameDeck</h1><p>Search your PC games as the library loads. Check a game’s setup, launch it and see what FrameDeck could actually measure.</p>
 <a class="cta" href="https://github.com/mwmeyers03/framedeck/releases/latest/download/FrameDeck.exe">Download for Windows</a><a href="https://github.com/mwmeyers03/framedeck/releases/latest">Release notes &amp; SHA-256</a>
 <small>Portable, unsigned x64 executable. Verify the release hash and keep FrameDeck.exe in one folder. Requires .NET Framework 4.x. <a href="https://github.com/mwmeyers03/framedeck">Source code</a></small>
-<p><strong>New in 2.5.1</strong> &nbsp; Play rechecks Steam, Epic and Ubisoft installations before launch. See what a scan missed, find sharper covers and review Sessions with clearer evidence checks. <a href="output-preview.png">See a local report ↗</a></p>
+<p><strong>New in 2.6.0</strong> &nbsp; Search while games load, check a Steam installation before launch and compare matching runs in Sessions. Review incomplete scans by game, retry from the report and check proposed changes before switching generators. <a href="https://github.com/mwmeyers03/framedeck/releases/tag/v2.6.0">Release notes ↗</a></p>
 <figure class="screens">
  <a href="play-preview.png"><img src="play-preview.png" width="1240" style="height:auto" alt="FrameDeck Play with pinned games, setup status and search in a sample library"></a>
  <figcaption><a href="early-play.png">Early Play ↗</a> <a href="health-preview.png">Setup health ↗</a> <a href="launchers-preview.png">Launchers ↗</a> <a href="benchmark-preview.png">Benchmark ↗</a> <a href="report-preview.png">Frame pacing ↗</a> Sample games and simulated performance data.</figcaption>
 </figure>
 <p><strong>RecompLauncher</strong> &nbsp; RecompLauncher games appear in the library automatically. FrameDeck waits for the playable EXE, checks for built-in generation and shows which titles still need setup.</p>
-<p><strong>Game profiles</strong> &nbsp; Choose a separate Adaptive target for each game, including 240 FPS. For protected games, Lossless Scaling matches the window externally. FrameDeck leaves game files alone. Check publisher rules before using external software. Actual frame rates depend on the game and GPU.</p>
-<p><strong>LSFG startup</strong> &nbsp; FrameDeck can start Lossless Scaling through Steam when a verified Steam or non-Steam game gets focus. Open <strong>Check LSFG</strong> to spot stale profiles or conflicting loaders. Each game shows the matched executable, target FPS and startup status. Compare base and output counters during play. A saved target alone cannot confirm generation.</p>
+<p><strong>Game profiles</strong> &nbsp; Prefer native NVIDIA DLSS Frame Generation when the game and hardware support it. Lossless Scaling provides a separate optical-flow option. Keep one generator active and check publisher rules before using external software.</p>
+<p><strong>Check LSFG</strong> &nbsp; Review the selected game executable and scaling rule. A target rate, a running helper or a capture window cannot confirm generated frames. When reliable readings are unavailable, output remains unknown.</p>
 <p><strong>Renderer detection</strong> &nbsp; FrameDeck can learn which process runs a game from its focused window and sustained 3D activity, then prepare external frame generation after exit. Minimize keeps the window on the taskbar. Use To tray for background monitoring and reopen the app to bring it back.</p>
 <p><strong>Other launchers</strong> &nbsp; FrameDeck watches supported GOG, Epic, Ubisoft and Xbox installations, plus selected local game folders and Steam shortcuts. It checks the actual renderer and graphics plugins, preserves existing profiles and can open Lossless Scaling on demand.</p>
 <p><strong>Steam watch</strong> &nbsp; Turn on Steam watch to check new installs and updates from the tray. FrameDeck looks for a verified offline game and signed NVIDIA plugins before requesting Encore Dynamic. Eligible fallback games can get an external LSFG Adaptive profile. Use Add or remove app for other local programs.</p>
 <p><strong>Session reports</strong> &nbsp; Review frame-time spikes and software rates from supported sessions. FrameDeck shows when sample windows differ. Generated FPS and input latency remain unknown without direct evidence.</p>
 <div class="preview">
  <div><small>INTERACTIVE EXAMPLE &nbsp; / &nbsp; SIMULATED DATA</small>
- <h2>Frame rate</h2><div aria-live="polite"><b id="output">220</b> estimated FPS &nbsp; · &nbsp; <span id="source">55 rendered</span></div>
- <svg viewBox="0 0 320 80" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="fade" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#b9a9ff" stop-opacity=".45"/><stop offset="1" stop-color="#b9a9ff" stop-opacity="0"/></linearGradient></defs><path d="M0,11H320M0,41H320M0,71H320" stroke="#3b3b50"/><path id="area" fill="url(#fade)"/><path id="budget" d="M0,17H320"/><path id="trace" stroke="#b9a9ff" stroke-width="2" fill="none" vector-effect="non-scaling-stroke"/></svg>
- <small>30 simulated seconds &nbsp; · &nbsp; Dashed line at 240 FPS</small></div>
+ <h2>Game and output rates</h2><div aria-live="polite"><b id="output">220</b> modeled FPS &nbsp; · &nbsp; <span id="source">55 game FPS</span></div>
+ <svg viewBox="0 0 320 80" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="fade" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#b9a9ff" stop-opacity=".45"/><stop offset="1" stop-color="#b9a9ff" stop-opacity="0"/></linearGradient></defs><path d="M0,11H320M0,41H320M0,71H320" stroke="#3b3b50"/><path id="area" fill="url(#fade)"/><path id="budget" d="M0,17H320"/><path id="gameTrace" stroke="#f6cc7b" stroke-width="2" fill="none" vector-effect="non-scaling-stroke"/><path id="trace" stroke="#b9a9ff" stroke-width="2" fill="none" vector-effect="non-scaling-stroke"/></svg>
+ <small><span style="color:#f6cc7b">Game FPS</span> &nbsp; · &nbsp; <span style="color:#b9a9ff">Modeled output</span> &nbsp; · &nbsp; Dashed target at 240 FPS</small></div>
  <div><h2>Try a multiplier</h2>
  <button aria-pressed="false" data-m="1">Off</button><button aria-pressed="false" data-m="2">2×</button><button aria-pressed="false" data-m="3">3×</button><button aria-pressed="true" data-m="4">4×</button>
  <p><label for="render">Average rendered FPS &nbsp; <strong id="base">55</strong></label><input type="range" id="render" min="35" max="95" value="55" step="1"></p><div id="coverage" aria-live="polite"></div><p id="demoText">At 4×, a 240 FPS target needs 60 rendered FPS. The extra frames don’t speed up game simulation.</p></div>
@@ -39,24 +39,26 @@ function example(m){
  multiplier=m;
  const base=Number(slider.value),mean=samples.reduce((a,b)=>a+b)/samples.length;
  const series=samples.map(v=>v+base-mean);
- const met=series.filter(v=>v>=60&&v*m>=240).length;
- document.querySelector('#coverage').textContent=met+' of 30 seconds hit 240 FPS';
- document.querySelector('#source').textContent=base+' rendered';
+ const met=series.filter(v=>v*m>=240).length;
+ document.querySelector('#coverage').textContent=met+' of '+series.length+' simulated seconds reach the target';
+ document.querySelector('#source').textContent=base+' game FPS';
  document.querySelector('#base').textContent=base;
  const scale=73/Math.max(275,...series.map(v=>v*m));
  document.querySelector('#budget').setAttribute('d','M0,'+(80-240*scale)+'H320');
  controls.forEach(b=>b.setAttribute('aria-pressed',Number(b.dataset.m)===m));
  document.querySelector('#output').textContent=base*m;
- document.querySelector('#demoText').textContent='At '+m+'×, a 240 FPS target needs '+240/m+' rendered FPS. '+(m===1?'Every displayed frame comes from the game.':'The extra frames don’t speed up game simulation.');
- const line=series.map((v,i)=>(i?'L':'M')+(320*i/29)+','+(80-v*m*scale)).join(' ');
+ document.querySelector('#demoText').textContent=(m===1?'With generation off, the two lines overlap.':'At '+m+'×, the model needs '+240/m+' game FPS to reach 240 FPS.')+' This illustration ignores overhead and display limits. It does not measure generated frames or latency.';
+ const path=factor=>series.map((v,i)=>(i?'L':'M')+(320*i/(series.length-1))+','+(80-v*factor*scale)).join(' ');
+ document.querySelector('#gameTrace').setAttribute('d',path(1));
+ const line=path(m);
  document.querySelector('#trace').setAttribute('d',line);document.querySelector('#area').setAttribute('d',line+' L320,80 L0,80Z');
 }
 controls.forEach(b=>b.addEventListener('click',()=>example(Number(b.dataset.m))));example(4);
 </script>
-<p><strong>Read a session</strong> &nbsp; Press Ctrl+K and type “spikes” or “FPS” with a title. The session report lists the worst and most recent long frames with nearby GPU and frame pacing events. The 240 FPS test checks sustained performance in three gameplay samples. The example above illustrates why a high average can still miss that goal.</p>
+<p><strong>Read a session</strong> &nbsp; Press Ctrl+K and search for “spikes” or “FPS” with a title. Review long frames and nearby events. A software presentation rate can differ from game FPS. Check the source and sample window before comparing runs.</p>
 <p><strong>Launcher profiles</strong> &nbsp; Check frame generation from the tray for Americas Launcher’s VODKA runner and Lichii. See the requested target alongside the renderer’s latest report. Restore the backed-up frame settings without overwriting unrelated preferences.</p>
 <p><strong>Game graphics</strong> &nbsp; Auto tune tests one setting at a time in supported games. Apply a queued change in the game menu to test it during the same session, or let FrameDeck prepare it after exit. Severe slowdowns during a graphics trial trigger a rollback on exit and pause tuning.</p>
-<p><strong>Live DLSS</strong> &nbsp; Auto DLSS can try models and quality levels during play. It checks the live preset and actual render size, then compares GPU load, the busiest game thread and frame pacing. Its goal is the highest detail tested at an estimated 240 FPS including generated frames. Changes that need a fresh launch wait until you exit normally.</p>
+<p><strong>Live DLSS</strong> &nbsp; In supported games, Auto DLSS can try models and quality levels during play. It checks the live preset and render size, then compares GPU load, the busiest game thread and frame pacing. Changes that need a fresh launch wait until you exit normally.</p>
 <p><strong>Auto NR</strong> &nbsp; Neural Rendering is tested on and off first. Its saved result stays fixed while Auto DLSS compares settings in compatible offline Encore games. Each change has a backup.</p>
 <p><strong>Quiet play</strong> &nbsp; Choose To tray to keep monitoring in the background. Look under Overview for your game’s menu, stats and Neural Rendering shortcuts. Check for conflicts before enabling tests. The game must confirm a change for its result to count.</p>
 <p><strong>Auto setup</strong> &nbsp; Scan selected drives, prefer Encore Dynamic for compatible offline titles and configure LSFG Adaptive for eligible fallback games. Review the render resolution, output resolution and multiplier in Performance.</p>

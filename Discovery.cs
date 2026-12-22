@@ -12,6 +12,12 @@ using System.Runtime.InteropServices;
 sealed class SteamInstall {
     public string Id,Name,Root,FileName,Build;
     internal LauncherEntry Launcher;
+    internal StoreDiscovery Discovery { get; private set; }
+    internal SteamInstall FromDiscovery(){
+        if(Discovery!=null)throw new InvalidOperationException("Installation was already indexed.");
+        Discovery=new StoreDiscovery(this);
+        return this;
+    }
     public string Library {get{return Path.GetDirectoryName(Root);}}
     public string Key {get{
         using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(
@@ -66,9 +72,10 @@ sealed class SteamInstall {
         // a large foreground batch may borrow up to half of the logical CPUs.
         return foreground&&count>=64?Math.Min(5,Math.Max(3,cores/2)):3;
     }
-    internal static SteamInstall[] InspectBatch(string dir,string[] files,bool browse,bool foreground=false){
+    internal static SteamInstall[] InspectBatch(string dir,string[] files,bool browse,bool foreground=false,Action checkpoint=null){
         var results=new SteamInstall[files.Length];
         Action<int> inspect=i=>{
+            if(checkpoint!=null)checkpoint();
             try{results[i]=Read(files[i],false,LibraryIndex);}
             catch(Exception ex){if(!browse||Game.DiskFault(ex))throw;}
         };
@@ -133,12 +140,15 @@ sealed class SteamInstall {
         var root=Path.Combine(dir.FullName,"common",folder);
         if(!Directory.Exists(root))return null;
         Game.CheckPath(root);
-        return new SteamInstall{FileName=path,Id=id,Name=title,Root=root,Build=build};
+        return (new SteamInstall{FileName=path,Id=id,Name=title,Root=root,Build=build}).FromDiscovery();
     }
-    public void RequireCurrent(Game g){
+    public void RequireCurrent(Game g){RequireCurrent(g,false);}
+    internal void RequireCurrent(Game g,bool requireName){
+        if(Discovery!=null&&!Discovery.Matches(g))
+            throw new IOException("The store record changed. Rescan the library before continuing.");
         if(Launcher!=null){OtherStores.Current(g);return;}
         var now=Read(FileName);
-        if(now==null||now.Key!=Key||Id!=g.AppId||!String.Equals(Root,g.Root,StringComparison.OrdinalIgnoreCase))
+        if(now==null||now.Key!=Key||(requireName&&now.Name!=Name)||Id!=g.AppId||!String.Equals(Root,g.Root,StringComparison.OrdinalIgnoreCase))
             throw new IOException("Steam install changed. Waiting for a complete scan.");
     }
 }
@@ -199,11 +209,11 @@ partial class Game {
     internal bool Watched,UnresolvedLoader;
     internal void RecoverMarker(){
         if(markers.Count==0)return;
-        if(markers.Count!=1){Incomplete=UnresolvedLoader=true;DiscoveryNote="Multiple Encore markers. Check game files before launch.";return;}
+        if(markers.Count!=1){NoteGap(ScanGap.Layout);UnresolvedLoader=true;DiscoveryNote="Multiple Encore markers. Check game files before launch.";return;}
         string path=Path.GetDirectoryName(markers[0]);
         if(Dir!=null&&SamePath(path,Dir))return;
         // Keep a changed layout visible, never infer a new installation target from a marker.
-        Incomplete=UnresolvedLoader=true;
+        NoteGap(ScanGap.Layout);UnresolvedLoader=true;
         Dir=path;Exe=null;Discovered=EncoreReady=false;
         DiscoveryNote="Encore marker found but the launch path changed. Verify game files before playing.";
     }

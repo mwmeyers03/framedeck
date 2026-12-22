@@ -165,6 +165,212 @@ static class GamePlayTests {
         Check(clean.Count==1&&clean[0]==existing&&found.Count==2&&!Directory.EnumerateFileSystemEntries(root).Any(),"refresh removed game without writes");
         Console.WriteLine("PASS library-only launcher discovery, refresh, drive scope and cross-GPU isolation");
     }
+    static void CancelledRead(Action work,string label){
+        try{work();}
+        catch(OperationCanceledException){return;}
+        throw new Exception("Launch cancellation missed "+label);
+    }
+    static void CancelWorkers(string home,Game selected){
+        var folder=Directory.CreateDirectory(Path.Combine(home,"CancelRead")).FullName;
+        var sample=new Game{Name="Cancel",Root=folder};
+        for(int i=0;i<80;i++)Directory.CreateDirectory(Path.Combine(folder,"level"+i));
+        var request=new LaunchCheck(0,selected);
+        using(var entered=new System.Threading.ManualResetEventSlim())
+        using(var release=new System.Threading.ManualResetEventSlim()){
+            var task=System.Threading.Tasks.Task.Run(()=>CancelledRead(()=>sample.Inspect(true,()=>{
+                if(sample.WalkFolders==3){
+                    entered.Set();
+                    if(!release.Wait(5000))throw new TimeoutException();
+                }
+                request.Checkpoint();
+            }),"real folder walk"));
+            try{
+                Check(entered.Wait(5000),"worker reached nested folder");
+                Check(request.Cancel(),"cancel active read");
+            }finally{release.Set();task.GetAwaiter().GetResult();}
+        }
+        Check(sample.WalkFolders==3&&sample.Incomplete&&!sample.Ready&&!sample.CanChange&&!sample.CanRestore&&
+            !request.Finish(0,selected,true),"cancelled partial inspection cannot confer readiness");
+        var next=new LaunchCheck(0,selected);
+        sample.Inspect(true,next.Checkpoint);
+        Check(sample.WalkFolders==81,"replacement walk independently reaches every folder");
+        Directory.Delete(folder,true);
+        int attempts=0;
+        CancelledRead(()=>LaunchPadApps.ResolveKnown("Steam",new[]{"a","b"},p=>{
+            attempts++;next.Cancel();return null;
+        },p=>false,true,next.Checkpoint),"shortcut candidates");
+        Check(attempts==1,"no second shortcut read");
+        CancelledRead(()=>SteamInstall.InspectBatch(home,new[]{"missing"},false,false,next.Checkpoint),"manifest batch");
+        CancelledRead(()=>SteamInfo.Load(home,new HashSet<string>{"987654321"},false,null,next.Checkpoint),"metadata read");
+        CancelledRead(()=>new InstallWatch().Snapshot(home,null,next.Checkpoint),"watch inventory");
+        StoreTicket pending=null;
+        string route=null;
+        try{
+            CancelledRead(()=>GamePlay.Prepare(selected,new string[0],out route,out pending,next.Checkpoint),"queued command");
+            Check(pending==null&&route==null,"no ticket for cancelled check");
+            var late=new LaunchCheck(0,selected);
+            int boundaries=0;
+            CancelledRead(()=>GamePlay.Prepare(selected,new[]{Path.GetPathRoot(home)},out route,out pending,()=>{
+                // Enter verify, read the index, probe one library, then cancel after ticket.Recheck.
+                if(++boundaries==4)late.Cancel();
+                late.Checkpoint();
+            }),"checked selection before handoff");
+            Check(pending!=null&&!late.Finish(0,selected,true),"prepared route revoked before dispatch");
+        }finally{if(pending!=null)pending.Dispose();}
+        var replacement=new LaunchCheck(0,selected);
+        try{
+            var command=GamePlay.Prepare(selected,new[]{Path.GetPathRoot(home)},out route,out pending,replacement.Checkpoint);
+            Check(replacement.Finish(0,selected,true)&&command.FileName==route,"replacement gets its own verified route");
+            pending.RecheckDispatch(selected,command);
+            CancelledRead(replacement.Checkpoint,"late worker after finish");
+        }finally{if(pending!=null)pending.Dispose();}
+        Console.WriteLine("PASS Play cancellation stops queued reads, nested inspection and shortcuts, revokes prepared routes and allows a clean retry");
+    }
+    internal static void LibraryIndex(string home,params string[] others){
+        string[] roots=new[]{home}.Concat(others).ToArray();
+        var body=new System.Text.StringBuilder("\"libraryfolders\"\n{\n");
+        for(int i=0;i<roots.Length;i++){
+            body.AppendFormat("\t\"{0}\"\n\t{{\n\t\t\"path\"\t\"{1}\"\n",i,roots[i].Replace("\\","\\\\"));
+            body.Append("\t\t\"apps\"\n\t\t{\n\t\t}\n\t}\n");
+        }
+        File.WriteAllText(Path.Combine(home,"steamapps","libraryfolders.vdf"),body.Append("}\n").ToString());
+    }
+    static void RefuseSteam(Action work,string label){
+        try{work();}catch(IOException){return;}
+        throw new Exception("Steam verification accepted "+label);
+    }
+    static void ScopedQuickPlay(string home){
+        var primary=Path.Combine(home,"Pick");
+        var other=Path.Combine(home,"Away");
+        string apps=Path.Combine(primary,"steamapps"),away=Path.Combine(other,"steamapps");
+        string common=Path.Combine(apps,"common");
+        Directory.CreateDirectory(Path.Combine(common,"Future"));
+        Directory.CreateDirectory(Path.Combine(away,"common","Future"));
+        LibraryIndex(primary,other);
+        string file=Path.Combine(apps,"appmanifest_987654321.acf");
+        DiscoveryTests.Manifest(file,"1");
+        var entry=SteamInstall.Read(file);
+        var selected=new Game{AppId=entry.Id,Install=entry,Root=entry.Root,Name=entry.Name,SteamBase=primary};
+        var pick=new ScanRun.StartTitle(selected);
+        var watch=new InstallWatch{Drives=new[]{Path.GetPathRoot(home)}};
+        string data=File.ReadAllText(file);
+        const int count=64;
+        for(int i=0;i<count;i++){
+            string id=(90000+i).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            string folder="Other"+id;
+            Directory.CreateDirectory(Path.Combine(away,"common",folder));
+            File.WriteAllText(Path.Combine(away,"appmanifest_"+id+".acf"),
+                data.Replace(entry.Id,id).Replace("\"Future\"","\""+folder+"\""));
+        }
+        Check(watch.Snapshot(common).Count==count+1,"full watch still sees other titles");
+        int all=0,focused=0;
+        Check(pick.Resolve(watch.Snapshot(common,null,()=>all++)).Key==entry.Key&&
+            pick.Refresh(watch,common,()=>focused++).Key==entry.Key&&all-focused==count,
+            "only the unrelated library manifest reads retire");
+        using(File.Open(Path.Combine(away,"appmanifest_90000.acf"),FileMode.Open,FileAccess.ReadWrite,FileShare.None))
+            Check(pick.Refresh(watch,common,null).Key==entry.Key,"unrelated locked manifest cannot stall a check");
+        string duplicate=Path.Combine(away,Path.GetFileName(file));
+        File.WriteAllText(duplicate,"pending");
+        RefuseSteam(()=>pick.Refresh(watch,common,null),"pending duplicate in another library");
+        File.WriteAllText(duplicate,data);
+        RefuseSteam(()=>pick.Refresh(watch,common,null),"completed duplicate in another library");
+        File.Delete(duplicate);
+        string shared=Path.Combine(apps,"appmanifest_77777.acf");
+        File.WriteAllText(shared,data.Replace(entry.Id,"77777"));
+        RefuseSteam(()=>pick.Refresh(watch,common,null),"another ID sharing the chosen folder");
+        File.Delete(shared);
+        var secondary=SteamInstall.Read(Path.Combine(away,"appmanifest_90000.acf"));
+        var secondPick=new ScanRun.StartTitle(new Game{AppId=secondary.Id,Install=secondary,Root=secondary.Root,
+            Name=secondary.Name,SteamBase=primary});
+        Check(secondPick.Refresh(watch,common,null).Key==secondary.Key,"secondary selection checks its own folder");
+        LibraryIndex(primary);
+        RefuseSteam(()=>secondPick.Refresh(watch,common,null),"library no longer registered");
+        LibraryIndex(primary,other);
+        int checks=0;
+        CancelledRead(()=>pick.Refresh(watch,common,()=>{if(++checks==2)throw new OperationCanceledException();}),
+            "cancelled scoped inventory");
+        DiscoveryTests.Manifest(file,"2");
+        RefuseSteam(()=>pick.Refresh(watch,common,null),"scoped check uses the current build");
+        DiscoveryTests.Manifest(file,"1");
+        for(int pair=0;pair<6;pair++){
+            long before=0,after=0;
+            for(int step=0;step<2;step++){
+                bool full=(pair+step)%2==0;
+                var timer=System.Diagnostics.Stopwatch.StartNew();
+                var result=full?pick.Resolve(watch.Snapshot(common)):pick.Refresh(watch,common,null);
+                timer.Stop();
+                Check(result.Key==entry.Key,"fresh selection after retry");
+                if(full)before=timer.ElapsedTicks;else after=timer.ElapsedTicks;
+            }
+            Console.WriteLine("QUICKINDEX other="+count+" pair="+pair+" old="+before+" new="+after+
+                " hz="+System.Diagnostics.Stopwatch.Frequency);
+        }
+        Console.WriteLine("PASS Scoped Quick Play skips unrelated Steam manifests and rejects cross-library IDs, same-root aliases, unregistered and stale selections");
+    }
+
+    static void SteamHandoff(string home,Game selected){
+        var scope=new[]{Path.GetPathRoot(home)};
+        string file=selected.Install.FileName,index=Path.Combine(home,"steamapps","libraryfolders.vdf");
+        string other=Path.Combine(home,"Second");
+        string alternate=Path.Combine(Directory.CreateDirectory(Path.Combine(other,"steamapps")).FullName,Path.GetFileName(file));
+        LibraryIndex(home,other);
+        ScopedQuickPlay(home);
+        StoreTicket ticket=null;
+        string route;
+        Action prepare=()=>{
+            StoreTicket attempt=null;
+            try{GamePlay.Prepare(selected,scope,out route,out attempt);}
+            finally{if(attempt!=null)attempt.Dispose();}
+        };
+        prepare();
+        RefuseSteam(()=>{using(SteamLaunchLibraries.Capture(selected,new string[0],null)){}}, "excluded scope");
+        using(File.Open(index,FileMode.Open,FileAccess.ReadWrite,FileShare.None))
+            RefuseSteam(prepare,"unreadable library index");
+        LibraryIndex(other);
+        try{
+            selected.SteamBase=other;
+            RefuseSteam(prepare,"selected manifest outside the registered libraries");
+        }finally{selected.SteamBase=home;}
+        int checks=0;
+        CancelledRead(()=>{using(SteamLaunchLibraries.Capture(selected,scope,()=>{
+            if(++checks==3)throw new OperationCanceledException();
+        })){}}, "Steam library checks");
+        try{
+            var command=GamePlay.Prepare(selected,scope,out route,out ticket);
+            ticket.RecheckDispatch(selected,command);
+            File.WriteAllText(alternate,"pending");
+            RefuseSteam(()=>ticket.RecheckDispatch(selected,command),"duplicate after verification");
+        }finally{if(ticket!=null)ticket.Dispose();}
+        RefuseSteam(prepare,"second manifest, even if incomplete");
+        File.Delete(alternate);
+        ticket=null;
+        try{
+            var command=GamePlay.Prepare(selected,scope,out route,out ticket);
+            LibraryIndex(home);
+            RefuseSteam(()=>ticket.RecheckDispatch(selected,command),"library removed after verification");
+        }finally{if(ticket!=null)ticket.Dispose();}
+        LibraryIndex(home,other);
+        string vdf=File.ReadAllText(index);
+        int at=vdf.LastIndexOf("\t\t}\n",StringComparison.Ordinal);
+        File.WriteAllText(index,vdf.Insert(at,"\t\t\t\""+selected.AppId+"\"\t\"123\"\n"));
+        RefuseSteam(prepare,"different owner recorded in Steam Storage");
+        LibraryIndex(home);
+        var original=File.ReadAllBytes(file);
+        DateTime stamp=File.GetLastWriteTimeUtc(file);
+        var start=new ScanRun.StartTitle(selected);
+        try{
+            File.WriteAllText(file,File.ReadAllText(file).Replace("Future game","Future test"));
+            File.SetLastWriteTimeUtc(file,stamp);
+            var changed=SteamInstall.Read(file);
+            Check(changed!=null&&changed.Key==selected.Install.Key&&changed.Name!=selected.Install.Name,"same-key title change");
+            RefuseSteam(()=>start.Resolve(new[]{changed}),"changed Quick Play title");
+            using(var direct=new StoreTicket(StoreAdapter.Steam,selected))
+                RefuseSteam(()=>direct.Recheck(selected),"changed Steam title without directory signals");
+        }finally{File.WriteAllBytes(file,original);File.SetLastWriteTimeUtc(file,stamp);}
+        prepare();
+        Console.WriteLine("PASS Steam scoped libraries, cancellation, locked index, competing claims, handoff drift and same-build title changes");
+    }
+
     internal static void Run(){
         var home=Path.Combine(Path.GetTempPath(),"FrameDeck-"+Guid.NewGuid().ToString("N"));
         var root=Path.Combine(home,@"steamapps\common\Future");
@@ -193,8 +399,10 @@ static class GamePlayTests {
             var file=Path.Combine(home,@"steamapps\appmanifest_987654321.acf");
             DiscoveryTests.Manifest(file,"1");
             var install=SteamInstall.Read(file);
-            var game=new Game{AppId=install.Id,Install=install,Root=root,Blocked=true};
+            var game=new Game{AppId=install.Id,Install=install,Root=root,SteamBase=home,Name=install.Name,Blocked=true};
             Check(GamePlay.Verify(game)=="steam://rungameid/987654321","store route independent of mod eligibility");
+            SteamHandoff(home,game);
+            CancelWorkers(home,game);
             game.HasEncore=true;Check(GamePlay.Route(game)==null,"unsafe modified game");
             game.HasEncore=false;game.ListedManaged=true;Check(GamePlay.Route(game)==null,"invalid managed profile");
             game.Blocked=false;game.Info.Type="Game";game.Info.Id=game.AppId;game.Info.Tags.Add(2);game.Info.OfflineEvidence=true;
@@ -224,10 +432,15 @@ static class GamePlayTests {
                 game.AppId=install.Id=bad;Check(GamePlay.Route(game)==null,"invalid Steam ID");
             }
             var entry=new LauncherEntry{Store="Ubisoft",Id="565",Name="Example",Root=root};
-            game.Install=OtherStores.Map(entry);game.AppId=game.Install.Id;
+            Action discover=delegate{
+                game.Install=OtherStores.Map(entry);game.AppId=game.Install.Id;game.Info.Id=game.AppId;
+            };
+            discover();
             Check(GamePlay.Route(game)=="uplay://launch/565/0","native Ubisoft ID");
-            entry.Id="565/1";Check(GamePlay.Route(game)==null,"extra Ubisoft argument");
+            entry.Id="565/1";discover();Check(GamePlay.Route(game)==null,"extra Ubisoft argument");
             entry.Store="Epic";entry.Id="Example_01";
+            Check(GamePlay.Route(game)==null&&StoreDiscovery.Changed(game),"Ubisoft record cannot turn into Epic without rediscovery");
+            discover();
             Check(GamePlay.Route(game)=="com.epicgames.launcher://apps/Example_01?action=launch&silent=true","Epic artifact");
             var folder=Directory.CreateDirectory(Path.Combine(home,"Manifests")).FullName;
             var manifest=Path.Combine(folder,"sample.item");
@@ -238,21 +451,26 @@ static class GamePlayTests {
             File.WriteAllText(manifest,json.Replace("false","true"));
             Check(!LauncherIndex.Index.EpicCurrent(entry,folder),"partial Epic installation");
             foreach(string bad in new[]{null,"../escape","app%3Avalue","app&arg","app?arg","app arg","app\n","app#arg"}){
-                entry.Id=bad;Check(GamePlay.Route(game)==null,"invalid Epic ID");
+                entry.Id=bad;discover();Check(GamePlay.Route(game)==null,"invalid Epic ID");
             }
             entry.Store="Local";entry.Id="123";
+            discover();
             Check(GamePlay.Route(game)==null,"synthetic ID cannot cross stores");
             Check(LaunchPadApps.Picker(game)==null,"no arbitrary picker");
             game.Info.Id=game.AppId;
             entry.Store="GOG";
+            discover();
             Check(LaunchPadApps.Picker(game)=="GOG Galaxy","GOG game opens store picker");
             entry.Store="RecompLauncher";
+            discover();
             Check(LaunchPadApps.Picker(game)=="RecompLauncher","RecompLauncher game opens picker");
             game.HasEncore=true;
             Check(LaunchPadApps.Picker(game)==null,"no picker for a modified game");
             game.HasEncore=false;entry.Store="Epic";
+            discover();
             Check(LaunchPadApps.Picker(game)==null&&GamePlay.Route(game)!=null,"prefer direct play");
             entry.Id=null;
+            discover();
             Check(LaunchPadApps.Picker(game)=="Epic Games","Epic without ID opens picker");
             game.Incomplete=true;Check(LaunchPadApps.Picker(game)==null,"skip incomplete record");
             Check(Deck.SearchMatches("Open Switch Home Menu","open switch")&&Deck.SearchMatches("Open RecompLauncher","open recomp"),"find app actions");

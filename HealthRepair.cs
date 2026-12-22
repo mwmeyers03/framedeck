@@ -69,25 +69,32 @@ sealed class HealthRepair {
         if(!SameCandidate(Candidate(home,watch,g,Hardware.Current,ls,GameFrameSettings.Automatic(home))))
             return "Setup changed. Checking again automatically.";
         if(Action==Kind.MissingRule){
-            if(AdaptiveCoverage.Apply(home,watch,new[]{g},inventory,new List<string>(),true,Renderer,rendererIdentity)!=1)
-                throw new IOException("Waiting for a stable Lossless Scaling profile.");
+            // Pin the first sighting through the whole profile transaction.
+            // A valid PE header, file ID and timestamps cannot prove equal bytes.
+            if(rendererDigest==null)throw new IOException("Missing game executable proof.");
+            RequireIdle(inventory);
+            Lossless.RequireProfileIdle();
+            using(var stream=HoldRenderer(Renderer)){
+                VerifyRenderer(stream);
+                RequireIdle(inventory);
+                    if(AdaptiveCoverage.Apply(home,watch,new[]{g},inventory,new List<string>(),true,Renderer,rendererIdentity)!=1)
+                        throw new IOException("Waiting for a stable Lossless Scaling profile.");
+            }
             outcome=InstallWatch.SetupBatch.RuleResult(g,true);
             if(outcome!=WatchAction.RestoredRule)return "Rule saved. Check the renderer in Game setup.";
             return "Restored LSFG Adaptive for this game.";
         }
-        using(var session=new Router.Session()){
-            Commit(g,home,watch,null,delegate{
-                GameFrameSettings.CheckRepair(g,home);
-                session.Pause();
-                GameFrameSettings.CheckRepair(g,home);
-                if(InstallWatch.ActiveGame(inventory.Concat(new[]{g}))||Lossless.ActiveProfileRunning())
-                    throw new IOException("Game or Lossless Scaling changed during the check.");
-            },delegate{
-                bool retry;
-                string message=GameFrameSettings.Configure(g,home,out retry,delegate{RequireChoice(g);});
-                if(retry)throw new IOException(message);
-            },inventory);
-        }
+        Commit(g,home,watch,null,delegate{
+            GameFrameSettings.CheckRepair(g,home);
+            Lossless.RequireProfileIdle();
+            GameFrameSettings.CheckRepair(g,home);
+            if(InstallWatch.ActiveGame(inventory.Concat(new[]{g}))||Lossless.ActiveProfileRunning())
+                throw new IOException("Game or Lossless Scaling changed during the check.");
+        },delegate{
+            bool retry;
+            string message=GameFrameSettings.Configure(g,home,out retry,delegate{RequireChoice(g);});
+            if(retry)throw new IOException(message);
+        },inventory);
         outcome=Action==Kind.SavedFG?WatchAction.RemovedDuplicate:WatchAction.Switched;
         return Action==Kind.SavedFG?"Kept saved DLSS FG and removed duplicate Auto Scale.":"Switched from shared LSFG to DLSS FG. Saved setting verified.";
     }
@@ -106,12 +113,13 @@ sealed class HealthRepair {
     internal const string TooLarge="Automatic repair is limited to game executables up to 128 MiB. Review this game manually.";
     sealed class SizeLimit : IOException {internal SizeLimit():base(TooLarge){}}
     internal static WatchNotice ProofIssue(Exception ex){
+        if(ex is Lossless.ProfileBusy)return WatchNotice.HelperOpen;
         return ex is SizeLimit?new WatchNotice(TooLarge):WatchNotice.Unreadable;
     }
     internal const string RendererChanged="Game executable changed since the repair preview. Scan again.";
     // Match the identity format used by SettingsSweep, using the actual
     // stream about to be hashed. Check the path separately after reading.
-    void RequireHeldIdentity(FileStream stream){
+    internal static void RequireHeldIdentity(FileStream stream,string rendererIdentity){
         Compare.FileId id;
         if(!Compare.GetFileInformationByHandle(stream.SafeFileHandle,out id))
             throw new IOException("Cannot identify the game executable.",System.Runtime.InteropServices.Marshal.GetHRForLastWin32Error());
@@ -119,14 +127,34 @@ sealed class HealthRepair {
            id.sizeHigh+"/"+id.sizeLow+"/"+id.attributes!=rendererIdentity)throw new IOException(RendererChanged);
     }
     string Digest(FileStream stream){
-        RequireHeldIdentity(stream);
+        if(stream.Length>MaxRendererBytes)throw new SizeLimit();
+        return RendererDigest(stream,Renderer,rendererIdentity,null);
+    }
+    // The same handle that supplies the bytes must also identify the reviewed file.
+    internal static string RendererDigest(FileStream stream,string path,string identity,Action<int> progress){
+        RequireHeldIdentity(stream,identity);
         long length=stream.Length;
-        if(length>MaxRendererBytes)throw new SizeLimit();
         if(length<=0||stream.Position!=0)throw new IOException(RendererChanged);
-        string digest=RuntimeSet.Sum(stream);
-        if(stream.Position!=length||stream.Length!=length||SettingsSweep.Identity(Renderer)!=rendererIdentity)
+        string digest;
+        if(progress==null)digest=RuntimeSet.Sum(stream);
+        else using(var hash=new System.Security.Cryptography.SHA256Cng()){
+            // Manual review is cancellable, including for executables over the automatic limit.
+            byte[] chunk=new byte[256*1024];
+            long remaining=length;
+            while(remaining>0){
+                progress((int)(100.0*(length-remaining)/length));
+                int count=stream.Read(chunk,0,(int)Math.Min(remaining,chunk.Length));
+                if(count<=0)throw new IOException(RendererChanged);
+                hash.TransformBlock(chunk,0,count,null,0);
+                remaining-=count;
+            }
+            hash.TransformFinalBlock(chunk,0,0);
+            digest=BitConverter.ToString(hash.Hash).Replace("-","");
+            progress(100);
+        }
+        if(stream.Position!=length||stream.Length!=length||SettingsSweep.Identity(path)!=identity)
             throw new IOException(RendererChanged);
-        RequireHeldIdentity(stream);
+        RequireHeldIdentity(stream,identity);
         return digest;
     }
     void VerifyRenderer(FileStream stream){
@@ -137,10 +165,10 @@ sealed class HealthRepair {
             Lossless.Running(Path.GetFileNameWithoutExtension(Renderer)))
             throw new IOException("Waiting for the game or active scaling to close.");
     }
-    // Only an idle, eligible shared-rule candidate gets a first observation.
+    // Bound the first observation to one idle repair candidate per sweep.
     // The second sweep retains this immutable proof, never a new baseline.
     internal HealthRepair Plan(List<Game> inventory){
-        if(Action==Kind.MissingRule)return this;
+        Lossless.RequireProfileIdle();
         RequireIdle(inventory);
         using(var stream=HoldRenderer(Renderer))return new HealthRepair(this,Digest(stream));
     }
@@ -218,7 +246,7 @@ sealed partial class InstallWatch {
     void ObserveOne(Dictionary<string,HealthRepair> pending,Dictionary<string,HealthRepair> next,
         List<Game> inventory,Dictionary<string,WatchNotice> findings){
         // A confirmed shared repair already needs a full read in Scan.
-        if(pending.Count==0||repairs.Values.Any(p=>p.Action!=HealthRepair.Kind.MissingRule))return;
+        if(pending.Count==0||repairs.Count!=0)return;
         var key=NextProof(pending.Keys);
         try{next[key]=pending[key].Plan(inventory);}
         catch(Exception ex){
@@ -234,8 +262,8 @@ sealed partial class InstallWatch {
             next[key]=repairs[key]=previous;
             return true;
         }
-        if(candidate.Action==HealthRepair.Kind.MissingRule)next[key]=candidate;
-        else pending[key]=candidate;
+        pending[key]=candidate;
+
         return false;
     }
     // Only read changed settings. Apply on the UI thread using the same
