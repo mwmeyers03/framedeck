@@ -263,10 +263,15 @@ static class GamePlayTests {
                 data.Replace(entry.Id,id).Replace("\"Future\"","\""+folder+"\""));
         }
         Check(watch.Snapshot(common).Count==count+1,"full watch still sees other titles");
-        int all=0,focused=0;
-        Check(pick.Resolve(watch.Snapshot(common,null,()=>all++)).Key==entry.Key&&
-            pick.Refresh(watch,common,()=>focused++).Key==entry.Key&&all-focused==count,
-            "only the unrelated library manifest reads retire");
+        // The multi-file reader can call the checkpoint on several workers.
+        // One index read and two library visits precede the manifest reads.
+        for(int attempt=0;attempt<8;attempt++){
+            int all=0,focused=0;
+            var fullPick=pick.Resolve(watch.Snapshot(common,null,()=>System.Threading.Interlocked.Increment(ref all)));
+            var scopedPick=pick.Refresh(watch,common,()=>System.Threading.Interlocked.Increment(ref focused));
+            Check(fullPick.Key==entry.Key&&scopedPick.Key==entry.Key&&all-focused==count&&focused==4&&all==count+4,
+                "only the unrelated library manifest reads retire. Full "+all+", scoped "+focused+", attempt "+attempt);
+        }
         using(File.Open(Path.Combine(away,"appmanifest_90000.acf"),FileMode.Open,FileAccess.ReadWrite,FileShare.None))
             Check(pick.Refresh(watch,common,null).Key==entry.Key,"unrelated locked manifest cannot stall a check");
         string duplicate=Path.Combine(away,Path.GetFileName(file));
